@@ -6,6 +6,9 @@
   "diagnostics": {
     "globals": ["vim"]
   },
+  "format": {
+    "enable": true
+  },
   "workspace": {
     "checkThirdParty": false,
     "library": [
