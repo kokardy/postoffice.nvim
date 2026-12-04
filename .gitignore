@@ -1,0 +1,24 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors / Neovim
+*.swp
+*.swo
+*~
+.vim/
+Session.vim
+.nvim.lua
+
+# Lua / Luarocks / Tests
+*.luac
+luarocks/
+.luarocks/
+.tests/
+tests/.deps/
+doc/tags
+
+# Local environment & secrets
+.env
+.env.*
+*.postman_environment.local.json
