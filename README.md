@@ -168,7 +168,7 @@ Accept = "application/json"
 
 Move your cursor anywhere inside a `[[request]]` block (including its sub-tables such as `[request.headers]`, `[request.query]`, `[request.path_variables]`, `[request.auth]`, or `[request.body]`) and run `:PostofficeRun`.
 
-Supported authentication types in `[collection.auth]`, `[folder.auth]`, and `[request.auth]` are `noauth`, `bearer`, `basic`, and `apikey`. Supported body formats are concise `body` / `body_type` (`json`, `text`, `xml`, `html`, `javascript`) or `[request.body]` with `mode` set to `urlencoded`, `formdata`, `graphql`, `file`, or `raw` (concise and sub-table syntax cannot be mixed in the same `[[request]]`). See [TOML Format & Non-Destructive Merge](./spec/toml-format.md) for the complete schema.
+Supported authentication types in `[collection.auth]`, `[folder.auth]`, and `[request.auth]` are `noauth`, `bearer`, `basic`, and `apikey`. Supported body formats are concise `body` / `body_type` (`json`, `text`, `xml`, `html`, `javascript` — when a recognized `body_type` is specified without an explicit `Content-Type` header, its corresponding `Content-Type` is added automatically; omitting `body_type` does not infer or add `Content-Type`) or `[request.body]` with `mode` set to `urlencoded`, `formdata`, `graphql`, `file`, or `raw` (concise and sub-table syntax cannot be mixed in the same `[[request]]`). See [TOML Format & Non-Destructive Merge](./spec/toml-format.md) for the complete schema.
 
 ## Environments & Variables
 
@@ -199,27 +199,28 @@ require("postoffice").setup({
 
 ### Variable Scope Precedence
 
-Variables (`{{name}}`) are resolved from lowest to highest priority:
+Template variables (`{{name}}`) are resolved from lowest to highest priority:
 
 1. **Global** (`*.postman_globals.json`)
 2. **Collection** (`[collection.variables]`)
 3. **Folder** (`[[folder]]` `[folder.variables]`, outer folder to inner folder)
 4. **Environment** (`*.postman_environment.json` merged with `*.postman_environment.local.json`)
-5. **Path Variables** (`[request.path_variables]` for `:param` segments in the URL path; values inside `path_variables` also expand `{{var}}`)
+
+Separately from `{{name}}` template resolution, **Path Variables** (`[request.path_variables]`) substitute `:param` segments in the URL path (and values inside `path_variables` expand `{{name}}` using the scopes above, without overriding `{{name}}` variables of the same name).
 
 Built-in dynamic variables evaluated per execution:
 
 - `{{$guid}}`, `{{$randomUUID}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$randomEmail}}`
 
-Undefined or `enabled: false` variables are left as literal `{{name}}` and reported as warnings. Nested variable expansion supports up to 10 levels with cycle detection.
+Disabled entries (`enabled: false`) are skipped during resolution, so disabling a key in a higher scope (such as Environment) falls back to any enabled definition in a lower scope (such as Collection or Folder) without warning. Only variables with no effective definition across any scope remain as literal `{{name}}` and surface warnings during `:PostofficeRun`. Nested variable expansion supports up to 10 levels with cycle detection.
 
 ### Secret Protection (`type: "secret"`)
 
 Variables marked with `"type": "secret"` in Environment or Globals JSON are tracked as sensitive values:
 
-- **Response Window**: Secret values (and derived auth header values such as `Basic ...` or `Bearer ...`) are masked as `********` in both the `Request` and `Verbose` views.
+- **Response Window**: Secret values (and derived auth header values such as `Basic ...` or `Bearer ...`) are masked by literal matching as `********` in both the `Request` and `Verbose` views.
 - **`:PostofficeCopyCurl`**: Generates a directly runnable `curl` command with expanded values and copies it to registers `+` and `"`.
-- **`:PostofficeCopyCurl!`**: Passes `--mask-secrets` to mask all secret values as `********` before copying to registers `+` and `"`, making it safe to paste into issues or chat.
+- **`:PostofficeCopyCurl!`**: Passes `--mask-secrets` to mask literal secret values (and derived auth header values) as `********` before copying to registers `+` and `"`. Note that URL-encoded secret values (for example, `a+b` encoded as `a%2Bb` in query parameters or form bodies) can survive literal-string masking and remain visible in URLs or `curl` output, so inspect and redact encoded values manually before sharing.
 
 ## Response Window
 

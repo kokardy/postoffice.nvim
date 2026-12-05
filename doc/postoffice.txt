@@ -179,8 +179,10 @@ User keymaps example: >lua
     cursor and copy it to registers `+` and `"`.
     - Without `!`: expands all variables, including `type: "secret"`, so the
       command can be executed immediately.
-    - With `!`: passes `--mask-secrets` so `type: "secret"` values are masked
-      as `********` for safe sharing.
+    - With `!`: passes `--mask-secrets` so literal `type: "secret"` values
+      (and derived auth header values) are masked as `********`. Note that
+      URL-encoded values (e.g., `a+b` -> `a%2Bb` in query params) may remain
+      unmasked, so inspect and redact output before sharing.
 
                                                          *:PostofficeResponse*
 :PostofficeResponse
@@ -314,7 +316,9 @@ Auth inheritance order (first match wins, `noauth` stops inheritance):
 Supported request body formats: ~
   - Concise syntax on `[[request]]`:
       `body` (string) and optional `body_type` (`"json"`, `"text"`, `"xml"`,
-      `"html"`, `"javascript"`). Automatically adds `Content-Type` if absent.
+      `"html"`, `"javascript"`). Automatically adds `Content-Type` only when a
+      recognized `body_type` is specified and `Content-Type` is absent
+      (omitting `body_type` does not infer or add `Content-Type`).
   - Sub-table syntax (`[request.body]`):
       `mode = "urlencoded"` with `[request.body.fields]` map
       `mode = "formdata"`   with `[[request.body.fields]]` (`key`, `value` or
@@ -358,28 +362,37 @@ Globals (`*.postman_globals.json`): ~
 directory and nearest `.git` root (first sorted match) and passed via
 `--globals`.
 
-Variable Scope Precedence (lowest to highest): ~
+Template Variable Scope Precedence (lowest to highest): ~
   1. Global (`*.postman_globals.json`)
   2. Collection (`[collection.variables]`)
   3. Folder (`[folder.variables]`, outer to inner)
   4. Environment (`*.postman_environment.json` + `.local.json`)
-  5. Path Variables (`[request.path_variables]` for `:param` in URL path)
+
+Path Variables (`[request.path_variables]`): ~
+  Separately from `{{name}}` template resolution, `[request.path_variables]`
+  substitutes `:param` segments in the URL path (and expands `{{name}}` inside
+  its values) without overriding `{{name}}` variables of the same name.
 
 Dynamic Variables: ~
 Evaluated on every execution:
   `{{$guid}}`, `{{$randomUUID}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`,
   `{{$randomInt}}`, `{{$randomEmail}}`
 
-Undefined or `enabled: false` variables remain literal `{{var}}` and emit a
-warning notification. Nested variable expansion supports up to 10 levels and
-detects circular references.
+Disabled entries (`enabled: false`) are skipped, so a disabled key in a higher
+scope falls back to any enabled definition in a lower scope (e.g. Collection)
+without warning. Only variables with no effective definition remain literal
+`{{var}}` and emit warnings during `:PostofficeRun`. Nested variable expansion
+supports up to 10 levels and detects circular references.
 
 Secret Protection (`type: "secret"`): ~
 Variables with `"type": "secret"` in Environment or Globals JSON are tracked
-and masked as `********` in:
+and masked by literal matching as `********` in:
   - Response window `Request` and `Verbose` views (including derived auth
     header values such as `Bearer ...` or `Basic ...`).
   - `:PostofficeCopyCurl!` output (`--mask-secrets`).
+  Note: URL-encoded secret values (such as `a+b` encoded as `a%2Bb` in query
+  parameters or form bodies) can survive literal-string masking; inspect and
+  redact encoded values manually before sharing externally.
 `:PostofficeCopyCurl` without `!` keeps real values for immediate execution.
 
 ==============================================================================
