@@ -248,11 +248,18 @@ function M.run_suites(suites)
         ok, err = false, before_err
       end
 
+      local is_skip = (not ok) and type(err) == "string" and vim.startswith(err, SKIP_PREFIX)
+
       if s.after_each_fn then
         local ok_after, after_err = pcall(s.after_each_fn)
-        if not ok_after and ok then
-          ok = false
-          err = after_err
+        if not ok_after then
+          if ok or is_skip then
+            ok = false
+            is_skip = false
+            err = "after_each failed: " .. tostring(after_err)
+          else
+            err = tostring(err) .. "\nafter_each also failed: " .. tostring(after_err)
+          end
         end
       end
       vim.notify = orig_notify
@@ -260,7 +267,7 @@ function M.run_suites(suites)
       if ok then
         passed = passed + 1
         io.write(string.format("  [PASS] %s\n", c.name))
-      elseif type(err) == "string" and vim.startswith(err, SKIP_PREFIX) then
+      elseif is_skip then
         skipped = skipped + 1
         local reason = err:sub(#SKIP_PREFIX + 1)
         io.write(string.format("  [SKIP] %s (%s)\n", c.name, reason))
