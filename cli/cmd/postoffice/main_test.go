@@ -1,0 +1,363 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var testBinaryPath string
+
+func TestMain(m *testing.M) {
+	tmpDir, err := os.MkdirTemp("", "postoffice-cli-test-*")
+	if err != nil {
+		panic(err)
+	}
+	binPath := filepath.Join(tmpDir, "postoffice")
+	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		panic("failed to build test binary: " + err.Error() + "\n" + string(out))
+	}
+	testBinaryPath = binPath
+
+	code := m.Run()
+	_ = os.RemoveAll(tmpDir)
+	os.Exit(code)
+}
+
+type parsedCLIError struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func runCLI(t *testing.T, stdin string, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command(testBinaryPath, args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	exitCode := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else {
+			t.Fatalf("failed to run CLI: %v", err)
+		}
+	}
+	return stdout.String(), stderr.String(), exitCode
+}
+
+func assertErrorJSON(t *testing.T, stderr string, wantCode string) {
+	t.Helper()
+	var payload parsedCLIError
+	if err := json.Unmarshal([]byte(stderr), &payload); err != nil {
+		t.Fatalf("expected valid error JSON on stderr, got %q (err: %v)", stderr, err)
+	}
+	if payload.Error.Code != wantCode {
+		t.Fatalf("error.code = %q, want %q (stderr: %q)", payload.Error.Code, wantCode, stderr)
+	}
+	if payload.Error.Message == "" {
+		t.Fatalf("expected non-empty error.message, got empty (stderr: %q)", stderr)
+	}
+}
+
+func TestCLIArgsErrors(t *testing.T) {
+	_, stderr, code := runCLI(t, "")
+	if code != 1 {
+		t.Fatalf("expected exit code 1, got %d", code)
+	}
+	assertErrorJSON(t, stderr, "INVALID_ARGS")
+
+	_, stderr, code = runCLI(t, "", "unknown-cmd")
+	if code != 1 {
+		t.Fatalf("expected exit code 1, got %d", code)
+	}
+	assertErrorJSON(t, stderr, "UNKNOWN_COMMAND")
+}
+
+func TestCLIConvert(t *testing.T) {
+	testdataCol := filepath.Join("..", "..", "..", "testdata", "httpbin.postman_collection.json")
+
+	t.Run("argument errors", func(t *testing.T) {
+		cases := []struct {
+			args     []string
+			wantCode string
+		}{
+			{[]string{"convert"}, "INVALID_ARGS"},
+			{[]string{"convert", "json-to-toml"}, "INVALID_ARGS"},
+			{[]string{"convert", "json-to-toml", "--unknown-flag"}, "INVALID_ARGS"},
+			{[]string{"convert", "yaml", "--source", testdataCol}, "UNKNOWN_COMMAND"},
+		}
+		for _, tc := range cases {
+			_, stderr, code := runCLI(t, "", tc.args...)
+			if code != 1 {
+				t.Fatalf("args %v: exit code = %d, want 1", tc.args, code)
+			}
+			assertErrorJSON(t, stderr, tc.wantCode)
+		}
+	})
+
+	t.Run("json-to-toml and toml-to-json round trip", func(t *testing.T) {
+		tomlOut, stderr, code := runCLI(t, "", "convert", "json-to-toml", "--source", testdataCol)
+		if code != 0 {
+			t.Fatalf("json-to-toml failed (code=%d): %s", code, stderr)
+		}
+		if !strings.Contains(tomlOut, "[collection]") || !strings.Contains(tomlOut, "[[request]]") {
+			t.Fatalf("unexpected TOML output:\n%s", tomlOut)
+		}
+
+		editedTOML := strings.Replace(tomlOut, `name = "Httpbin Test Collection"`, `name = "Edited Collection"`, 1)
+		jsonOut, stderr, code := runCLI(t, editedTOML, "convert", "toml-to-json", "--source", testdataCol)
+		if code != 0 {
+			t.Fatalf("toml-to-json failed (code=%d): %s", code, stderr)
+		}
+
+		var merged map[string]any
+		if err := json.Unmarshal([]byte(jsonOut), &merged); err != nil {
+			t.Fatalf("merged JSON invalid: %v\n%s", err, jsonOut)
+		}
+		info, ok := merged["info"].(map[string]any)
+		if !ok || info["name"] != "Edited Collection" {
+			t.Fatalf("expected updated collection name, got %v", merged["info"])
+		}
+		if _, hasEvent := merged["event"]; !hasEvent {
+			t.Fatal("expected collection event preserved after toml-to-json")
+		}
+	})
+
+	t.Run("convert failure cases", func(t *testing.T) {
+		_, stderr, code := runCLI(t, "", "convert", "json-to-toml", "--source", filepath.Join(t.TempDir(), "missing.json"))
+		if code != 2 {
+			t.Fatalf("expected exit code 2, got %d", code)
+		}
+		assertErrorJSON(t, stderr, "CONVERT_ERROR")
+
+		_, stderr, code = runCLI(t, "[[[broken toml", "convert", "toml-to-json", "--source", testdataCol)
+		if code != 2 {
+			t.Fatalf("expected exit code 2, got %d", code)
+		}
+		assertErrorJSON(t, stderr, "CONVERT_ERROR")
+	})
+}
+
+func TestCLIRun(t *testing.T) {
+	t.Run("argument errors", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"run"},
+			{"run", "--index", "-1"},
+			{"run", "--unknown"},
+		} {
+			_, stderr, code := runCLI(t, "", args...)
+			if code != 1 {
+				t.Fatalf("args %v: exit code = %d, want 1", args, code)
+			}
+			assertErrorJSON(t, stderr, "INVALID_ARGS")
+		}
+	})
+
+	t.Run("execute request against local httptest server", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer cli-secret-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if r.Header.Get("User-Agent") != "cli-test-agent" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"path":  r.URL.Path,
+				"query": r.URL.Query().Get("filter"),
+			})
+		}))
+		defer srv.Close()
+
+		dir := t.TempDir()
+		envPath := filepath.Join(dir, "test.postman_environment.json")
+		globalsPath := filepath.Join(dir, "test.postman_globals.json")
+
+		if err := os.WriteFile(envPath, []byte(`{
+  "name": "CLI Env",
+  "values": [
+    { "key": "base_url", "value": "`+srv.URL+`" },
+    { "key": "api_token", "value": "cli-secret-token", "type": "secret" }
+  ]
+}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(globalsPath, []byte(`{
+  "name": "CLI Globals",
+  "values": [
+    { "key": "ua", "value": "cli-test-agent" }
+  ]
+}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		tomlInput := `
+[collection.auth]
+type = "bearer"
+token = "{{api_token}}"
+
+[[request]]
+name = "Get Item"
+method = "GET"
+url = "{{base_url}}/items/:id"
+
+[request.path_variables]
+id = "42"
+
+[request.headers]
+User-Agent = "{{ua}}"
+
+[request.query]
+filter = "open"
+`
+		stdout, stderr, code := runCLI(t, tomlInput, "run",
+			"--index", "0",
+			"--env", envPath,
+			"--globals", globalsPath,
+			"--timeout", "5000",
+		)
+		if code != 0 {
+			t.Fatalf("run failed (code=%d): %s", code, stderr)
+		}
+
+		var res struct {
+			StatusCode int    `json:"status_code"`
+			Body       string `json:"body"`
+			Verbose    string `json:"verbose"`
+			Request    struct {
+				Method  string `json:"method"`
+				URL     string `json:"url"`
+				Headers []struct {
+					Key   string `json:"key"`
+					Value string `json:"value"`
+				} `json:"headers"`
+			} `json:"request"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+			t.Fatalf("invalid run JSON output: %v\n%s", err, stdout)
+		}
+		if res.StatusCode != 200 {
+			t.Fatalf("status_code = %d, want 200 (body: %s)", res.StatusCode, res.Body)
+		}
+		if !strings.Contains(res.Body, `"/items/42"`) || !strings.Contains(res.Body, `"open"`) {
+			t.Fatalf("unexpected response body:\n%s", res.Body)
+		}
+		if strings.Contains(stdout, "cli-secret-token") {
+			t.Fatalf("secret leaked in stdout:\n%s", stdout)
+		}
+		if !strings.Contains(res.Verbose, "Bearer ********") {
+			t.Fatalf("expected masked Authorization in verbose:\n%s", res.Verbose)
+		}
+	})
+
+	t.Run("execution errors", func(t *testing.T) {
+		_, stderr, code := runCLI(t, "[[request]]\nurl = \"http://127.0.0.1:1\"", "run", "--index", "5")
+		if code != 2 {
+			t.Fatalf("expected exit code 2, got %d", code)
+		}
+		assertErrorJSON(t, stderr, "EXEC_ERROR")
+
+		_, stderr, code = runCLI(t, "invalid = [toml", "run", "--index", "0")
+		if code != 2 {
+			t.Fatalf("expected exit code 2, got %d", code)
+		}
+		assertErrorJSON(t, stderr, "EXEC_ERROR")
+	})
+}
+
+func TestCLICurl(t *testing.T) {
+	t.Run("argument errors", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"curl"},
+			{"curl", "--index", "-1"},
+			{"curl", "--unknown"},
+		} {
+			_, stderr, code := runCLI(t, "", args...)
+			if code != 1 {
+				t.Fatalf("args %v: exit code = %d, want 1", args, code)
+			}
+			assertErrorJSON(t, stderr, "INVALID_ARGS")
+		}
+	})
+
+	t.Run("generate curl command with and without mask-secrets", func(t *testing.T) {
+		dir := t.TempDir()
+		envPath := filepath.Join(dir, "curl.postman_environment.json")
+		if err := os.WriteFile(envPath, []byte(`{
+  "name": "Curl Env",
+  "values": [
+    { "key": "api_token", "value": "curl-secret-val", "type": "secret" }
+  ]
+}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		tomlInput := `
+[collection.auth]
+type = "bearer"
+token = "{{api_token}}"
+
+[[request]]
+name = "Create User"
+method = "POST"
+url = "https://api.example.com/users"
+body_type = "json"
+body = '{"name":"alice"}'
+`
+		stdout, stderr, code := runCLI(t, tomlInput, "curl", "--index", "0", "--env", envPath)
+		if code != 0 {
+			t.Fatalf("curl failed (code=%d): %s", code, stderr)
+		}
+		if !strings.Contains(stdout, "curl") || !strings.Contains(stdout, "-X 'POST'") {
+			t.Fatalf("unexpected curl output:\n%s", stdout)
+		}
+		if !strings.Contains(stdout, "Bearer curl-secret-val") {
+			t.Fatalf("expected unmasked secret when --mask-secrets is omitted:\n%s", stdout)
+		}
+
+		maskedOut, stderr, code := runCLI(t, tomlInput, "curl", "--index", "0", "--env", envPath, "--mask-secrets", "--insecure")
+		if code != 0 {
+			t.Fatalf("curl --mask-secrets failed (code=%d): %s", code, stderr)
+		}
+		if !strings.Contains(maskedOut, "-k") {
+			t.Fatalf("expected -k flag for --insecure:\n%s", maskedOut)
+		}
+		if strings.Contains(maskedOut, "curl-secret-val") || !strings.Contains(maskedOut, "Bearer ********") {
+			t.Fatalf("expected masked secret in curl output:\n%s", maskedOut)
+		}
+	})
+
+	t.Run("curl generation errors", func(t *testing.T) {
+		_, stderr, code := runCLI(t, "[[request]]\nurl = \"https://example.com\"", "curl", "--index", "3")
+		if code != 2 {
+			t.Fatalf("expected exit code 2, got %d", code)
+		}
+		assertErrorJSON(t, stderr, "CURL_ERROR")
+
+		_, stderr, code = runCLI(t, "bad = [toml", "curl", "--index", "0")
+		if code != 2 {
+			t.Fatalf("expected exit code 2, got %d", code)
+		}
+		assertErrorJSON(t, stderr, "CURL_ERROR")
+	})
+}
