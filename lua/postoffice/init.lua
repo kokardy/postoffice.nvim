@@ -1,11 +1,111 @@
+local buffer = require("postoffice.buffer")
+local cli = require("postoffice.cli")
+local config = require("postoffice.config")
+local curl = require("postoffice.curl")
+local env = require("postoffice.env")
+local response = require("postoffice.response")
+local treesitter = require("postoffice.treesitter")
+
 local M = {}
 
----@class PostofficeConfig
-M.config = {}
-
----@param opts? PostofficeConfig
+---@param opts? table
 function M.setup(opts)
-  M.config = vim.tbl_deep_extend("force", M.config, opts or {})
+  config.setup(opts)
+end
+
+---@param path? string
+function M.open(path)
+  buffer.open(path)
+end
+
+---@param on_done? fun(data: table|nil, err: string|nil)
+function M.run(on_done)
+  local bufnr = vim.api.nvim_get_current_buf()
+  local req_idx, ts_err = treesitter.get_request_index(bufnr)
+  if req_idx == nil then
+    vim.notify(ts_err or "対象リクエストを特定できませんでした", vim.log.levels.WARN)
+    if on_done then
+      on_done(nil, ts_err)
+    end
+    return
+  end
+
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local toml_text = table.concat(lines, "\n") .. "\n"
+
+  local args = {
+    "run",
+    "--index",
+    tostring(req_idx),
+    "--base-dir",
+    env.get_base_dir(bufnr),
+    "--timeout",
+    tostring(config.options.timeout_ms or 30000),
+  }
+
+  local active_env = env.get_active_env(bufnr)
+  if active_env and active_env ~= "" then
+    table.insert(args, "--env")
+    table.insert(args, active_env)
+  end
+
+  local globals_path = env.find_globals(bufnr)
+  if globals_path and globals_path ~= "" then
+    table.insert(args, "--globals")
+    table.insert(args, globals_path)
+  end
+
+  if config.options.insecure then
+    table.insert(args, "--insecure")
+  end
+
+  response.show_loading()
+
+  cli.run_async(args, toml_text, function(stdout, err)
+    if err or not stdout then
+      local msg = "HTTP リクエストの実行に失敗しました: " .. (err or "unknown error")
+      vim.notify(msg, vim.log.levels.ERROR)
+      if on_done then
+        on_done(nil, msg)
+      end
+      return
+    end
+
+    local ok, data = pcall(vim.json.decode, stdout)
+    if not ok or type(data) ~= "table" then
+      local msg = "CLI レスポンスの JSON パースに失敗しました"
+      vim.notify(msg, vim.log.levels.ERROR)
+      if on_done then
+        on_done(nil, msg)
+      end
+      return
+    end
+
+    if type(data.warnings) == "table" and #data.warnings > 0 then
+      vim.notify(table.concat(data.warnings, "\n"), vim.log.levels.WARN)
+    end
+
+    response.show(data)
+    if on_done then
+      on_done(data, nil)
+    end
+  end)
+end
+
+function M.select_env()
+  local bufnr = vim.api.nvim_get_current_buf()
+  env.select_env(bufnr)
+end
+
+---@param opts? { bang?: boolean, on_done?: fun(cmd: string|nil, err: string|nil) }
+function M.copy_curl(opts)
+  local bufnr = vim.api.nvim_get_current_buf()
+  local mask_secrets = opts and opts.bang or false
+  curl.copy(bufnr, mask_secrets, opts and opts.on_done or nil)
+end
+
+function M.toggle_response()
+  response.toggle()
 end
 
 return M

@@ -1,0 +1,46 @@
+local M = {}
+
+---@class PostofficeResponseKeymaps
+---@field body string
+---@field headers string
+---@field request string
+---@field verbose string
+---@field next_view string
+---@field prev_view string
+---@field close string
+
+---@class PostofficeConfig
+---@field cli_path? string
+---@field split_direction "vsplit"|"split"
+---@field timeout_ms number
+---@field insecure boolean
+---@field env_search_dirs? string[]
+---@field response_keymaps PostofficeResponseKeymaps
+
+---@type PostofficeConfig
+M.defaults = {
+  cli_path = nil,
+  split_direction = "vsplit",
+  timeout_ms = 30000,
+  insecure = false,
+  env_search_dirs = nil,
+  response_keymaps = {
+    body = "1",
+    headers = "2",
+    request = "3",
+    verbose = "4",
+    next_view = "<Tab>",
+    prev_view = "<S-Tab>",
+    close = "q",
+  },
+}
+
+---@type PostofficeConfig
+M.options = vim.deepcopy(M.defaults)
+
+---@param opts? table
+function M.setup(opts)
+  M.options = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), opts or {})
+end
+
+return M

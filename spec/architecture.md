@@ -1,0 +1,386 @@
+# アーキテクチャおよび実装仕様書 (`architecture.md`)
+
+本ドキュメントは、`postoffice.nvim` の全体アーキテクチャ、Neovim (Lua) 層と Go CLI 層の責務・入出力契約、Treesitter 連携、HTTP 実行と `curl -v` 相当トレース、環境変数管理、レスポンス表示 UI、およびビルド・拡張方針を定義します。
+
+関連仕様:
+- [TOML フォーマットおよび非破壊変換仕様書](./toml-format.md)
+- [Postman Collection JSON 仕様書](./collection-json.md)
+- [Postman Environment JSON 仕様書](./environment-json.md)
+
+---
+
+## 1. 概要・設計原則
+
+- **直接編集可能なテキストバッファ**: 専用 TUI フォームや入力モーダルは設けず、通常の Neovim バッファ（`filetype=toml`）をそのまま編集し、カーソル位置のリクエストを直接実行できる体験を提供します。
+- **2 通りのファイル運用**:
+  - **スタンドアロン `.toml`**: 手書き・管理された `.toml` ファイルを直接編集・実行。
+  - **`collection.json` の透過編集**: `:PostofficeOpen` または `postoffice://` URI で開いた `*.postman_collection.json` を TOML バッファとして透過的に編集し、保存時に元 JSON へ非破壊マージで書き戻します（通常の `:e *.json` は生 JSON のまま開きます）。
+- **Lua と Go CLI の明確な責務分離**:
+  - **Neovim (Lua 層)**: エディタ統合（仮想バッファ・コマンド・キーマップ）、`vim.treesitter` によるカーソル位置の `[[request]]` 特定、`vim.system` による非同期実行、環境選択 UI、レスポンスバッファ表示、クリップボード/レジスタ操作を担当。
+  - **Go CLI バイナリ**: JSON <-> TOML の非破壊変換、コメントアウトされた `disabled` 項目の解析・復元、変数スコープ解決と動的変数生成、`auth` 継承解決、`net/http` + `httptrace` による HTTP 実行および `curl -v` 相当トレース収集、`curl` コマンド生成を担当。
+- **段階的拡張を前提とした設計**: 初期フェーズでは主要機能（変換・実行・基本認証・主要ボディ・環境変数・Verbose トレース・`curl` コピー）を堅牢に実装し、将来的に `prerequest` / `test` スクリプトや高度な認証方式を追加しやすい疎結合なモジュール構成にします。
+
+---
+
+## 2. リポジトリ・ディレクトリ構成（モノレポ）
+
+```text
+postoffice.nvim/
+├── plugin/
+│   └── postoffice.lua          # コマンド定義・BufReadCmd/BufWriteCmd autocmd 登録
+├── lua/
+│   └── postoffice/
+│       ├── init.lua            # エントリポイント・setup(opts)
+│       ├── config.lua          # デフォルト設定と設定マージ
+│       ├── buffer.lua          # postoffice:// 仮想バッファ・透過読み書き制御
+│       ├── treesitter.lua      # toml パーサーによる [[request]] 特定
+│       ├── cli.lua             # Go CLI バイナリ探索・vim.system 非同期呼び出し
+│       ├── env.lua             # environment / globals ファイル検出・選択状態管理
+│       ├── response.lua        # 分割ウィンドウ・winbar・4ビュー切替表示
+│       └── curl.lua            # :PostofficeCopyCurl 実行・レジスタコピー
+├── cli/
+│   ├── go.mod
+│   ├── cmd/
+│   │   └── postoffice/
+│   │       └── main.go         # サブコマンドルーティング・CLI エントリポイント
+│   └── internal/
+│       ├── postman/            # Collection / Environment / Globals JSON モデル (v2.0/v2.1)
+│       ├── tomlconv/           # JSON <-> TOML 変換・非破壊マージ・コメント disabled 解析
+│       ├── vars/               # スコープ解決・再帰展開・動的変数・secret マスク
+│       ├── auth/               # 認証継承解決 (noauth / bearer / basic / apikey)
+│       ├── httpexec/           # net/http + httptrace 実行・curl -v 相当トレース生成
+│       └── curlgen/            # シェルエスケープ済み curl コマンド生成
+├── bin/                        # ローカルビルド済みバイナリ格納先（.gitignore 対象）
+└── spec/                       # 仕様書群
+```
+
+---
+
+## 3. 透過編集フロー（`postoffice://` URI / `:PostofficeOpen`）
+
+通常の `:e foo.postman_collection.json` は従来通り生 JSON ファイルとして開きます。TOML による透過編集は明示的なトリガーでのみ開始します。
+
+### 3.1 開くトリガー
+
+1. `:PostofficeOpen [path]`
+   - 引数 `[path]` を指定した場合はその JSON ファイルを対象とします。
+   - 引数を省略した場合、現在開いているバッファが `.json` ファイルであればそのファイルパスを対象とし、現在のウィンドウ（または設定に応じたバッファ）で `postoffice://<abs_path>` を開きます。
+2. `:e postoffice:///abs/path/to/foo.postman_collection.json`
+   - URI スキーム `postoffice://` を直接開きます。
+
+### 3.2 `BufReadCmd`（読み込み・JSON -> TOML 展開）
+
+1. `plugin/postoffice.lua` に登録された `BufReadCmd`（パターン `postoffice://*`）が発火します。
+2. URI から元 JSON の絶対パスを抽出し、存在確認と正規化を行います。
+3. Go CLI の `postoffice convert json-to-toml --source <json_path>` を実行し、変換された TOML テキストをバッファへ書き込みます。
+4. バッファオプションを以下のように設定します。
+   - `buftype = "acwrite"`（Neovim の通常ファイル書き込みを抑止し、`BufWriteCmd` へ委譲）
+   - `filetype = "toml"`（Treesitter ハイライトおよびカーソル位置判定を有効化）
+   - `modified = false`
+   - バッファ変数 `vim.b.postoffice_source_json = <abs_path>` および `vim.b.postoffice_base_dir = <dirname(abs_path)>` を保持。
+
+### 3.3 `BufWriteCmd`（保存・TOML -> JSON 非破壊書き戻し）
+
+1. `:w` 実行時に `BufWriteCmd`（パターン `postoffice://*`）が発火します。
+2. 現在のバッファ内容全体（`nvim_buf_get_lines`）を stdin として `postoffice convert toml-to-json --source <json_path>` を呼び出します。
+3. CLI 側で元 JSON との非破壊マージおよびバリデーションが成功したら、一時ファイルへ書き出した上で `rename` による原子的書き込みを元 JSON パスに対して行います（CLI が stdout に JSON を返し Lua 側で原子書き込みするか、CLI `--in-place` 相当の原子的更新を行います。仕様としては CLI は stdout 出力を基本とし、Lua 側または CLI 側の原子的置換で元ファイル破損を防ぎます）。
+4. 書き込み成功時のみ `vim.bo[buf].modified = false` に戻し、保存完了を通知します。変換エラー（TOML 構文エラーや排他指定違反など）が発生した場合は元 JSON を上書きせず、`modified` を維持したままエラー詳細を通知します。
+
+### 3.4 外部変更とリロード
+
+- `:e!` 実行時は `BufReadCmd` により元 JSON から再度 TOML を生成して読み込みます。
+- 実行時（`:PostofficeRun` / `:PostofficeCopyCurl`）はディスク保存の有無に関わらず **現在のバッファ上の未保存 TOML 内容** をそのまま Go CLI へ渡して処理します。
+
+---
+
+## 4. Treesitter によるカーソル位置特定
+
+### 4.1 必須要件と前提チェック
+
+- **Neovim >= 0.10** および **Treesitter の `toml` パーサー** を必須とします。
+- 実行時に `vim.treesitter.get_parser(bufnr, "toml")` が取得できない場合は、自動フォールバックは行わず、`:TSInstall toml` 等による導入案内を含む明確なエラー通知を出して処理を中断します。
+
+### 4.2 `request_index` の算出ロジック
+
+TOML 文法上、`[[request]]` は `table_array_element` ノードとして解析され、後続の `[request.headers]` や `[request.body]` などのサブテーブルは同じ `[[request]]` ブロック（論理セクション）に論理上紐づきます（Treesitter の構文木上はルート `document` 直下に `table_array_element` と `table` が兄弟ノードとして並ぶ点に注意が必要です）。
+
+そのため、以下のアルゴリズムで 0-based の `request_index` を一意に特定します。
+
+1. `vim.treesitter.get_parser(bufnr, "toml"):parse()` で最新の構文木を取得します。
+2. ルートノード（`document`）直下の子ノードを先頭から走査し、ヘッダ名が `request` である `table_array_element` ノード（すなわち `[[request]]`）の開始行をすべて収集してリスト化します（出現順にインデックス `0, 1, 2, ...`）。
+   - 各 `[[request]]` ブロックの有効行範囲は、「自身の `[[request]]` の開始行」から「次の `[[request]]`、または別のトップレベルセクション（`[collection]` / `[[folder]]` 等、キー先頭が `request.` ではないテーブル）の開始行の直前」までとします。
+3. 現在のカーソル行（0-based）が含まれる `[[request]]` ブロックを探索します。
+   - **一致した場合**: その `request_index`（0-based）を確定します。
+   - **どの `[[request]]` 範囲にも含まれない場合**（例: `[collection]` や `[[folder]]`、ファイル先頭のコメント行など）: 実行対象リクエストが特定できない旨を警告通知し、リクエストは送信しません。
+4. 取得した `request_index` とバッファ全体のテキスト（`nvim_buf_get_lines`）を Go CLI へ渡します。
+
+---
+
+## 5. Go CLI サブコマンド・入出力契約（JSON over stdin/stdout）
+
+Go CLI（`postoffice`）は単発実行のステートレスなコマンドラインツールとして設計し、Neovim からは `vim.system` で非同期に呼び出します。
+
+### 5.1 共通入出力規約
+
+- **正常時**: 終了コード `0` を返し、結果を指定フォーマット（JSON またはテキスト）で `stdout` に出力します。
+- **エラー時**: 終了コード `1`（バリデーション/構文エラー等は `2` で区別可）を返し、`stderr` に以下の統一エラー JSON を出力します。
+
+```json
+{
+  "error": {
+    "code": "INVALID_TOML",
+    "message": "TOML の解析に失敗しました: line 24: ...",
+    "line": 24
+  }
+}
+```
+
+### 5.2 サブコマンド一覧
+
+#### 1. `postoffice convert json-to-toml`
+`collection.json` を TOML テキストへ変換します。
+
+- **引数**:
+  - `--source <path>`: 元 `collection.json` のパス（必須）
+- **入力**: なし
+- **出力 (`stdout`)**: 変換された TOML テキスト
+
+#### 2. `postoffice convert toml-to-json`
+TOML テキストを元 `collection.json` と非破壊マージして JSON へ変換します。
+
+- **引数**:
+  - `--source <path>`: マージ基準となる元 `collection.json` のパス（必須）
+- **入力 (`stdin`)**: バッファ上の TOML テキスト
+- **出力 (`stdout`)**: 非破壊マージ済みの Postman Collection v2.1.0 JSON テキスト
+
+#### 3. `postoffice run`
+指定インデックスの `[[request]]` を変数展開・認証解決した上で HTTP 実行し、レスポンスとトレース情報を返します。
+
+- **引数**:
+  - `--index <n>`: 実行対象 `[[request]]` の 0-based インデックス（必須）
+  - `--env <path>`: アクティブな `*.postman_environment.json` パス（任意）
+  - `--globals <path>`: `*.postman_globals.json` パス（任意）
+  - `--base-dir <dir>`: `body.mode = "file"` や `formdata` の相対ファイルパス解決基準ディレクトリ（任意、デフォルトはカレントディレクトリ）
+  - `--timeout <ms>`: リクエスト全体のタイムアウト（ミリ秒、デフォルト `30000`）
+  - `--insecure`: TLS 証明書検証スキップフラグ（任意）
+- **入力 (`stdin`)**: バッファ上の TOML テキスト
+- **出力 (`stdout`)**: 以下のレスポンス JSON
+
+```json
+{
+  "status_code": 200,
+  "status_text": "200 OK",
+  "proto": "HTTP/2.0",
+  "duration_ms": 142,
+  "timings": {
+    "dns_ms": 12,
+    "tcp_ms": 18,
+    "tls_ms": 34,
+    "ttfb_ms": 68,
+    "total_ms": 142
+  },
+  "size_bytes": 512,
+  "content_type": "application/json; charset=utf-8",
+  "headers": [
+    { "key": "Content-Type", "value": "application/json; charset=utf-8" }
+  ],
+  "body": "{\"ok\":true}",
+  "is_binary": false,
+  "request": {
+    "method": "POST",
+    "url": "https://api.example.com/v1/users",
+    "headers": [
+      { "key": "Authorization", "value": "Bearer ********" },
+      { "key": "Content-Type", "value": "application/json" }
+    ],
+    "body": "{\n  \"name\": \"alice\"\n}"
+  },
+  "verbose": "*   Trying 93.184.216.34:443...\n* Connected to api.example.com ...\n> POST /v1/users HTTP/2\n> Authorization: Bearer ********\n...",
+  "warnings": [
+    "未定義の変数があります: {{optional_flag}}"
+  ]
+}
+```
+
+#### 4. `postoffice curl`
+指定インデックスの `[[request]]` から実行可能な `curl` コマンド文字列を生成します。
+
+- **引数**:
+  - `--index <n>`: 対象 `[[request]]` の 0-based インデックス（必須）
+  - `--env <path>`: アクティブ環境 JSON パス（任意）
+  - `--globals <path>`: Globals JSON パス（任意）
+  - `--base-dir <dir>`: ファイルボディ相対パス解決用ディレクトリ（任意）
+  - `--mask-secrets`: `type: "secret"` の変数値を `********` にマスクして出力するフラグ（任意）
+- **入力 (`stdin`)**: バッファ上の TOML テキスト
+- **出力 (`stdout`)**: シェルエスケープ済みの `curl` コマンド文字列（複数行または整形済み）
+
+---
+
+## 6. HTTP 実行エンジンおよび `curl -v` 相当 Verbose トレース設計
+
+Go 標準の `net/http` に `net/http/httptrace.ClientTrace`、カスタム `http.RoundTripper`、および `http.Client.CheckRedirect` フックを組み合わせ、通信の詳細と実送受信データを記録します。
+
+### 6.1 `verbose` ログの出力形式
+
+`curl -v` に馴染みやすい接頭辞ルールでフォーマットします。
+
+- `* ` 接頭辞: 接続・解決・TLS・タイミングメタ情報
+  - DNS 解決開始・完了および解決された IP アドレス群
+  - TCP 接続の試行先 `IP:Port` と接続結果
+  - TLS ハンドシェイク情報（プロトコルバージョン、暗号スイート、ALPN ネゴシエーション結果、サーバ証明書の Subject CN と有効期限）
+  - タイミングサマリ（DNS / TCP / TLS / TTFB / Total）およびリダイレクト追跡通知
+- `> ` 接頭辞: 実際の送信リクエスト
+  - リクエストライン（例: `> POST /v1/users HTTP/1.1` または HTTP/2 相当情報）
+  - `Host` および送信リクエストヘッダ全行（`type: "secret"` に由来する値が含まれる場合はマスク済み）
+  - 空行の後に送信リクエストボディ（テキストかつ一定サイズ以下の場合に出力。`file` / バイナリ / `formdata` のファイルパートや巨大ボディは `<binary data: N bytes>` のようにサイズ要約を出力）
+- `< ` 接頭辞: 実際の受信レスポンス
+  - ステータスライン（例: `< HTTP/2.0 200 OK`）
+  - 受信レスポンスヘッダ全行（複数行の `Set-Cookie` 等も順序通りに記録）
+- **リダイレクト時の挙動**:
+  - リダイレクトが発生した場合、各ホップの `>`（リクエスト）と `<`（3xx レスポンス）および `* Issue another request to this URL: ...` を時系列で記録します。
+
+### 6.2 レスポンスボディの整形とバイナリ判定
+
+- レスポンスの `Content-Type` が `application/json` や `+json` の場合、またはテキストとして有効な JSON の場合は、Neovim 側の Body ビュー表示時にインデント整形（Go CLI 側または Lua 側での整形、ただし `size_bytes` は元の生バイト長を保持）を行います。
+- バイナリコンテンツ（画像・PDF・ZIP 等、または非 UTF-8 制御文字を含むデータ）の場合は `is_binary: true` として扱い、Body ビューではバイナリサイズと保存/プレビュー不可の案内を表示します。
+
+---
+
+## 7. 環境変数・機密値管理
+
+[Postman Environment JSON 仕様書](./environment-json.md) に完全準拠します。
+
+### 7.1 環境ファイルの検出と選択
+
+- **自動検出**: Lua 層で編集中ファイルの親ディレクトリからプロジェクトルート方向（または作業ディレクトリ配下）を検索し、`*.postman_environment.json` と `*.postman_globals.json` を検出します（`*.postman_environment.local.json` は単体候補には出さず、対応する本体ファイルのオーバーライドとして扱います）。
+- **環境切替 UI**: `:PostofficeEnv` コマンドで `vim.ui.select` を開き、アクティブ環境（または「環境なし」）を選択します。選択状態はバッファ単位（およびフォールバックとしてタブ/グローバル既定）で保持します。
+
+### 7.2 ローカルオーバーライドと変数解決
+
+- Go CLI は指定された `--env <foo.postman_environment.json>` を読み込む際、同ディレクトリに `<foo>.postman_environment.local.json` が存在すれば自動で読み込み、`key` 単位で値を上書きマージします（`enabled: false` の扱いも仕様通り）。
+- **スコープ優先順位**（低い順 -> 高い順）:
+  1. Global（`*.postman_globals.json`）
+  2. Collection（`[collection.variables]`）
+  3. Folder（適用対象 `[[folder]]` 階層の `[folder.variables]`。外側から内側へ上書き）
+  4. Environment（選択中の環境 JSON + `.local.json`）
+  5. Path Variables（`[request.path_variables]` の `:param` 展開）
+- **動的変数**: `{{$guid}}`, `{{$randomUUID}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$randomEmail}}` 等の `{{$...}}` 構文を実行のたびに評価します。
+- **エッジケース**:
+  - 未定義または `enabled: false` の変数は `{{var}}` リテラルのまま残し、`warnings` に記録します（Neovim 側で `vim.notify(..., vim.log.levels.WARN)` 表示）。
+  - 変数値の再帰展開は最大深度（例: 10 回）と循環参照検知により無限ループを防止します。
+
+### 7.3 機密値（`type: "secret"`）の保護
+
+- Environment / Globals 内で `type: "secret"` とマークされた変数の解決値は「機密値」として追跡します。
+- **マスク対象**: `postoffice run` 出力 JSON 内の `request`（送信詳細）、`verbose`（`curl -v` トレース）、およびエラーメッセージ・ログでは、該当する値（Basic 認証等でエンコードされた結果も含め、機密変数を含む認証ヘッダ値全体または該当文字列）を `********` に置換します。
+- **`curl` コマンド生成**:
+  - `:PostofficeCopyCurl`（`!` なし）: 手元ですぐ実行できるよう展開済みの実値を埋め込んだ `curl` コマンドをレジスタ（`+` および `""`）へコピーします。
+  - `:PostofficeCopyCurl!`（`!` 付き）: 共有・貼り付け用途向けに `--mask-secrets` を付与し、`type: "secret"` の値を `********` にマスクした `curl` コマンドをコピーします。
+
+---
+
+## 8. レスポンス表示 UI 仕様
+
+### 8.1 ウィンドウとバッファ管理
+
+- 実行結果は分割ウィンドウ（設定により `vsplit` または `split`、デフォルト `vsplit`）に **単一の読み取り専用バッファ**（`buftype = "nofile"`, `bufhidden = "hide"`, `swapfile = false`, `modifiable = false`）として表示します。
+- 2 回目以降の実行では新しい分割を増やさず、既存のレスポンスバッファを再利用して内容を更新します（ウィンドウが閉じられていれば再度開きます）。
+
+### 8.2 `winbar` 表示
+
+レスポンスウィンドウの `winbar` には、現在のレスポンス概要とアクティブビューを常時表示します。
+
+- 表示要素:
+  - **HTTP ステータス**: 例 `200 OK`（2xx / 3xx / 4xx / 5xx でハイライトグループを色分け）
+  - **応答時間**: 例 `142 ms`
+  - **レスポンスサイズ**: 例 `512 B` / `14.2 KB`
+  - **アクティブビューと切替ヒント**: 例 `[Body]  Headers  Request  Verbose`
+
+### 8.3 4 ビュー切替仕様
+
+レスポンスバッファに保持された最新レスポンスデータを使い、API 再送信なしでバッファローカルキーマップにより以下 4 ビューを瞬時に切り替えます。
+
+| ビュー名 | デフォルトキー | 内容 | `filetype` / ハイライト |
+| :--- | :--- | :--- | :--- |
+| **Body**（初期表示） | `1` または `gb` | 整形済みレスポンスボディ | `Content-Type` に応じて `json`, `xml`, `html`, `yaml`, `text` 等を設定 |
+| **Headers** | `2` または `gh` | HTTP ステータスラインと受信ヘッダ一覧（`Key: Value`） | `http` 相当または専用シンタックス |
+| **Request** | `3` または `gr` | 変数展開・認証解決後の送信リクエスト詳細（`secret` マスク済み） | `http` 相当または専用シンタックス |
+| **Verbose** | `4` または `gv` | `curl -v` 相当の raw トレースログ（`*` / `>` / `<` 行） | トレース行の接頭辞に応じた軽量ハイライト |
+
+- その他共通のバッファローカル操作: `q` でレスポンスウィンドウを閉じる、`Tab` / `S-Tab` でビューを巡回切替する。
+
+---
+
+## 9. コマンド・キーマップ・設定 (`setup(opts)`)
+
+### 9.1 ユーザーコマンド一覧
+
+| コマンド | 引数 / 修飾 | 動作 |
+| :--- | :--- | :--- |
+| `:PostofficeOpen [path]` | `[path]` 任意 | 指定 JSON（省略時は現在バッファの JSON）を `postoffice://` 仮想バッファとして TOML 透過編集で開く |
+| `:PostofficeRun` | なし | カーソル位置の `[[request]]` を特定し、非同期で HTTP リクエストを実行してレスポンスを表示 |
+| `:PostofficeEnv` | なし | `vim.ui.select` でアクティブな `environment.json` を選択・切替 |
+| `:PostofficeCopyCurl` | `!` 任意 | カーソル位置の `[[request]]` を `curl` コマンドとしてレジスタ（`+`, `""`）にコピー（`!` 付きで `secret` マスク） |
+| `:PostofficeResponse` | なし | 直近のレスポンスバッファを再表示（開いていればトグル/フォーカス） |
+
+### 9.2 `require("postoffice").setup(opts)` 設定構造
+
+```lua
+require("postoffice").setup({
+  -- nil の場合は bin/postoffice（Windows は bin/postoffice.exe）または PATH 上から自動解決
+  cli_path = nil,
+
+  -- レスポンスウィンドウの分割方向: "vsplit" | "split"
+  split_direction = "vsplit",
+
+  -- HTTP リクエスト既定タイムアウト（ミリ秒）
+  timeout_ms = 30000,
+
+  -- TLS 検証スキップ（自己署名証明書開発環境向け）
+  insecure = false,
+
+  -- 環境ファイルを探索する追加ディレクトリ（nil 時は編集中ファイルから上位探索）
+  env_search_dirs = nil,
+
+  -- レスポンスバッファ内のローカルキーマップ
+  response_keymaps = {
+    body = "1",
+    headers = "2",
+    request = "3",
+    verbose = "4",
+    next_view = "<Tab>",
+    prev_view = "<S-Tab>",
+    close = "q",
+  },
+})
+```
+
+---
+
+## 10. ビルド・配布および段階的拡張ロードマップ
+
+### 10.1 ビルド・バイナリ解決方針
+
+- **初期配布方式（`lazy.nvim` でのローカルビルド）**:
+  ```lua
+  {
+    "kokardy/postoffice.nvim",
+    build = "cd cli && go build -o ../bin/postoffice ./cmd/postoffice",
+    opts = {},
+  }
+  ```
+  （将来的に Windows やプリビルド配布に対応するため、ビルドスクリプト/Lua 側での OS 判定も拡張しやすい形にします。）
+- **バイナリ解決優先順位**:
+  1. `setup({ cli_path = ... })` で明示指定されたパス
+  2. プラグインルート配下の `bin/postoffice`（Windows では `bin/postoffice.exe`）
+  3. システム `PATH` 上の `postoffice`
+- **将来のプリビルド配布への拡張**: 将来的に GitHub Releases に各 OS/アーキテクチャ向けバイナリを公開する際は、`build` フックまたは初回起動時のダウンロードヘルパーを追加するだけで、同じ `bin/postoffice` 配置規約と解決ロジックをそのまま流用できます。
+
+### 10.2 段階的拡張ロードマップ
+
+| フェーズ | 対象機能 |
+| :--- | :--- |
+| **初期フェーズ** | `collection.json` (v2.0/v2.1) <-> TOML 非破壊変換、`postoffice://` 透過編集、Treesitter による `[[request]]` 特定と実行、認証（`noauth` / `bearer` / `basic` / `apikey` と継承）、ボディ全 5 モード（`raw` / `urlencoded` / `formdata` / `graphql` / `file`）、環境変数（`.local.json` / `globals` / 動的変数 / `secret` マスク）、4 ビューレスポンス表示（Body / Headers / Request / `curl -v` 相当 Verbose）、`:PostofficeCopyCurl` |
+| **拡張フェーズ 1** | `prerequest` / `test` スクリプト実行（Go CLI 内 `goja` 等による `pm.*` 互換ランタイム、Collection -> Folder -> Request の実行順遵守、Current Value のローカル状態永続化） |
+| **拡張フェーズ 2** | 高度な認証方式（`awsv4`, `oauth2`, `digest`, `oauth1`, `ntlm`, `hawk`, `edgegrid`）、保存済みレスポンス（`item.response`）の閲覧・保存、`protocolProfileBehavior`（`followRedirects` 等）の完全反映 |
+| **拡張フェーズ 3** | `vim.diagnostic` による未定義/無効化 `{{var}}` のリアルタイム警告、変数名の補完・ホバー表示、コレクション/リクエストツリーの一覧ピッカー |

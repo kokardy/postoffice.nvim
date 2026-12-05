@@ -1,0 +1,347 @@
+{
+  "info": {
+    "_postman_id": "11111111-2222-4333-8444-555555555555",
+    "name": "Httpbin Test Collection",
+    "description": "postoffice.nvim の変換・実行・認証継承・非破壊マージを検証するためのテストコレクション",
+    "version": "1.0.0",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "console.log('collection prerequest hook');"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://httpbin.org",
+      "type": "string"
+    },
+    {
+      "key": "legacy_endpoint",
+      "value": "/deprecated",
+      "type": "string",
+      "disabled": true
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{api_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "id": "req-root-anything",
+      "name": "Root Anything",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/anything",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "anything"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Basics",
+      "description": "基本的な GET・ヘッダ・クエリ・パス変数・リダイレクト検証",
+      "item": [
+        {
+          "id": "req-basics-get",
+          "name": "Get with Query & Headers",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json",
+                "description": "JSON レスポンスを要求"
+              },
+              {
+                "key": "User-Agent",
+                "value": "{{user_agent}}"
+              },
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Debug-Trace",
+                "value": "verbose",
+                "disabled": true
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/get?env=test",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "get"
+              ],
+              "query": [
+                {
+                  "key": "env",
+                  "value": "test"
+                },
+                {
+                  "key": "include_hidden",
+                  "value": "true",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK Sample",
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"args\": {\n    \"env\": \"test\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "id": "req-basics-status",
+          "name": "Status Path Variable",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/status/:code",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "status",
+                ":code"
+              ],
+              "variable": [
+                {
+                  "key": "code",
+                  "value": "200"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "req-basics-redirect",
+          "name": "Redirect Trace",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/redirect/1",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "redirect",
+                "1"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "description": "フォルダ認証継承および noauth 解除の検証",
+      "auth": {
+        "type": "basic",
+        "basic": [
+          {
+            "key": "username",
+            "value": "{{basic_user}}",
+            "type": "string"
+          },
+          {
+            "key": "password",
+            "value": "{{basic_pass}}",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "id": "req-auth-basic",
+          "name": "Basic Auth Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/basic-auth/{{basic_user}}/{{basic_pass}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "basic-auth",
+                "{{basic_user}}",
+                "{{basic_pass}}"
+              ]
+            }
+          }
+        },
+        {
+          "id": "req-auth-noauth",
+          "name": "No Auth Public",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/uuid",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "uuid"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Bodies",
+      "description": "JSON / urlencoded / formdata ボディ形式の検証",
+      "item": [
+        {
+          "id": "req-body-json",
+          "name": "Post JSON",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"hello from postoffice.nvim\",\n  \"timestamp\": \"{{$isoTimestamp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/post",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "post"
+              ]
+            }
+          }
+        },
+        {
+          "id": "req-body-urlencoded",
+          "name": "Post Form URL-Encoded",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "grant_type",
+                  "value": "client_credentials",
+                  "type": "text"
+                },
+                {
+                  "key": "scope",
+                  "value": "read:items",
+                  "type": "text"
+                },
+                {
+                  "key": "debug_mode",
+                  "value": "1",
+                  "type": "text",
+                  "disabled": true
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/post",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "post"
+              ]
+            }
+          }
+        },
+        {
+          "id": "req-body-formdata",
+          "name": "Post Multipart Form",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "title",
+                  "value": "postoffice-test",
+                  "type": "text"
+                },
+                {
+                  "key": "request_id",
+                  "value": "{{$guid}}",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/post",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "post"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

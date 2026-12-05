@@ -1,0 +1,19 @@
+{
+  "id": "44444444-5555-4666-8777-888888888888",
+  "name": "Postoffice Globals",
+  "values": [
+    {
+      "key": "user_agent",
+      "value": "postoffice.nvim/dev",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "base_url",
+      "value": "https://global-fallback.example.com",
+      "type": "default",
+      "enabled": true
+    }
+  ],
+  "_postman_variable_scope": "globals"
+}

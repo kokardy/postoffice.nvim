@@ -1,0 +1,219 @@
+package tomlconv
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestJSONToTOMLAndNonDestructiveRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	colPath := filepath.Join(dir, "sample.postman_collection.json")
+
+	// v2.0.0 auth 形式、_postman_id、event、response、disabled ヘッダ/クエリ、未知プロパティを含む元 JSON
+	origJSON := `{
+  "info": {
+    "_postman_id": "col-uuid-001",
+    "name": "Sample API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.0.0/collection.json",
+    "x_custom_info": "keep-me"
+  },
+  "x_root_ext": 42,
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": { "exec": ["console.log('col pre')"] }
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": { "token": "{{col_token}}" }
+  },
+  "variable": [
+    { "key": "base_url", "value": "https://api.example.com" },
+    { "key": "old_var", "value": "unused", "disabled": true }
+  ],
+  "item": [
+    {
+      "name": "Users",
+      "x_folder_ext": true,
+      "auth": {
+        "type": "basic",
+        "basic": { "username": "u", "password": "p" }
+      },
+      "item": [
+        {
+          "id": "req-1",
+          "name": "Get User",
+          "x_item_ext": "preserve-item",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('ok', () => {})"] }
+            }
+          ],
+          "response": [
+            { "name": "200 OK", "code": 200, "body": "{\"ok\":true}" }
+          ],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json", "description": "JSON only" },
+              { "key": "X-Disabled", "value": "off", "disabled": true }
+            ],
+            "url": {
+              "raw": "{{base_url}}/users/:id?active=true",
+              "host": ["{{base_url}}"],
+              "path": ["users", ":id"],
+              "query": [
+                { "key": "active", "value": "true" },
+                { "key": "debug", "value": "1", "disabled": true }
+              ],
+              "variable": [
+                { "key": "id", "value": "42" }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}`
+
+	if err := os.WriteFile(colPath, []byte(origJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlOut, err := JSONToTOML(colPath)
+	if err != nil {
+		t.Fatalf("JSONToTOML failed: %v", err)
+	}
+
+	if !strings.Contains(tomlOut, `id = "req-1"`) {
+		t.Fatalf("expected id = req-1 in TOML:\n%s", tomlOut)
+	}
+	if !strings.Contains(tomlOut, `# X-Disabled = "off"`) {
+		t.Fatalf("expected commented disabled header in TOML:\n%s", tomlOut)
+	}
+	if !strings.Contains(tomlOut, `# debug = "1"`) {
+		t.Fatalf("expected commented disabled query in TOML:\n%s", tomlOut)
+	}
+	if !strings.Contains(tomlOut, `type = "basic"`) {
+		t.Fatalf("expected v2.0.0 auth normalized in TOML:\n%s", tomlOut)
+	}
+
+	// TOML を編集: リネーム + フォルダ移動 + 自由記述コメント追加 + 新規リクエスト追加
+	editedTOML := strings.Replace(tomlOut, `name = "Get User"`, `name = "Fetch User Renamed"`, 1)
+	editedTOML = strings.Replace(editedTOML, `folder = "Users"`, `folder = "Users/V2"`, 1)
+	editedTOML = strings.Replace(editedTOML, `[request.headers]`, "[request.headers]\n# これは自由記述のメモコメント", 1)
+	editedTOML += `
+[[request]]
+name = "New Health"
+method = "GET"
+url = "{{base_url}}/health"
+`
+
+	mergedBytes, err := TOMLToJSON(editedTOML, colPath)
+	if err != nil {
+		t.Fatalf("TOMLToJSON failed: %v", err)
+	}
+
+	var merged map[string]any
+	if err := json.Unmarshal(mergedBytes, &merged); err != nil {
+		t.Fatalf("merged JSON invalid: %v", err)
+	}
+
+	// ルート拡張フィールド・_postman_id・event が保持されているか
+	if merged["x_root_ext"] != float64(42) {
+		t.Fatalf("lost x_root_ext: %v", merged["x_root_ext"])
+	}
+	info := merged["info"].(map[string]any)
+	if info["_postman_id"] != "col-uuid-001" || info["x_custom_info"] != "keep-me" {
+		t.Fatalf("lost info metadata: %v", info)
+	}
+	if info["schema"] != "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" {
+		t.Fatalf("expected v2.1.0 schema, got %v", info["schema"])
+	}
+
+	// v2.1.0 auth 配列形式への変換
+	colAuth := merged["auth"].(map[string]any)
+	if _, isArr := colAuth["bearer"].([]any); !isArr {
+		t.Fatalf("expected v2.1.0 bearer array, got %T", colAuth["bearer"])
+	}
+
+	// フォルダ階層 Users -> V2 に移動した req-1 のメタデータ保持を確認
+	rootItems := merged["item"].([]any)
+	if len(rootItems) != 2 { // Users folder + New Health
+		t.Fatalf("expected 2 root items, got %d", len(rootItems))
+	}
+	usersFolder := rootItems[0].(map[string]any)
+	if usersFolder["x_folder_ext"] != true {
+		t.Fatalf("lost x_folder_ext on Users folder")
+	}
+	v2Folder := usersFolder["item"].([]any)[0].(map[string]any)
+	if v2Folder["name"] != "V2" {
+		t.Fatalf("expected V2 folder, got %v", v2Folder["name"])
+	}
+	req1 := v2Folder["item"].([]any)[0].(map[string]any)
+	if req1["name"] != "Fetch User Renamed" {
+		t.Fatalf("expected renamed request, got %v", req1["name"])
+	}
+	if req1["x_item_ext"] != "preserve-item" {
+		t.Fatalf("lost x_item_ext")
+	}
+	if len(req1["event"].([]any)) != 1 || len(req1["response"].([]any)) != 1 {
+		t.Fatalf("lost event or response on req-1")
+	}
+	if ppb := req1["protocolProfileBehavior"].(map[string]any); ppb["disableBodyPruning"] != true {
+		t.Fatalf("lost protocolProfileBehavior")
+	}
+
+	// disabled ヘッダ復元 & 自由記述コメント非混入の確認
+	req1Req := req1["request"].(map[string]any)
+	headers := req1Req["header"].([]any)
+	if len(headers) != 2 {
+		t.Fatalf("expected 2 headers (Accept + disabled X-Disabled), got %d: %v", len(headers), headers)
+	}
+	h0 := headers[0].(map[string]any)
+	if h0["key"] != "Accept" || h0["description"] != "JSON only" {
+		t.Fatalf("lost header description: %v", h0)
+	}
+	h1 := headers[1].(map[string]any)
+	if h1["key"] != "X-Disabled" || h1["disabled"] != true {
+		t.Fatalf("expected disabled X-Disabled restored, got %v", h1)
+	}
+}
+
+func TestParseTOMLMutualExclusionBodyError(t *testing.T) {
+	badTOML := `
+[[request]]
+url = "https://example.com"
+body_type = "json"
+
+[request.body]
+mode = "graphql"
+query = "{ hello }"
+`
+	if _, err := ParseTOML(badTOML); err == nil {
+		t.Fatal("expected error when both body_type and [request.body] are specified")
+	}
+}
+
+func TestFolderPathEscaping(t *testing.T) {
+	parts := []string{"Auth/OAuth2", `Sub\Dir`, "Tokens"}
+	joined := JoinFolderPath(parts)
+	split := SplitFolderPath(joined)
+	if len(split) != len(parts) {
+		t.Fatalf("length mismatch: got %v, want %v", split, parts)
+	}
+	for i := range parts {
+		if split[i] != parts[i] {
+			t.Fatalf("part %d mismatch: got %q, want %q", i, split[i], parts[i])
+		}
+	}
+}

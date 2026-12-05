@@ -1,0 +1,49 @@
+[collection]
+name = "Standalone Test Requests"
+
+[collection.variables]
+base_url = "https://httpbin.org"
+
+[collection.auth]
+type = "bearer"
+token = "{{api_token}}"
+
+[[request]]
+name = "Get with Path Variable"
+method = "GET"
+url = "{{base_url}}/status/:code"
+
+[request.path_variables]
+code = "200"
+
+[request.headers]
+Accept = "application/json"
+User-Agent = "{{user_agent}}"
+# X-Disabled-Header = "ignored"
+
+[request.query]
+source = "standalone-toml"
+# debug = "true"
+
+[[request]]
+name = "Post JSON"
+method = "POST"
+url = "{{base_url}}/post"
+body_type = "json"
+body = '''
+{
+  "message": "standalone postoffice.nvim",
+  "request_id": "{{$guid}}"
+}
+'''
+
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "Public UUID (No Auth)"
+method = "GET"
+url = "{{base_url}}/uuid"
+
+[request.auth]
+type = "noauth"
