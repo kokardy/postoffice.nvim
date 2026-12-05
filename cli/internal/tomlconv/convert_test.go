@@ -2,6 +2,7 @@ package tomlconv
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -215,5 +216,62 @@ func TestFolderPathEscaping(t *testing.T) {
 		if split[i] != parts[i] {
 			t.Fatalf("part %d mismatch: got %q, want %q", i, split[i], parts[i])
 		}
+	}
+}
+
+func TestParseTOMLSyntaxErrorLine(t *testing.T) {
+	cases := []struct {
+		name     string
+		tomlText string
+		wantLine int
+	}{
+		{
+			name: "invalid operator on line 4",
+			tomlText: strings.Join([]string{
+				"[collection]",
+				`name = "Sample"`,
+				"[[request]]",
+				`method = = "GET"`,
+				`url = "https://example.com"`,
+			}, "\n"),
+			wantLine: 4,
+		},
+		{
+			name: "duplicate key on line 5",
+			tomlText: strings.Join([]string{
+				"[collection]",
+				`name = "Sample"`,
+				"[[request]]",
+				`url = "https://example.com"`,
+				`url = "https://example.org"`,
+			}, "\n"),
+			wantLine: 5,
+		},
+		{
+			name: "unclosed string on line 3",
+			tomlText: strings.Join([]string{
+				"[[request]]",
+				`method = "GET"`,
+				`url = "https://example.com`,
+			}, "\n"),
+			wantLine: 3,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseTOML(tc.tomlText)
+			if err == nil {
+				t.Fatal("expected parse error for invalid TOML")
+			}
+
+			var parseErr *ParseError
+			if !errors.As(err, &parseErr) {
+				t.Fatalf("expected *ParseError, got %T: %v", err, err)
+			}
+			if parseErr.Line() != tc.wantLine {
+				t.Fatalf("expected line %d, got %d (err=%v)", tc.wantLine, parseErr.Line(), err)
+			}
+		})
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,6 +20,12 @@ type cliErrorPayload struct {
 type cliErrorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	Line    int    `json:"line,omitempty"`
+}
+
+type lineError interface {
+	error
+	Line() int
 }
 
 func main() {
@@ -60,7 +67,7 @@ func runConvert(args []string) {
 	case "json-to-toml":
 		out, err := tomlconv.JSONToTOML(*source)
 		if err != nil {
-			exitErr("CONVERT_ERROR", err.Error(), 2)
+			exitErrFrom("CONVERT_ERROR", err, 2)
 		}
 		fmt.Print(out)
 	case "toml-to-json":
@@ -70,7 +77,7 @@ func runConvert(args []string) {
 		}
 		out, err := tomlconv.TOMLToJSON(string(stdinBytes), *source)
 		if err != nil {
-			exitErr("CONVERT_ERROR", err.Error(), 2)
+			exitErrFrom("CONVERT_ERROR", err, 2)
 		}
 		os.Stdout.Write(out)
 	default:
@@ -108,7 +115,7 @@ func runExec(args []string) {
 		Insecure:    *insecure,
 	})
 	if err != nil {
-		exitErr("EXEC_ERROR", err.Error(), 2)
+		exitErrFrom("EXEC_ERROR", err, 2)
 	}
 
 	enc := json.NewEncoder(os.Stdout)
@@ -147,17 +154,36 @@ func runCurl(args []string) {
 		Insecure:    *insecure,
 	}, *maskSecrets)
 	if err != nil {
-		exitErr("CURL_ERROR", err.Error(), 2)
+		exitErrFrom("CURL_ERROR", err, 2)
 	}
 
 	fmt.Print(cmd)
 }
 
+func extractErrorLine(err error) int {
+	var le lineError
+	if errors.As(err, &le) {
+		if line := le.Line(); line > 0 {
+			return line
+		}
+	}
+	return 0
+}
+
 func exitErr(code, msg string, exitCode int) {
+	exitErrWithLine(code, msg, 0, exitCode)
+}
+
+func exitErrFrom(code string, err error, exitCode int) {
+	exitErrWithLine(code, err.Error(), extractErrorLine(err), exitCode)
+}
+
+func exitErrWithLine(code, msg string, line, exitCode int) {
 	payload := cliErrorPayload{
 		Error: cliErrorBody{
 			Code:    code,
 			Message: msg,
+			Line:    line,
 		},
 	}
 	b, _ := json.Marshal(payload)
