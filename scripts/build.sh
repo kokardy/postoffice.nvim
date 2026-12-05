@@ -13,12 +13,6 @@ TARGET_OS="${GOOS:-$(go env GOOS)}"
 EXT=""
 if [ "${TARGET_OS}" = "windows" ]; then
   EXT=".exe"
-else
-  case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*)
-      EXT=".exe"
-      ;;
-  esac
 fi
 
 BIN_DIR="${PLUGIN_ROOT}/bin"
