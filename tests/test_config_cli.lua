@@ -1,0 +1,203 @@
+local h = require("tests.helpers")
+local assert = h.assert
+local config = require("postoffice.config")
+local cli = require("postoffice.cli")
+
+return h.suite("config & cli", function(ctx)
+  local tmp_dir
+
+  ctx.before_each(function()
+    h.reset_postoffice_state()
+    tmp_dir = h.make_temp_dir()
+  end)
+
+  ctx.after_each(function()
+    h.reset_postoffice_state()
+    h.rm_rf(tmp_dir)
+  end)
+
+  ctx.it("config.setup uses expected default values", function()
+    config.setup()
+    assert.is_nil(config.options.cli_path)
+    assert.equals("vsplit", config.options.split_direction)
+    assert.equals(30000, config.options.timeout_ms)
+    assert.is_false(config.options.insecure)
+    assert.is_nil(config.options.env_search_dirs)
+    assert.equals({
+      body = "1",
+      headers = "2",
+      request = "3",
+      verbose = "4",
+      next_view = "<Tab>",
+      prev_view = "<S-Tab>",
+      close = "q",
+    }, config.options.response_keymaps)
+  end)
+
+  ctx.it("config.setup deep-merges nested options without mutating defaults", function()
+    config.setup({
+      split_direction = "split",
+      timeout_ms = 5000,
+      insecure = true,
+      env_search_dirs = { "/tmp/envs" },
+      response_keymaps = {
+        close = "Q",
+        next_view = "L",
+      },
+    })
+
+    assert.equals("split", config.options.split_direction)
+    assert.equals(5000, config.options.timeout_ms)
+    assert.is_true(config.options.insecure)
+    assert.equals({ "/tmp/envs" }, config.options.env_search_dirs)
+    assert.equals("Q", config.options.response_keymaps.close)
+    assert.equals("L", config.options.response_keymaps.next_view)
+    assert.equals("1", config.options.response_keymaps.body)
+    assert.equals("2", config.options.response_keymaps.headers)
+    assert.equals("<S-Tab>", config.options.response_keymaps.prev_view)
+
+    -- defaults must remain untouched and subsequent setup({}) resets options
+    assert.equals("q", config.defaults.response_keymaps.close)
+    assert.equals("vsplit", config.defaults.split_direction)
+    config.setup({})
+    assert.equals("q", config.options.response_keymaps.close)
+    assert.equals("vsplit", config.options.split_direction)
+    assert.equals(30000, config.options.timeout_ms)
+  end)
+
+  ctx.it("cli.resolve_binary returns configured executable cli_path", function()
+    local script = h.write_mock_script(tmp_dir, "fake-cli", "#!/usr/bin/env bash\nexit 0\n")
+    config.setup({ cli_path = script })
+
+    local bin, err = cli.resolve_binary()
+    assert.equals(script, bin)
+    assert.is_nil(err)
+  end)
+
+  ctx.it("cli.resolve_binary returns error for missing or non-executable cli_path", function()
+    local missing = tmp_dir .. "/does-not-exist"
+    config.setup({ cli_path = missing })
+    local bin1, err1 = cli.resolve_binary()
+    assert.is_nil(bin1)
+    assert.contains("指定された cli_path が実行可能ではありません", err1)
+    assert.contains(missing, err1)
+
+    local non_exec = tmp_dir .. "/plain-file"
+    h.write_file(non_exec, "#!/usr/bin/env bash\nexit 0\n")
+    config.setup({ cli_path = non_exec })
+    local bin2, err2 = cli.resolve_binary()
+    assert.is_nil(bin2)
+    assert.contains("指定された cli_path が実行可能ではありません", err2)
+  end)
+
+  ctx.it("cli.run_sync handles stdout and stdin on success", function()
+    local script = h.write_mock_script(
+      tmp_dir,
+      "echo-cli",
+      [[#!/usr/bin/env bash
+set -euo pipefail
+body="$(cat)"
+printf 'args=%s|stdin=%s\n' "$*" "$body"
+]]
+    )
+    config.setup({ cli_path = script })
+
+    local stdout, err = cli.run_sync({ "run", "--index", "2" }, "hello-toml")
+    assert.is_nil(err)
+    assert.equals("args=run --index 2|stdin=hello-toml\n", stdout)
+  end)
+
+  ctx.it("cli.run_sync parses JSON error.message and plain/empty stderr", function()
+    local script = h.write_mock_script(
+      tmp_dir,
+      "err-cli",
+      [[#!/usr/bin/env bash
+case "${1:-}" in
+  json)
+    printf '{"error":{"code":"ERR_PARSE","message":"invalid request index"}}\n' >&2
+    exit 1
+    ;;
+  plain)
+    printf 'plain stderr failure\n' >&2
+    exit 2
+    ;;
+  empty)
+    exit 3
+    ;;
+esac
+]]
+    )
+    config.setup({ cli_path = script })
+
+    local out1, err1 = cli.run_sync({ "json" })
+    assert.is_nil(out1)
+    assert.equals("invalid request index", err1)
+
+    local out2, err2 = cli.run_sync({ "plain" })
+    assert.is_nil(out2)
+    assert.equals("plain stderr failure", err2)
+
+    local out3, err3 = cli.run_sync({ "empty" })
+    assert.is_nil(out3)
+    assert.equals("postoffice CLI が異常終了しました (code=3)", err3)
+  end)
+
+  ctx.it("cli.run_async delivers stdout and JSON error.message asynchronously", function()
+    local script = h.write_mock_script(
+      tmp_dir,
+      "async-cli",
+      [[#!/usr/bin/env bash
+if [ "${1:-}" = "ok" ]; then
+  body="$(cat)"
+  printf '{"ok":true,"echo":%q}\n' "$body"
+  exit 0
+fi
+printf '{"error":{"message":"async json error"}}\n' >&2
+exit 1
+]]
+    )
+    config.setup({ cli_path = script })
+
+    local done1 = false
+    local out1, err1
+    cli.run_async({ "ok" }, "payload", function(stdout, err)
+      out1 = stdout
+      err1 = err
+      done1 = true
+    end)
+    assert.is_true(vim.wait(3000, function()
+      return done1
+    end, 10), "run_async success timed out")
+    assert.is_nil(err1)
+    assert.contains('"ok":true', out1)
+    assert.contains("payload", out1)
+
+    local done2 = false
+    local out2, err2
+    cli.run_async({ "fail" }, nil, function(stdout, err)
+      out2 = stdout
+      err2 = err
+      done2 = true
+    end)
+    assert.is_true(vim.wait(3000, function()
+      return done2
+    end, 10), "run_async error timed out")
+    assert.is_nil(out2)
+    assert.equals("async json error", err2)
+
+    -- Invalid cli_path still invokes callback asynchronously with error
+    config.setup({ cli_path = tmp_dir .. "/missing" })
+    local done3 = false
+    local out3, err3
+    cli.run_async({ "ok" }, nil, function(stdout, err)
+      out3 = stdout
+      err3 = err
+      done3 = true
+    end)
+    assert.is_true(vim.wait(3000, function()
+      return done3
+    end, 10), "run_async missing cli_path timed out")
+    assert.is_nil(out3)
+    assert.contains("指定された cli_path が実行可能ではありません", err3)
+  end)
+end)
