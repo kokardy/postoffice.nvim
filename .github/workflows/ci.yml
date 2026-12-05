@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: cli/go.mod
+
+      - name: Check gofmt
+        working-directory: cli
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet
+        working-directory: cli
+        run: go vet ./...
+
+      - name: Run go test
+        working-directory: cli
+        run: go test -race -v ./...
+
+      - name: Verify build script
+        run: |
+          bash -n scripts/build.sh
+          ./scripts/build.sh
+
+  lua:
+    name: Lua (Neovim)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Neovim
+        uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
+
+      - name: Run Lua tests
+        run: |
+          nvim --version
+          if [ -x "./tests/run.sh" ]; then
+            ./tests/run.sh
+          elif [ -f "./tests/run.sh" ]; then
+            bash ./tests/run.sh
+          else
+            echo "tests/run.sh not found; skipping Lua tests."
+          fi

@@ -54,17 +54,17 @@ type ResolvedFormPart struct {
 
 // ResolvedRequest は変数展開・認証継承・URL/ボディ解決が完了したリクエスト。
 type ResolvedRequest struct {
-	Method       string
-	URL          string
-	Headers      []KV
-	BodyMode     string // "", "raw", "urlencoded", "formdata", "graphql", "file"
-	RawBody      string
-	URLEncoded   []KV
-	FormParts    []ResolvedFormPart
-	FileSrc      string
-	ContentType  string // 自動付与が必要な場合に設定（既定ヘッダ未設定時）
-	Resolver     *vars.Resolver
-	Warnings     []string
+	Method      string
+	URL         string
+	Headers     []KV
+	BodyMode    string // "", "raw", "urlencoded", "formdata", "graphql", "file"
+	RawBody     string
+	URLEncoded  []KV
+	FormParts   []ResolvedFormPart
+	FileSrc     string
+	ContentType string // 自動付与が必要な場合に設定（既定ヘッダ未設定時）
+	Resolver    *vars.Resolver
+	Warnings    []string
 }
 
 // Timings は通信各フェーズの所要時間（ミリ秒）。
@@ -611,14 +611,14 @@ type traceLogger struct {
 	bodyLen      int
 	hopCount     int
 
-	dnsStart   time.Time
-	dnsDur     time.Duration
-	tcpStart   time.Time
-	tcpDur     time.Duration
-	tlsStart   time.Time
-	tlsDur     time.Duration
-	wroteAt    time.Time
-	firstByte  time.Duration
+	dnsStart  time.Time
+	dnsDur    time.Duration
+	tcpStart  time.Time
+	tcpDur    time.Duration
+	tlsStart  time.Time
+	tlsDur    time.Duration
+	wroteAt   time.Time
+	firstByte time.Duration
 }
 
 func newTraceLogger(resolver *vars.Resolver, bodyPreview string, isBinary bool, bodyLen int) *traceLogger {

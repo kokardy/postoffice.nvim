@@ -54,18 +54,18 @@ type Folder struct {
 
 // Request は [[request]] セクションを表す。
 type Request struct {
-	ID             string
-	Name           string
-	Folder         string
-	Description    string
-	Method         string
-	URL            string
-	Headers        []KVEntry
-	Query          []KVEntry
-	PathVariables  []KVEntry
-	Auth           *Auth
-	Body           *Body
-	HasBody        bool
+	ID            string
+	Name          string
+	Folder        string
+	Description   string
+	Method        string
+	URL           string
+	Headers       []KVEntry
+	Query         []KVEntry
+	PathVariables []KVEntry
+	Auth          *Auth
+	Body          *Body
+	HasBody       bool
 }
 
 // Document は TOML ファイル全体の内部表現。

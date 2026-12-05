@@ -24,12 +24,12 @@ type Environment struct {
 }
 
 type rawEnvFile struct {
-	ID          string          `json:"id"`
-	Name        string          `json:"name"`
-	Scope       string          `json:"_postman_variable_scope"`
-	Values      []rawEnvEntry   `json:"values"`
-	Environment *rawEnvWrapper  `json:"environment"`
-	Globals     *rawEnvWrapper  `json:"globals"`
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Scope       string         `json:"_postman_variable_scope"`
+	Values      []rawEnvEntry  `json:"values"`
+	Environment *rawEnvWrapper `json:"environment"`
+	Globals     *rawEnvWrapper `json:"globals"`
 }
 
 type rawEnvWrapper struct {
