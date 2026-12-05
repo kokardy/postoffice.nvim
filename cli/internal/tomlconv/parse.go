@@ -1,6 +1,7 @@
 package tomlconv
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -8,6 +9,25 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/kokardy/postoffice.nvim/cli/internal/postman"
 )
+
+// ParseError は行番号情報を保持する TOML パースエラー。
+type ParseError struct {
+	LineNum int
+	Err     error
+}
+
+func (e *ParseError) Error() string {
+	return fmt.Sprintf("TOML の解析に失敗しました: %v", e.Err)
+}
+
+func (e *ParseError) Unwrap() error {
+	return e.Err
+}
+
+// Line はエラーが発生した行番号（1-based、不明な場合は 0）を返す。
+func (e *ParseError) Line() int {
+	return e.LineNum
+}
 
 type rawDocument struct {
 	Collection *rawCollection `toml:"collection"`
@@ -51,6 +71,20 @@ func ParseTOML(text string) (*Document, error) {
 	var raw rawDocument
 	meta, err := toml.Decode(text, &raw)
 	if err != nil {
+		var pe toml.ParseError
+		if errors.As(err, &pe) {
+			return nil, &ParseError{
+				LineNum: pe.Position.Line,
+				Err:     err,
+			}
+		}
+		var pePtr *toml.ParseError
+		if errors.As(err, &pePtr) && pePtr != nil {
+			return nil, &ParseError{
+				LineNum: pePtr.Position.Line,
+				Err:     err,
+			}
+		}
 		return nil, fmt.Errorf("TOML の解析に失敗しました: %w", err)
 	}
 

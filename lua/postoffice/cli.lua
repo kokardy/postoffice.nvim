@@ -43,8 +43,24 @@ local function format_cli_error(stderr, exit_code)
   local trimmed = vim.trim(stderr or "")
   if trimmed ~= "" then
     local ok, decoded = pcall(vim.json.decode, trimmed)
-    if ok and type(decoded) == "table" and type(decoded.error) == "table" and decoded.error.message then
-      return decoded.error.message
+    if
+      ok
+      and type(decoded) == "table"
+      and type(decoded.error) == "table"
+      and type(decoded.error.message) == "string"
+    then
+      local msg = decoded.error.message
+      local line = decoded.error.line
+      if type(line) == "number" and line > 0 then
+        local line_num = math.floor(line)
+        if msg == "" then
+          return string.format("line %d", line_num)
+        end
+        if not msg:lower():find("line%s+" .. tostring(line_num) .. "%f[%D]") then
+          return string.format("line %d: %s", line_num, msg)
+        end
+      end
+      return msg
     end
     return trimmed
   end
