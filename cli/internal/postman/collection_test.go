@@ -419,6 +419,14 @@ func TestNormalizeURLAndBuildPostmanURLObject(t *testing.T) {
 		if !reflect.DeepEqual(tmplObj["host"], []any{"{{base_url}}"}) {
 			t.Fatalf("unexpected template host: %v", tmplObj["host"])
 		}
+
+		colonTmplObj := BuildPostmanURLObject("{{host:port}}/ping", nil, nil)
+		if _, hasPort := colonTmplObj["port"]; hasPort {
+			t.Fatalf("unexpected port extracted from colon-bearing template host: %v", colonTmplObj["port"])
+		}
+		if !reflect.DeepEqual(colonTmplObj["host"], []any{"{{host:port}}"}) {
+			t.Fatalf("unexpected colon-bearing template host: %v", colonTmplObj["host"])
+		}
 	})
 }
 
@@ -545,8 +553,8 @@ func TestNonDestructivePreservation(t *testing.T) {
 		t.Fatal("event mutation on DeepCopyMap leaked to original collection")
 	}
 
-	// testdata の Basics フォルダ内 item[0] が持つ event / response が保持されていること
-	items := orig["item"].([]any)
+	// testdata の Basics フォルダ内 item[0] が持つ event / response がコピー後にも保持されていること
+	items := copied["item"].([]any)
 	basicsFolder := items[1].(map[string]any)
 	req0 := basicsFolder["item"].([]any)[0].(map[string]any)
 	if ev, ok := AsSlice(req0["event"]); !ok || len(ev) != 1 {
