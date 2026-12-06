@@ -21,6 +21,50 @@ vim.api.nvim_create_autocmd("BufWriteCmd", {
   end,
 })
 
+local ux_group = vim.api.nvim_create_augroup("PostofficeEditorUX", { clear = true })
+
+---@param bufnr integer
+local function attach_editor_ux(bufnr)
+  vim.bo[bufnr].omnifunc = "v:lua.require'postoffice.completion'.omnifunc"
+  require("postoffice.diagnostics").attach(bufnr)
+end
+
+vim.api.nvim_create_autocmd("FileType", {
+  group = ux_group,
+  pattern = "toml",
+  callback = function(ev)
+    local name = vim.api.nvim_buf_get_name(ev.buf)
+    if vim.startswith(name, "postoffice://") then
+      return
+    end
+
+    local vars = require("postoffice.vars")
+    local watch_group_name = "PostofficeRequestWatch_" .. ev.buf
+    if vars.has_request_table(ev.buf) then
+      pcall(vim.api.nvim_del_augroup_by_name, watch_group_name)
+      attach_editor_ux(ev.buf)
+      return
+    end
+
+    local watch_group = vim.api.nvim_create_augroup(watch_group_name, { clear = true })
+    vim.api.nvim_create_autocmd({ "TextChanged", "InsertLeave", "BufWritePost" }, {
+      group = watch_group,
+      buffer = ev.buf,
+      callback = function()
+        if not vim.api.nvim_buf_is_valid(ev.buf) or vim.bo[ev.buf].filetype ~= "toml" then
+          pcall(vim.api.nvim_del_augroup_by_id, watch_group)
+          return true
+        end
+        if vars.has_request_table(ev.buf) then
+          pcall(vim.api.nvim_del_augroup_by_id, watch_group)
+          attach_editor_ux(ev.buf)
+          return true
+        end
+      end,
+    })
+  end,
+})
+
 vim.api.nvim_create_user_command("PostofficeOpen", function(opts)
   require("postoffice").open(opts.args ~= "" and opts.args or nil)
 end, {
@@ -52,6 +96,24 @@ vim.api.nvim_create_user_command("PostofficeResponse", function()
   require("postoffice").toggle_response()
 end, {
   desc = "Toggle latest response window",
+})
+
+vim.api.nvim_create_user_command("PostofficeHover", function()
+  require("postoffice").hover()
+end, {
+  desc = "Show variable resolution hover under cursor",
+})
+
+vim.api.nvim_create_user_command("PostofficeRequests", function()
+  require("postoffice").pick_request()
+end, {
+  desc = "Pick and jump to a [[request]] in the current buffer",
+})
+
+vim.api.nvim_create_user_command("PostofficeDiagnostics", function()
+  require("postoffice").refresh_diagnostics()
+end, {
+  desc = "Refresh postoffice variable diagnostics in current buffer",
 })
 
 vim.api.nvim_create_user_command("PostofficeSavedResponses", function()

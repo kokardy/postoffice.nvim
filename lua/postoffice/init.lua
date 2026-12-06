@@ -2,7 +2,10 @@ local buffer = require("postoffice.buffer")
 local cli = require("postoffice.cli")
 local config = require("postoffice.config")
 local curl = require("postoffice.curl")
+local diagnostics = require("postoffice.diagnostics")
 local env = require("postoffice.env")
+local hover = require("postoffice.hover")
+local picker = require("postoffice.picker")
 local response = require("postoffice.response")
 local saved_responses = require("postoffice.saved_responses")
 local treesitter = require("postoffice.treesitter")
@@ -138,6 +141,18 @@ end
 
 function M.toggle_response()
   response.toggle()
+end
+
+function M.hover()
+  hover.show(vim.api.nvim_get_current_buf())
+end
+
+function M.pick_request()
+  picker.open(vim.api.nvim_get_current_buf())
+end
+
+function M.refresh_diagnostics()
+  diagnostics.refresh(vim.api.nvim_get_current_buf())
 end
 
 function M.saved_responses()

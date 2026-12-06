@@ -82,6 +82,8 @@ function M.on_buf_read(bufnr, uri)
 
   vim.b[bufnr].postoffice_source_json = path
   vim.b[bufnr].postoffice_base_dir = vim.fs.dirname(path)
+  vim.bo[bufnr].omnifunc = "v:lua.require'postoffice.completion'.omnifunc"
+  require("postoffice.diagnostics").attach(bufnr)
 end
 
 ---@param path string
