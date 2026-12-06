@@ -23,6 +23,7 @@ return h.suite("config & cli", function(ctx)
     assert.equals(30000, config.options.timeout_ms)
     assert.is_false(config.options.insecure)
     assert.is_nil(config.options.env_search_dirs)
+    assert.equals({ enabled = true }, config.options.diagnostics)
     assert.equals({
       body = "1",
       headers = "2",
@@ -40,6 +41,9 @@ return h.suite("config & cli", function(ctx)
       timeout_ms = 5000,
       insecure = true,
       env_search_dirs = { "/tmp/envs" },
+      diagnostics = {
+        enabled = false,
+      },
       response_keymaps = {
         close = "Q",
         next_view = "L",
@@ -50,6 +54,7 @@ return h.suite("config & cli", function(ctx)
     assert.equals(5000, config.options.timeout_ms)
     assert.is_true(config.options.insecure)
     assert.equals({ "/tmp/envs" }, config.options.env_search_dirs)
+    assert.equals({ enabled = false }, config.options.diagnostics)
     assert.equals("Q", config.options.response_keymaps.close)
     assert.equals("L", config.options.response_keymaps.next_view)
     assert.equals("1", config.options.response_keymaps.body)
@@ -59,10 +64,12 @@ return h.suite("config & cli", function(ctx)
     -- defaults must remain untouched and subsequent setup({}) resets options
     assert.equals("q", config.defaults.response_keymaps.close)
     assert.equals("vsplit", config.defaults.split_direction)
+    assert.is_true(config.defaults.diagnostics.enabled)
     config.setup({})
     assert.equals("q", config.options.response_keymaps.close)
     assert.equals("vsplit", config.options.split_direction)
     assert.equals(30000, config.options.timeout_ms)
+    assert.equals({ enabled = true }, config.options.diagnostics)
   end)
 
   ctx.it("cli.resolve_binary returns configured executable cli_path", function()

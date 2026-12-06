@@ -149,6 +149,9 @@ function M.set_active_env(bufnr, env_path)
     M._buf_envs[bufnr] = env_path
     M._default_env = env_path
   end
+  pcall(function()
+    require("postoffice.diagnostics").refresh_all()
+  end)
 end
 
 ---@param bufnr integer

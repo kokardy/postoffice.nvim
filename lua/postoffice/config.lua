@@ -9,12 +9,16 @@ local M = {}
 ---@field prev_view string
 ---@field close string
 
+---@class PostofficeDiagnosticsConfig
+---@field enabled boolean
+
 ---@class PostofficeConfig
 ---@field cli_path? string
 ---@field split_direction "vsplit"|"split"
 ---@field timeout_ms number
 ---@field insecure boolean
 ---@field env_search_dirs? string[]
+---@field diagnostics PostofficeDiagnosticsConfig
 ---@field response_keymaps PostofficeResponseKeymaps
 
 ---@type PostofficeConfig
@@ -24,6 +28,9 @@ M.defaults = {
   timeout_ms = 30000,
   insecure = false,
   env_search_dirs = nil,
+  diagnostics = {
+    enabled = true,
+  },
   response_keymaps = {
     body = "1",
     headers = "2",

@@ -23,6 +23,7 @@ local suites = {
   require("tests.test_buffer"),
   require("tests.test_env"),
   require("tests.test_response"),
+  require("tests.test_editor_ux"),
 }
 
 local ok, res = xpcall(function()
