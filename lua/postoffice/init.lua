@@ -39,9 +39,17 @@ function M.run(on_done)
     tostring(req_idx),
     "--base-dir",
     env.get_base_dir(bufnr),
+    "--state-dir",
+    vim.fn.stdpath("state") .. "/postoffice",
     "--timeout",
     tostring(config.options.timeout_ms or 30000),
   }
+
+  local source_path = env.get_source_path(bufnr)
+  if source_path and source_path ~= "" then
+    table.insert(args, "--source")
+    table.insert(args, source_path)
+  end
 
   local active_env = env.get_active_env(bufnr)
   if active_env and active_env ~= "" then

@@ -13,6 +13,12 @@ type Auth struct {
 	Params map[string]string
 }
 
+// Scripts は prerequest / test スクリプトを表す。
+type Scripts struct {
+	PreRequest string
+	Test       string
+}
+
 // FormField は formdata モードの 1 フィールドを表す。
 type FormField struct {
 	Key         string
@@ -41,6 +47,7 @@ type CollectionMeta struct {
 	Version     string
 	Variables   []KVEntry
 	Auth        *Auth
+	Scripts     *Scripts
 }
 
 // Folder は [[folder]] セクションを表す。
@@ -50,6 +57,7 @@ type Folder struct {
 	Description string
 	Variables   []KVEntry
 	Auth        *Auth
+	Scripts     *Scripts
 }
 
 // Request は [[request]] セクションを表す。
@@ -64,6 +72,7 @@ type Request struct {
 	Query         []KVEntry
 	PathVariables []KVEntry
 	Auth          *Auth
+	Scripts       *Scripts
 	Body          *Body
 	HasBody       bool
 }

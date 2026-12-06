@@ -395,7 +395,6 @@ func TestAdvancedAuthRoundTrip(t *testing.T) {
     }
   ]
 }`
-
 	if err := os.WriteFile(colPath, []byte(origJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -454,5 +453,112 @@ func TestAdvancedAuthRoundTrip(t *testing.T) {
 	}
 	if !foundMaxBody {
 		t.Fatalf("expected maxBody=131072 preserved in edgegrid attrs: %v", edgeAttrs)
+	}
+}
+
+func TestScriptsRoundTripAndNonDestructiveEvents(t *testing.T) {
+	dir := t.TempDir()
+	colPath := filepath.Join(dir, "scripts.postman_collection.json")
+
+	origJSON := `{
+  "info": {
+    "name": "Scripted API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "id": "col-pre-id",
+      "listen": "prerequest",
+      "script": {
+        "id": "col-sc-id",
+        "type": "text/javascript",
+        "exec": ["pm.collectionVariables.set('from_col', '1');", "console.log('col');"]
+      }
+    },
+    {
+      "listen": "test",
+      "disabled": true,
+      "script": { "exec": ["// disabled col test"] }
+    }
+  ],
+  "item": [
+    {
+      "name": "FolderOnlyScript",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "exec": ["pm.variables.set('from_folder', '2');"] }
+        }
+      ],
+      "item": [
+        {
+          "id": "r1",
+          "name": "Run",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('ok', function() {", "  pm.response.to.be.ok;", "});"] }
+            },
+            {
+              "listen": "custom_hook",
+              "script": { "exec": ["// keep me"] }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "https://example.com/ping"
+          }
+        }
+      ]
+    }
+  ]
+}`
+	if err := os.WriteFile(colPath, []byte(origJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlOut, err := JSONToTOML(colPath)
+	if err != nil {
+		t.Fatalf("JSONToTOML failed: %v", err)
+	}
+	for _, want := range []string{"[collection.scripts]", "[folder.scripts]", "[request.scripts]", "FolderOnlyScript"} {
+		if !strings.Contains(tomlOut, want) {
+			t.Fatalf("expected %q in TOML:\n%s", want, tomlOut)
+		}
+	}
+
+	// スクリプト編集 & 検証
+	edited := strings.Replace(tomlOut, "console.log('col');", "console.log('col-edited');", 1)
+	mergedBytes, err := TOMLToJSON(edited, colPath)
+	if err != nil {
+		t.Fatalf("TOMLToJSON failed: %v", err)
+	}
+
+	var merged map[string]any
+	if err := json.Unmarshal(mergedBytes, &merged); err != nil {
+		t.Fatal(err)
+	}
+
+	colEvents := merged["event"].([]any)
+	if len(colEvents) != 2 {
+		t.Fatalf("expected 2 col events (updated prerequest + disabled test), got %d", len(colEvents))
+	}
+	colPre := colEvents[0].(map[string]any)
+	if colPre["id"] != "col-pre-id" || colPre["script"].(map[string]any)["id"] != "col-sc-id" {
+		t.Fatalf("lost col event metadata: %+v", colPre)
+	}
+	colExec := colPre["script"].(map[string]any)["exec"].([]any)
+	if len(colExec) != 2 || colExec[1] != "console.log('col-edited');" {
+		t.Fatalf("unexpected col exec lines: %+v", colExec)
+	}
+
+	folder := merged["item"].([]any)[0].(map[string]any)
+	if len(folder["event"].([]any)) != 1 {
+		t.Fatalf("expected folder event preserved")
+	}
+	reqItem := folder["item"].([]any)[0].(map[string]any)
+	reqEvents := reqItem["event"].([]any)
+	if len(reqEvents) != 2 {
+		t.Fatalf("expected custom_hook + test preserved, got %d", len(reqEvents))
 	}
 }

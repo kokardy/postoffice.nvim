@@ -91,6 +91,8 @@ func runExec(args []string) {
 	index := fs.Int("index", -1, "request index (0-based)")
 	envPath := fs.String("env", "", "environment.json path")
 	globalsPath := fs.String("globals", "", "globals.json path")
+	sourcePath := fs.String("source", "", "source collection.json path")
+	stateDir := fs.String("state-dir", "", "local state persistence directory")
 	baseDir := fs.String("base-dir", "", "base directory for relative paths")
 	timeoutMS := fs.Int("timeout", 30000, "timeout in milliseconds")
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
@@ -110,6 +112,8 @@ func runExec(args []string) {
 		Index:       *index,
 		EnvPath:     *envPath,
 		GlobalsPath: *globalsPath,
+		SourcePath:  *sourcePath,
+		StateDir:    *stateDir,
 		BaseDir:     *baseDir,
 		TimeoutMS:   *timeoutMS,
 		Insecure:    *insecure,
@@ -131,6 +135,8 @@ func runCurl(args []string) {
 	index := fs.Int("index", -1, "request index (0-based)")
 	envPath := fs.String("env", "", "environment.json path")
 	globalsPath := fs.String("globals", "", "globals.json path")
+	sourcePath := fs.String("source", "", "source collection.json path")
+	stateDir := fs.String("state-dir", "", "local state persistence directory")
 	baseDir := fs.String("base-dir", "", "base directory for relative paths")
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
 	maskSecrets := fs.Bool("mask-secrets", false, "mask secret values")
@@ -150,6 +156,8 @@ func runCurl(args []string) {
 		Index:       *index,
 		EnvPath:     *envPath,
 		GlobalsPath: *globalsPath,
+		SourcePath:  *sourcePath,
+		StateDir:    *stateDir,
 		BaseDir:     *baseDir,
 		Insecure:    *insecure,
 	}, *maskSecrets)

@@ -17,7 +17,8 @@ func EncodeTOML(doc *Document) string {
 		doc.Collection.Description != "" ||
 		doc.Collection.Version != "" ||
 		len(doc.Collection.Variables) > 0 ||
-		(doc.Collection.Auth != nil && doc.Collection.Auth.Type != "")
+		(doc.Collection.Auth != nil && doc.Collection.Auth.Type != "") ||
+		hasScripts(doc.Collection.Scripts)
 
 	if hasColMeta {
 		b.WriteString("[collection]\n")
@@ -38,6 +39,7 @@ func EncodeTOML(doc *Document) string {
 			b.WriteString("\n[collection.auth]\n")
 			writeAuthFields(&b, doc.Collection.Auth)
 		}
+		writeScriptsSection(&b, "collection.scripts", doc.Collection.Scripts)
 		needBlank = true
 	}
 
@@ -62,6 +64,7 @@ func EncodeTOML(doc *Document) string {
 			b.WriteString("\n[folder.auth]\n")
 			writeAuthFields(&b, f.Auth)
 		}
+		writeScriptsSection(&b, "folder.scripts", f.Scripts)
 		needBlank = true
 	}
 
@@ -114,6 +117,7 @@ func EncodeTOML(doc *Document) string {
 			b.WriteString("\n[request.auth]\n")
 			writeAuthFields(&b, r.Auth)
 		}
+		writeScriptsSection(&b, "request.scripts", r.Scripts)
 
 		// サブテーブル記法のボディ
 		if r.HasBody && r.Body != nil && r.Body.Mode != "raw" {
@@ -155,6 +159,23 @@ func EncodeTOML(doc *Document) string {
 	}
 
 	return b.String()
+}
+
+func hasScripts(s *Scripts) bool {
+	return s != nil && (s.PreRequest != "" || s.Test != "")
+}
+
+func writeScriptsSection(b *strings.Builder, section string, s *Scripts) {
+	if !hasScripts(s) {
+		return
+	}
+	b.WriteString("\n[" + section + "]\n")
+	if s.PreRequest != "" {
+		writeMultilineOrString(b, "prerequest", s.PreRequest)
+	}
+	if s.Test != "" {
+		writeMultilineOrString(b, "test", s.Test)
+	}
 }
 
 func writeAuthFields(b *strings.Builder, a *Auth) {

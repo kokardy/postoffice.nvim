@@ -5,6 +5,7 @@ local M = {}
 ---@field headers string
 ---@field request string
 ---@field verbose string
+---@field tests string
 ---@field next_view string
 ---@field prev_view string
 ---@field close string
@@ -29,6 +30,7 @@ M.defaults = {
     headers = "2",
     request = "3",
     verbose = "4",
+    tests = "5",
     next_view = "<Tab>",
     prev_view = "<S-Tab>",
     close = "q",
