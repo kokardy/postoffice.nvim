@@ -162,24 +162,34 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
     assert.is_nil(env.get_source_path(virtual_buf))
 
     -- M.run and curl.copy pass distinct --source for standalone .toml files in the same dir
-    local done_run = false
-    postoffice.run(function()
-      done_run = true
-    end)
-    assert.is_true(vim.wait(3000, function()
-      return done_run
-    end, 10), "postoffice.run timed out")
+    local treesitter = require("postoffice.treesitter")
+    local orig_get_request_index = treesitter.get_request_index
+    treesitter.get_request_index = function()
+      return 0, nil
+    end
+    local ok_exec, exec_err = pcall(function()
+      vim.api.nvim_set_current_buf(buf_a)
+      local done_run = false
+      postoffice.run(function()
+        done_run = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done_run
+      end, 10), "postoffice.run timed out")
 
-    vim.cmd.edit(vim.fn.fnameescape(toml_b))
-    local buf_b = vim.api.nvim_get_current_buf()
-    table.insert(bufs, buf_b)
-    local done_curl = false
-    curl.copy(buf_b, false, function()
-      done_curl = true
+      vim.cmd.edit(vim.fn.fnameescape(toml_b))
+      local buf_b = vim.api.nvim_get_current_buf()
+      table.insert(bufs, buf_b)
+      local done_curl = false
+      curl.copy(buf_b, false, function()
+        done_curl = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done_curl
+      end, 10), "curl.copy timed out")
     end)
-    assert.is_true(vim.wait(3000, function()
-      return done_curl
-    end, 10), "curl.copy timed out")
+    treesitter.get_request_index = orig_get_request_index
+    assert.is_true(ok_exec, exec_err)
 
     local args_text = h.read_file(captured_file)
     assert.contains(vim.fn.fnamemodify(toml_a, ":p"), args_text)
