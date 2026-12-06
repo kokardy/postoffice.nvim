@@ -209,4 +209,59 @@ return h.suite("response", function(ctx)
     response.toggle()
     assert.is_nil(get_response_win())
   end)
+
+  ctx.it("renders tests tab, highlights, console logs, script errors, and empty fallback", function()
+    local data = sample_response_data()
+    data.tests = {
+      { name = "status is 200", passed = true },
+      { name = "body has id", passed = false, error = "expected undefined to equal 1" },
+    }
+    data.console_logs = {
+      { level = "log", message = "debug msg" },
+      { level = "warn", message = "slow response" },
+    }
+    data.script_errors = {
+      "ReferenceError: foo is not defined",
+    }
+
+    response.show(data)
+    local bufnr = response._bufnr
+    local win = get_response_win()
+    assert.is_not_nil(win)
+    assert.contains("%#PostofficeTabActive#[Body]%*  Headers  Request  Verbose  Tests (1/2)", vim.wo[win].winbar)
+
+    -- cycle backward from body wraps to tests when script output exists
+    response.cycle_view(-1)
+    assert.equals("tests", response.get_current_view())
+    assert.equals("postoffice_tests", vim.bo[bufnr].filetype)
+    assert.contains("Body  Headers  Request  Verbose  %#PostofficeTabActive#[Tests (1/2)]%*", vim.wo[win].winbar)
+
+    assert.equals({
+      "[PASS] status is 200",
+      "[FAIL] body has id",
+      "  expected undefined to equal 1",
+      "",
+      "--- Console Logs ---",
+      "[log] debug msg",
+      "[warn] slow response",
+      "",
+      "--- Script Errors ---",
+      "ReferenceError: foo is not defined",
+    }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+
+    local ns_id = vim.api.nvim_get_namespaces().postoffice_response
+    local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
+    assert.is_true(#extmarks >= 7)
+    assert.equals("PostofficeStatusOk", extmarks[1][4].hl_group)
+    assert.equals("PostofficeStatusErr", extmarks[2][4].hl_group)
+    assert.equals("PostofficeStatusErr", extmarks[3][4].hl_group)
+
+    -- direct set_view("tests") when response has no script output shows empty message and keeps 4 winbar tabs
+    response.show(sample_response_data())
+    assert.is_nil(vim.wo[get_response_win()].winbar:find("Tests", 1, true))
+    response.set_view("tests")
+    assert.equals("tests", response.get_current_view())
+    assert.equals({ "(no test results)" }, vim.api.nvim_buf_get_lines(response._bufnr, 0, -1, false))
+    assert.is_nil(vim.wo[get_response_win()].winbar:find("Tests", 1, true))
+  end)
 end)

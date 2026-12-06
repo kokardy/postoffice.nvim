@@ -3,12 +3,14 @@ local config = require("postoffice.config")
 local M = {}
 
 local BUF_NAME = "postoffice://response"
-local VIEWS = { "body", "headers", "request", "verbose" }
+local BASE_VIEWS = { "body", "headers", "request", "verbose" }
+local ALL_VIEWS = { "body", "headers", "request", "verbose", "tests" }
 local VIEW_LABELS = {
   body = "Body",
   headers = "Headers",
   request = "Request",
   verbose = "Verbose",
+  tests = "Tests",
 }
 
 local ns_id = vim.api.nvim_create_namespace("postoffice_response")
@@ -86,11 +88,45 @@ local function escape_winbar(s)
   return (s:gsub("%%", "%%%%"))
 end
 
+---@return boolean
+local function has_script_output()
+  local d = M._last_data
+  if type(d) ~= "table" then
+    return false
+  end
+  return (type(d.tests) == "table" and #d.tests > 0)
+    or (type(d.console_logs) == "table" and #d.console_logs > 0)
+    or (type(d.script_errors) == "table" and #d.script_errors > 0)
+end
+
+---@return string[]
+local function visible_views()
+  if has_script_output() then
+    return ALL_VIEWS
+  end
+  return BASE_VIEWS
+end
+
+---@param view string
+---@return string
+local function view_tab_label(view)
+  if view == "tests" and type(M._last_data) == "table" and type(M._last_data.tests) == "table" and #M._last_data.tests > 0 then
+    local passed = 0
+    for _, t in ipairs(M._last_data.tests) do
+      if t.passed then
+        passed = passed + 1
+      end
+    end
+    return string.format("Tests (%d/%d)", passed, #M._last_data.tests)
+  end
+  return VIEW_LABELS[view] or view
+end
+
 ---@return string
 local function build_winbar()
   local tabs = {}
-  for _, v in ipairs(VIEWS) do
-    local label = VIEW_LABELS[v]
+  for _, v in ipairs(visible_views()) do
+    local label = view_tab_label(v)
     if v == M._current_view then
       table.insert(tabs, string.format("%%#PostofficeTabActive#[%s]%%*", label))
     else
@@ -134,6 +170,11 @@ local function bind_keymaps(bufnr)
   if km.verbose and km.verbose ~= "" then
     vim.keymap.set("n", km.verbose, function()
       M.set_view("verbose")
+    end, opts)
+  end
+  if km.tests and km.tests ~= "" then
+    vim.keymap.set("n", km.tests, function()
+      M.set_view("tests")
     end, opts)
   end
   if km.next_view and km.next_view ~= "" then
@@ -226,6 +267,103 @@ local function apply_verbose_highlights(bufnr, lines)
   end
 end
 
+---@param bufnr integer
+---@param lines string[]
+---@param line_hls table<integer, string>
+local function apply_line_highlights(bufnr, lines, line_hls)
+  vim.api.nvim_buf_clear_namespace(bufnr, ns_id, 0, -1)
+  for idx, hl in pairs(line_hls) do
+    local line = lines[idx] or ""
+    if hl and #line > 0 then
+      vim.api.nvim_buf_set_extmark(bufnr, ns_id, idx - 1, 0, {
+        end_row = idx - 1,
+        end_col = #line,
+        hl_group = hl,
+      })
+    end
+  end
+end
+
+---@param d table
+---@return string[], table<integer, string>
+local function build_tests_lines(d)
+  local lines = {}
+  local line_hls = {}
+
+  local function push_line(text, hl)
+    local safe = (text or ""):gsub("\r", "")
+    for _, part in ipairs(vim.split(safe, "\n", { plain = true })) do
+      table.insert(lines, part)
+      if hl then
+        line_hls[#lines] = hl
+      end
+    end
+  end
+
+  local tests = type(d.tests) == "table" and d.tests or {}
+  if #tests > 0 then
+    for _, t in ipairs(tests) do
+      local name = tostring(t.name or ""):gsub("[\r\n]+", " ")
+      if t.passed then
+        push_line("[PASS] " .. name, "PostofficeStatusOk")
+      else
+        push_line("[FAIL] " .. name, "PostofficeStatusErr")
+        if type(t.error) == "string" and t.error ~= "" then
+          for _, el in ipairs(vim.split(t.error:gsub("\r", ""), "\n", { plain = true })) do
+            push_line("  " .. el, "PostofficeStatusErr")
+          end
+        end
+      end
+    end
+  end
+
+  local logs = type(d.console_logs) == "table" and d.console_logs or {}
+  if #logs > 0 then
+    if #lines > 0 then
+      push_line("", nil)
+    end
+    push_line("--- Console Logs ---", "PostofficeVerboseMeta")
+    for _, entry in ipairs(logs) do
+      local level = tostring(entry.level or "log")
+      local msg = tostring(entry.message or "")
+      local hl = nil
+      if level == "error" then
+        hl = "PostofficeStatusErr"
+      elseif level == "warn" then
+        hl = "PostofficeStatusWarn"
+      elseif level == "info" or level == "log" then
+        hl = "PostofficeVerboseMeta"
+      end
+      local prefix = string.format("[%s] ", level)
+      local parts = vim.split(msg:gsub("\r", ""), "\n", { plain = true })
+      for i, part in ipairs(parts) do
+        if i == 1 then
+          push_line(prefix .. part, hl)
+        else
+          push_line("  " .. part, hl)
+        end
+      end
+    end
+  end
+
+  local script_errs = type(d.script_errors) == "table" and d.script_errors or {}
+  if #script_errs > 0 then
+    if #lines > 0 then
+      push_line("", nil)
+    end
+    push_line("--- Script Errors ---", "PostofficeStatusErr")
+    for _, err_msg in ipairs(script_errs) do
+      push_line(tostring(err_msg), "PostofficeStatusErr")
+    end
+  end
+
+  if #lines == 0 then
+    push_line("(no test results)", "PostofficeVerboseMeta")
+  end
+
+  return lines, line_hls
+end
+
 local function render()
   ensure_highlights()
   local bufnr = ensure_buffer()
@@ -233,6 +371,7 @@ local function render()
 
   local lines = {}
   local ft = "text"
+  local test_line_hls = nil
 
   if not M._last_data then
     lines = { "実行中..." }
@@ -284,6 +423,9 @@ local function render()
         lines = vim.split(vtext, "\n", { plain = true })
       end
       ft = "postoffice_verbose"
+    elseif M._current_view == "tests" then
+      lines, test_line_hls = build_tests_lines(d)
+      ft = "postoffice_tests"
     end
   end
 
@@ -294,6 +436,8 @@ local function render()
 
   if M._current_view == "verbose" and M._last_data then
     apply_verbose_highlights(bufnr, lines)
+  elseif M._current_view == "tests" and M._last_data and test_line_hls then
+    apply_line_highlights(bufnr, lines, test_line_hls)
   else
     vim.api.nvim_buf_clear_namespace(bufnr, ns_id, 0, -1)
   end
@@ -326,7 +470,7 @@ function M.show(data)
   end
 end
 
----@param view "body"|"headers"|"request"|"verbose"
+---@param view "body"|"headers"|"request"|"verbose"|"tests"
 function M.set_view(view)
   if not VIEW_LABELS[view] then
     return
@@ -337,15 +481,16 @@ end
 
 ---@param delta integer
 function M.cycle_view(delta)
+  local views = visible_views()
   local cur_idx = 1
-  for i, v in ipairs(VIEWS) do
+  for i, v in ipairs(views) do
     if v == M._current_view then
       cur_idx = i
       break
     end
   end
-  local next_idx = ((cur_idx - 1 + delta) % #VIEWS) + 1
-  M._current_view = VIEWS[next_idx]
+  local next_idx = ((cur_idx - 1 + delta) % #views) + 1
+  M._current_view = views[next_idx]
   render()
 end
 
