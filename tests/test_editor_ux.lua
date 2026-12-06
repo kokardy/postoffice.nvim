@@ -48,7 +48,7 @@ return h.suite("editor_ux", function(ctx)
     h.rm_rf(tmp_dir)
   end)
 
-  ctx.it("resolves scope precedence (Global < Collection < Folder outer->inner < Environment) and .local.json overrides", function()
+  ctx.it("resolves scope precedence (Global < Collection < Folder outer->inner < Environment), aligns globals with CLI, and applies env .local.json overrides", function()
     local globals_path = tmp_dir .. "/team.postman_globals.json"
     local globals_local_path = tmp_dir .. "/team.postman_globals.local.json"
     local env_path = tmp_dir .. "/dev.postman_environment.json"
@@ -71,6 +71,7 @@ return h.suite("editor_ux", function(ctx)
       vim.json.encode({
         values = {
           { key = "global_override_me", value = "local-global", enabled = true },
+          { key = "only_in_globals_local", value = "ignored", enabled = true },
         },
       })
     )
@@ -156,9 +157,13 @@ return h.suite("editor_ux", function(ctx)
       assert.equals("g-val", r_global.value)
       assert.equals("global", r_global.scope)
 
+      -- CLI の postman.LoadGlobals に合わせて globals.local.json は適用しない
       local r_g_local = vars.resolve_var(buf, "global_override_me", row)
-      assert.equals("local-global", r_g_local.value)
+      assert.equals("base-global", r_g_local.value)
       assert.equals("global", r_g_local.scope)
+
+      local r_g_local_only = vars.resolve_var(buf, "only_in_globals_local", row)
+      assert.equals("undefined", r_g_local_only.status)
 
       local r_outer = vars.resolve_var(buf, "outer_only", row)
       assert.equals("outer-val", r_outer.value)
@@ -571,5 +576,232 @@ EOF
     assert.is_not_nil(cmds.PostofficeHover)
     assert.is_not_nil(cmds.PostofficeRequests)
     assert.is_not_nil(cmds.PostofficeDiagnostics)
+  end)
+
+  ctx.it("scans # inside multiline/quoted strings and ignores trailing TOML comments outside strings", function()
+    local buf = make_toml_buf({
+      "[collection.variables]",
+      'ok = "val"',
+      "",
+      "[[request]]",
+      'name = "Comments"',
+      'method = "POST"',
+      'url = "https://example.com/{{ok}}" # {{ignored_trailing_comment}}',
+      'url2 = "https://example.com/#frag/{{missing_after_hash_in_str}}" # {{ignored_after_str}}',
+      'url3 = "escaped \\" # {{missing_in_escaped_quote}}" # {{ignored_after_escaped}}',
+      "body = '''",
+      "# {{missing_in_ml_literal}}",
+      "''' # {{ignored_after_ml_literal}}",
+      'body2 = """',
+      'line \\""" # {{missing_in_ml_basic}}',
+      '""" # {{ignored_after_ml_basic}}',
+    }, tmp_dir)
+
+    diagnostics.refresh(buf)
+    local diags = vim.diagnostic.get(buf, { namespace = diagnostics.namespace })
+    local messages = {}
+    for _, d in ipairs(diags) do
+      table.insert(messages, d.message)
+    end
+    table.sort(messages)
+
+    assert.equals({
+      "未定義の変数です: {{missing_after_hash_in_str}}",
+      "未定義の変数です: {{missing_in_escaped_quote}}",
+      "未定義の変数です: {{missing_in_ml_basic}}",
+      "未定義の変数です: {{missing_in_ml_literal}}",
+    }, messages)
+  end)
+
+  ctx.it("decodes basic string escapes in a single pass across vars and picker (treesitter & fallback)", function()
+    assert.equals("\\n", vars.decode_basic_string([[\\n]]))
+    assert.equals("a\nb", vars.decode_basic_string([[a\nb]]))
+    assert.equals("a", vars.decode_basic_string([[\u0061]]))
+    assert.equals("あ", vars.decode_basic_string([[\u3042]]))
+    assert.equals("😀", vars.decode_basic_string([[\U0001F600]]))
+    assert.equals('"', vars.decode_basic_string([[\"]]))
+    assert.equals("\b\t\n\f\r", vars.decode_basic_string([[\b\t\n\f\r]]))
+
+    local buf = make_toml_buf({
+      "[collection.variables]",
+      [["escaped\\n_key\u0061" = "val\\n_\\u0061_\\U0001F600"]],
+      "",
+      "[[request]]",
+      'name = "Req\\nName \\u0061\\\\n"',
+      'folder = "Dir\\u002FSub"',
+      'method = "GET"',
+      'url = "https://example.com/\\u0070\\u0061th"',
+    }, tmp_dir)
+
+    local resolved = vars.resolve_var(buf, "escaped\\n_keya", 4)
+    assert.equals("defined", resolved.status)
+    assert.equals("val\\n_\\u0061_\\U0001F600", resolved.value)
+    assert.equals("val\\n_\\u0061_\\U0001F600", vars.decode_basic_string([[val\\n_\\u0061_\\U0001F600]]))
+    -- Single-pass check on parsed TOML variable value:
+    local doc = vars.parse_toml_document({
+      "[collection.variables]",
+      [["k\u0061\\n" = "v\\n\u0061\U0001F600"]],
+    })
+    assert.equals("v\\na😀", doc.collection_vars["ka\\n"])
+
+    local ts_reqs = picker.list_requests(buf)
+    assert.equals(1, #ts_reqs)
+    assert.equals("Req\nName a\\n", ts_reqs[1].name)
+    assert.equals("Dir/Sub", ts_reqs[1].folder)
+    assert.equals("https://example.com/path", ts_reqs[1].url)
+
+    local orig_get_parser = vim.treesitter.get_parser
+    vim.treesitter.get_parser = function()
+      error("no parser")
+    end
+    local ok_fb, fb_reqs = pcall(picker.list_requests, buf)
+    vim.treesitter.get_parser = orig_get_parser
+    assert.is_true(ok_fb)
+    assert.equals(ts_reqs, fb_reqs)
+  end)
+
+  ctx.it("parses and normalizes TOML numeric variable values consistently with CLI ExtractString", function()
+    local buf = make_toml_buf({
+      "[collection.variables]",
+      "n_underscore = 1_000",
+      "n_exp_int = 1e3",
+      "n_exp_frac = 1.5e-2",
+      "n_plus = +42",
+      "n_neg_float = -3.14",
+      "n_hex = 0xff",
+      "n_oct = 0o755",
+      "n_bin = 0b1010",
+      "n_neg_zero = -0",
+      "",
+      "[[request]]",
+      'name = "Nums"',
+      'method = "GET"',
+      'url = "https://example.com"',
+    }, tmp_dir)
+
+    assert.equals("1000", vars.resolve_var(buf, "n_underscore", 12).value)
+    assert.equals("1000", vars.resolve_var(buf, "n_exp_int", 12).value)
+    assert.equals("0.015", vars.resolve_var(buf, "n_exp_frac", 12).value)
+    assert.equals("42", vars.resolve_var(buf, "n_plus", 12).value)
+    assert.equals("-3.14", vars.resolve_var(buf, "n_neg_float", 12).value)
+    assert.equals("255", vars.resolve_var(buf, "n_hex", 12).value)
+    assert.equals("493", vars.resolve_var(buf, "n_oct", 12).value)
+    assert.equals("10", vars.resolve_var(buf, "n_bin", 12).value)
+    assert.equals("0", vars.resolve_var(buf, "n_neg_zero", 12).value)
+  end)
+
+  ctx.it("stores multiline variable assignments in collection.variables, folder.variables, and request.path_variables", function()
+    local lines = {
+      "[collection.variables]",
+      "col_lit = '''",
+      "line1",
+      "line2\\nraw",
+      "'''",
+      'col_basic = """',
+      'hello \\',
+      '  world\\n\\u0061\\\\n',
+      '"""',
+      "",
+      "[[folder]]",
+      'path = "Auth"',
+      "",
+      "[folder.variables]",
+      "folder_ml = '''",
+      "f-line1",
+      "f-line2",
+      "'''",
+      "",
+      "[[request]]",
+      'name = "Multiline Vars"',
+      'folder = "Auth"',
+      'method = "GET"',
+      'url = "https://example.com/{{col_lit}}/{{col_basic}}/{{folder_ml}}"',
+      "",
+      "[request.path_variables]",
+      'id = """',
+      'seg-1\\',
+      '  -seg-2',
+      '"""',
+    }
+    local buf = make_toml_buf(lines, tmp_dir)
+
+    local r_col_lit = vars.resolve_var(buf, "col_lit", 23)
+    assert.equals("defined", r_col_lit.status)
+    assert.equals("line1\nline2\\nraw\n", r_col_lit.value)
+
+    local r_col_basic = vars.resolve_var(buf, "col_basic", 23)
+    assert.equals("defined", r_col_basic.status)
+    assert.equals("hello world\na\\n\n", r_col_basic.value)
+
+    local r_folder = vars.resolve_var(buf, "folder_ml", 23)
+    assert.equals("defined", r_folder.status)
+    assert.equals("f-line1\nf-line2\n", r_folder.value)
+
+    local doc = vars.parse_toml_document(lines)
+    assert.equals("seg-1-seg-2\n", doc.requests[1].path_variables["id"])
+  end)
+
+  ctx.it("ignores [[request]] inside multiline strings and attaches listeners when first [[request]] is added", function()
+    vim.cmd("filetype on")
+
+    -- 1. Standalone .toml with [[request]] ONLY inside multiline string must NOT attach
+    local fake_req_path = tmp_dir .. "/fake_req.toml"
+    h.write_file(
+      fake_req_path,
+      table.concat({
+        'body = """',
+        "[[request]]",
+        'url = "https://example.com/{{ignored}}"',
+        '"""',
+      }, "\n") .. "\n"
+    )
+    vim.cmd.edit(vim.fn.fnameescape(fake_req_path))
+    local fake_buf = vim.api.nvim_get_current_buf()
+    table.insert(created_bufs, fake_buf)
+    assert.is_false(vars.has_request_table(fake_buf))
+    assert.is_nil(vim.b[fake_buf].postoffice_diagnostics_attached)
+
+    -- 2. New/empty .toml buffer delays attachment until real [[request]] is added
+    local delayed_path = tmp_dir .. "/delayed.toml"
+    h.write_file(delayed_path, "")
+    vim.cmd.edit(vim.fn.fnameescape(delayed_path))
+    local delayed_buf = vim.api.nvim_get_current_buf()
+    table.insert(created_bufs, delayed_buf)
+
+    assert.equals("toml", vim.bo[delayed_buf].filetype)
+    assert.is_nil(vim.b[delayed_buf].postoffice_diagnostics_attached)
+    assert.is_false(vim.bo[delayed_buf].omnifunc == "v:lua.require'postoffice.completion'.omnifunc")
+
+    -- Adding [[request]] inside a multiline string + TextChanged must still NOT attach
+    vim.api.nvim_buf_set_lines(delayed_buf, 0, -1, false, {
+      "body = '''",
+      "[[request]]",
+      "'''",
+    })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = delayed_buf })
+    assert.is_nil(vim.b[delayed_buf].postoffice_diagnostics_attached)
+
+    -- Adding the first real [[request]] and triggering TextChanged attaches omnifunc & diagnostics
+    vim.api.nvim_buf_set_lines(delayed_buf, 0, -1, false, {
+      "[collection]",
+      'name = "Delayed"',
+      "",
+      "[[request]]",
+      'name = "First"',
+      'method = "GET"',
+      'url = "https://example.com/{{missing_delayed}}"',
+    })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = delayed_buf })
+
+    assert.is_true(vars.has_request_table(delayed_buf))
+    assert.equals("v:lua.require'postoffice.completion'.omnifunc", vim.bo[delayed_buf].omnifunc)
+    assert.is_true(vim.b[delayed_buf].postoffice_diagnostics_attached)
+    local delayed_diags = vim.diagnostic.get(delayed_buf, { namespace = diagnostics.namespace })
+    assert.equals(1, #delayed_diags)
+    assert.contains("missing_delayed", delayed_diags[1].message)
+
+    -- Temporary watch augroup should be removed after attachment
+    local ok_au, watch_autocmds = pcall(vim.api.nvim_get_autocmds, { group = "PostofficeRequestWatch_" .. delayed_buf })
+    assert.is_true((not ok_au) or (#watch_autocmds == 0))
   end)
 end)

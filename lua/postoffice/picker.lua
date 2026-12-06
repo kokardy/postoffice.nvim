@@ -16,14 +16,13 @@ local function unquote_toml_string(raw)
   local s = vim.trim(raw)
   if #s >= 6 and vim.startswith(s, '"""') and vim.endswith(s, '"""') then
     local inner = s:sub(4, -4)
-    inner = inner:gsub("^\r?\n", "")
-    return (inner:gsub('\\"', '"'):gsub("\\\\", "\\"):gsub("\\n", "\n"):gsub("\\r", "\r"):gsub("\\t", "\t"))
+    return vars.decode_basic_string(inner, true)
   elseif #s >= 6 and vim.startswith(s, "'''") and vim.endswith(s, "'''") then
     local inner = s:sub(4, -4)
     return (inner:gsub("^\r?\n", ""))
   elseif #s >= 2 and vim.startswith(s, '"') and vim.endswith(s, '"') then
     local inner = s:sub(2, -2)
-    return (inner:gsub('\\"', '"'):gsub("\\\\", "\\"):gsub("\\n", "\n"):gsub("\\r", "\r"):gsub("\\t", "\t"))
+    return vars.decode_basic_string(inner, false)
   elseif #s >= 2 and vim.startswith(s, "'") and vim.endswith(s, "'") then
     return s:sub(2, -2)
   end

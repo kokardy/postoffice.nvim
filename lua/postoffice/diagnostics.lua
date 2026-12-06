@@ -66,6 +66,80 @@ function M.clear(bufnr)
   end
 end
 
+---TOML の文字列・複数行文字列状態を追跡し、文字列外の `#` 以降（実コメント）を除いた行頭スライスと
+---行末時点での複数行文字列区切り（`'''` | `"""` | `nil`）を返す。
+---@param line string
+---@param ml_delim "'''"|'"""'|nil
+---@return string active_slice, "'''"|'"""'|nil next_ml_delim
+local function strip_toml_comment_for_line(line, ml_delim)
+  local i = 1
+  local n = #line
+  local in_single = nil ---@type "'"|'"'|nil
+
+  while i <= n do
+    local ch = line:sub(i, i)
+    if ml_delim == "'''" then
+      if line:sub(i, i + 2) == "'''" then
+        local j = i + 3
+        while j <= n and line:sub(j, j) == "'" do
+          j = j + 1
+        end
+        i = (j - i <= 5) and j or (i + 3)
+        ml_delim = nil
+      else
+        i = i + 1
+      end
+    elseif ml_delim == '"""' then
+      if ch == "\\" then
+        i = (i < n) and (i + 2) or (i + 1)
+      elseif line:sub(i, i + 2) == '"""' then
+        local j = i + 3
+        while j <= n and line:sub(j, j) == '"' do
+          j = j + 1
+        end
+        i = (j - i <= 5) and j or (i + 3)
+        ml_delim = nil
+      else
+        i = i + 1
+      end
+    elseif in_single == '"' then
+      if ch == "\\" then
+        i = (i < n) and (i + 2) or (i + 1)
+      elseif ch == '"' then
+        in_single = nil
+        i = i + 1
+      else
+        i = i + 1
+      end
+    elseif in_single == "'" then
+      if ch == "'" then
+        in_single = nil
+      end
+      i = i + 1
+    else
+      if line:sub(i, i + 2) == '"""' then
+        ml_delim = '"""'
+        i = i + 3
+      elseif line:sub(i, i + 2) == "'''" then
+        ml_delim = "'''"
+        i = i + 3
+      elseif ch == '"' then
+        in_single = '"'
+        i = i + 1
+      elseif ch == "'" then
+        in_single = "'"
+        i = i + 1
+      elseif ch == "#" then
+        return line:sub(1, i - 1), nil
+      else
+        i = i + 1
+      end
+    end
+  end
+
+  return line, ml_delim
+end
+
 ---指定バッファ内のテンプレート変数を検証し、未定義・無効化変数の警告診断を更新する。
 ---@param bufnr? integer
 function M.refresh(bufnr)
@@ -85,46 +159,46 @@ function M.refresh(bufnr)
   local lines = vim.api.nvim_buf_get_lines(target, 0, -1, false)
   local evaluator = vars.new_evaluator(target)
   local diags = {}
+  local ml_delim = nil
 
   for idx, line in ipairs(lines) do
     local row = idx - 1
-    -- 行頭が # のコメント行はスキップ
-    if not line:match("^%s*#") then
-      local pos = 1
-      while pos <= #line do
-        local s, e, inner = line:find("{{([^{}]+)}}", pos)
-        if not s then
-          break
-        end
-        local name = vim.trim(inner)
-        if name ~= "" then
-          local res = evaluator.resolve(name, row)
-          if res.status == "undefined" then
-            table.insert(diags, {
-              bufnr = target,
-              lnum = row,
-              col = s - 1,
-              end_lnum = row,
-              end_col = e,
-              severity = vim.diagnostic.severity.WARN,
-              source = "postoffice",
-              message = "未定義の変数です: {{" .. name .. "}}",
-            })
-          elseif res.status == "disabled" then
-            table.insert(diags, {
-              bufnr = target,
-              lnum = row,
-              col = s - 1,
-              end_lnum = row,
-              end_col = e,
-              severity = vim.diagnostic.severity.WARN,
-              source = "postoffice",
-              message = "無効化されている変数です: {{" .. name .. "}}",
-            })
-          end
-        end
-        pos = e + 1
+    local active_line
+    active_line, ml_delim = strip_toml_comment_for_line(line, ml_delim)
+    local pos = 1
+    while pos <= #active_line do
+      local s, e, inner = active_line:find("{{([^{}]+)}}", pos)
+      if not s then
+        break
       end
+      local name = vim.trim(inner)
+      if name ~= "" then
+        local res = evaluator.resolve(name, row)
+        if res.status == "undefined" then
+          table.insert(diags, {
+            bufnr = target,
+            lnum = row,
+            col = s - 1,
+            end_lnum = row,
+            end_col = e,
+            severity = vim.diagnostic.severity.WARN,
+            source = "postoffice",
+            message = "未定義の変数です: {{" .. name .. "}}",
+          })
+        elseif res.status == "disabled" then
+          table.insert(diags, {
+            bufnr = target,
+            lnum = row,
+            col = s - 1,
+            end_lnum = row,
+            end_col = e,
+            severity = vim.diagnostic.severity.WARN,
+            source = "postoffice",
+            message = "無効化されている変数です: {{" .. name .. "}}",
+          })
+        end
+      end
+      pos = e + 1
     end
   end
 

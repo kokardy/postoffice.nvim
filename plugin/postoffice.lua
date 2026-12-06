@@ -23,6 +23,12 @@ vim.api.nvim_create_autocmd("BufWriteCmd", {
 
 local ux_group = vim.api.nvim_create_augroup("PostofficeEditorUX", { clear = true })
 
+---@param bufnr integer
+local function attach_editor_ux(bufnr)
+  vim.bo[bufnr].omnifunc = "v:lua.require'postoffice.completion'.omnifunc"
+  require("postoffice.diagnostics").attach(bufnr)
+end
+
 vim.api.nvim_create_autocmd("FileType", {
   group = ux_group,
   pattern = "toml",
@@ -31,19 +37,31 @@ vim.api.nvim_create_autocmd("FileType", {
     if vim.startswith(name, "postoffice://") then
       return
     end
-    local lines = vim.api.nvim_buf_get_lines(ev.buf, 0, -1, false)
-    local has_request = false
-    for _, line in ipairs(lines) do
-      if line:match("^%s*%[%[request%]%]%s*$") or line:match("^%s*%[%[request%]%]%s*#") then
-        has_request = true
-        break
-      end
-    end
-    if not has_request then
+
+    local vars = require("postoffice.vars")
+    local watch_group_name = "PostofficeRequestWatch_" .. ev.buf
+    if vars.has_request_table(ev.buf) then
+      pcall(vim.api.nvim_del_augroup_by_name, watch_group_name)
+      attach_editor_ux(ev.buf)
       return
     end
-    vim.bo[ev.buf].omnifunc = "v:lua.require'postoffice.completion'.omnifunc"
-    require("postoffice.diagnostics").attach(ev.buf)
+
+    local watch_group = vim.api.nvim_create_augroup(watch_group_name, { clear = true })
+    vim.api.nvim_create_autocmd({ "TextChanged", "InsertLeave", "BufWritePost" }, {
+      group = watch_group,
+      buffer = ev.buf,
+      callback = function()
+        if not vim.api.nvim_buf_is_valid(ev.buf) or vim.bo[ev.buf].filetype ~= "toml" then
+          pcall(vim.api.nvim_del_augroup_by_id, watch_group)
+          return true
+        end
+        if vars.has_request_table(ev.buf) then
+          pcall(vim.api.nvim_del_augroup_by_id, watch_group)
+          attach_editor_ux(ev.buf)
+          return true
+        end
+      end,
+    })
   end,
 })
 
