@@ -252,6 +252,50 @@ func TestNormalizeAuthAndEncodeAuthV21(t *testing.T) {
 			t.Fatalf("round trip mismatch: got %+v, want %+v", roundTripped, orig)
 		}
 	})
+
+	t.Run("non-string auth attributes (bool and number) round trip", func(t *testing.T) {
+		rawV21 := map[string]any{
+			"type": "oauth1",
+			"oauth1": []any{
+				map[string]any{"key": "consumerKey", "value": "ck", "type": "string"},
+				map[string]any{"key": "addParamsToHeader", "value": true, "type": "boolean"},
+				map[string]any{"key": "addEmptyParamsToSign", "value": false, "type": "boolean"},
+				map[string]any{"key": "maxBody", "value": float64(131072), "type": "number"},
+			},
+		}
+		got := NormalizeAuth(rawV21)
+		if got == nil || got.Type != "oauth1" {
+			t.Fatalf("unexpected auth: %+v", got)
+		}
+		wantParams := map[string]string{
+			"consumerKey":          "ck",
+			"addParamsToHeader":    "true",
+			"addEmptyParamsToSign": "false",
+			"maxBody":              "131072",
+		}
+		if !reflect.DeepEqual(got.Params, wantParams) {
+			t.Fatalf("params = %+v, want %+v", got.Params, wantParams)
+		}
+		reEncoded := EncodeAuthV21(got)
+		reNormalized := NormalizeAuth(reEncoded)
+		if !reflect.DeepEqual(reNormalized, got) {
+			t.Fatalf("round trip mismatch: got %+v, want %+v", reNormalized, got)
+		}
+
+		// v2.0 flat object with bool/number
+		rawV20 := map[string]any{
+			"type": "edgegrid",
+			"edgegrid": map[string]any{
+				"accessToken": "at",
+				"maxBody":     float64(65536),
+				"extraFlag":   true,
+			},
+		}
+		got20 := NormalizeAuth(rawV20)
+		if got20 == nil || got20.Params["maxBody"] != "65536" || got20.Params["extraFlag"] != "true" {
+			t.Fatalf("unexpected v2.0 non-string auth: %+v", got20)
+		}
+	})
 }
 
 func TestNormalizeHeaders(t *testing.T) {

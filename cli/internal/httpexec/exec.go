@@ -31,14 +31,16 @@ const maxVerboseBodyBytes = 8192
 
 // Options は run / curl 共通の実行オプション。
 type Options struct {
-	Index       int
-	EnvPath     string
-	GlobalsPath string
-	SourcePath  string
-	StateDir    string
-	BaseDir     string
-	TimeoutMS   int
-	Insecure    bool
+	Index                   int
+	EnvPath                 string
+	GlobalsPath             string
+	SourcePath              string
+	StateDir                string
+	BaseDir                 string
+	TimeoutMS               int
+	Insecure                bool
+	Context                 context.Context
+	SkipBodyMaterialization bool
 }
 
 // KV は展開済みのキー・値ペア。
@@ -57,17 +59,28 @@ type ResolvedFormPart struct {
 
 // ResolvedRequest は変数展開・認証継承・URL/ボディ解決が完了したリクエスト。
 type ResolvedRequest struct {
-	Method      string
-	URL         string
-	Headers     []KV
-	BodyMode    string // "", "raw", "urlencoded", "formdata", "graphql", "file"
-	RawBody     string
-	URLEncoded  []KV
-	FormParts   []ResolvedFormPart
-	FileSrc     string
-	ContentType string // 自動付与が必要な場合に設定（既定ヘッダ未設定時）
-	Resolver    *vars.Resolver
-	Warnings    []string
+	Method            string
+	URL               string
+	Headers           []KV
+	BodyMode          string // "", "raw", "urlencoded", "formdata", "graphql", "file"
+	RawBody           string
+	URLEncoded        []KV
+	FormParts         []ResolvedFormPart
+	FileSrc           string
+	ContentType       string // 自動付与が必要な場合に設定（既定ヘッダ未設定時）
+	EffectiveAuth     *auth.Config
+	AppliedAuth       *auth.Applied
+	SignedBody        []byte
+	SignedContentType string
+	Resolver          *vars.Resolver
+	Warnings          []string
+
+	payloadBytes       []byte
+	runtimeContentType string
+	bodyPreview        string
+	isBinaryBody       bool
+	payloadErr         error
+	hasCachedPayload   bool
 }
 
 // Timings は通信各フェーズの所要時間（ミリ秒）。
@@ -229,7 +242,7 @@ func prepareRequest(tomlText string, opts Options) (*preparedRequest, error) {
 		prep.allScriptErrs = append(prep.allScriptErrs, preRunner.MaskedScriptErrors()...)
 	}
 
-	resolved, err := resolveFromContext(execCtx.doc, prep.reqCopy, execCtx.folderAuths, execCtx.resolver, execCtx.baseDir)
+	resolved, err := resolveFromContext(execCtx.doc, prep.reqCopy, execCtx.folderAuths, execCtx.resolver, execCtx.baseDir, opts)
 	if err != nil {
 		return prep, err
 	}
@@ -262,13 +275,9 @@ func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
 	return prep.resolved, nil
 }
 
-func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuths []*auth.Config, resolver *vars.Resolver, baseDir string) (*ResolvedRequest, error) {
-	// 認証の継承解決
+func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuths []*auth.Config, resolver *vars.Resolver, baseDir string, opts Options) (*ResolvedRequest, error) {
+	// 認証の継承解決（適用は URL/ヘッダ/ボディ構築後に行う）
 	effAuth := auth.ResolveEffective(toAuthConfig(req.Auth), folderAuths, toAuthConfig(doc.Collection.Auth))
-	appliedAuth, err := auth.Apply(effAuth, resolver)
-	if err != nil {
-		return nil, err
-	}
 
 	// URL の展開（{{var}} + :path_variable）
 	pathVarMap := kvEntriesToMap(req.PathVariables)
@@ -284,9 +293,6 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		ev, _ := resolver.Expand(q.Value)
 		extraQuery = append(extraQuery, url.QueryEscape(ek)+"="+url.QueryEscape(ev))
 	}
-	if appliedAuth != nil && appliedAuth.QueryKey != "" {
-		extraQuery = append(extraQuery, url.QueryEscape(appliedAuth.QueryKey)+"="+url.QueryEscape(appliedAuth.QueryValue))
-	}
 	if len(extraQuery) > 0 {
 		sep := "?"
 		if strings.Contains(resolvedURL, "?") {
@@ -295,33 +301,34 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		resolvedURL += sep + strings.Join(extraQuery, "&")
 	}
 
-	// ヘッダ構築（明示ヘッダ優先）
-	var headers []KV
+	method := strings.ToUpper(strings.TrimSpace(req.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+
+	out := &ResolvedRequest{
+		Method:        method,
+		URL:           resolvedURL,
+		EffectiveAuth: effAuth,
+		Resolver:      resolver,
+	}
+
 	hasHeader := func(name string) bool {
-		for _, h := range headers {
+		for _, h := range out.Headers {
 			if strings.EqualFold(h.Key, name) {
 				return true
 			}
 		}
 		return false
 	}
+
 	for _, h := range req.Headers {
 		if h.Disabled {
 			continue
 		}
 		hk, _ := resolver.Expand(h.Key)
 		hv, _ := resolver.Expand(h.Value)
-		headers = append(headers, KV{Key: hk, Value: hv})
-	}
-	if appliedAuth != nil && appliedAuth.HeaderKey != "" && !hasHeader(appliedAuth.HeaderKey) {
-		headers = append(headers, KV{Key: appliedAuth.HeaderKey, Value: appliedAuth.HeaderValue})
-	}
-
-	out := &ResolvedRequest{
-		Method:   req.Method,
-		URL:      resolvedURL,
-		Headers:  headers,
-		Resolver: resolver,
+		out.Headers = append(out.Headers, KV{Key: hk, Value: hv})
 	}
 
 	if req.HasBody && req.Body != nil {
@@ -396,13 +403,90 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		}
 	}
 
+	var (
+		bodyBytes   []byte
+		runtimeCT   string
+		bodyPreview string
+		isBinary    bool
+		payloadErr  error
+	)
+	needBody := !opts.SkipBodyMaterialization || auth.RequiresBody(effAuth, out.BodyMode)
+	if needBody {
+		bodyBytes, runtimeCT, bodyPreview, isBinary, payloadErr = buildRequestPayload(out)
+		out.payloadBytes = bodyBytes
+		out.runtimeContentType = runtimeCT
+		out.bodyPreview = bodyPreview
+		out.isBinaryBody = isBinary
+		out.payloadErr = payloadErr
+		out.hasCachedPayload = true
+		if payloadErr != nil && opts.SkipBodyMaterialization && auth.RequiresBody(effAuth, out.BodyMode) {
+			return nil, payloadErr
+		}
+		if payloadErr == nil && auth.RequiresBody(effAuth, out.BodyMode) && out.BodyMode != "" && out.BodyMode != "file" {
+			out.SignedBody = append([]byte(nil), bodyBytes...)
+			out.SignedContentType = runtimeCT
+		}
+	}
+
+	// 認証コンテキスト用ヘッダ（urlencoded/formdata の暗黙 Content-Type も署名計算へ含める）
+	ctxHeaders := make([]auth.HeaderKV, 0, len(out.Headers)+1)
+	for _, h := range out.Headers {
+		ctxHeaders = append(ctxHeaders, auth.HeaderKV{Key: h.Key, Value: h.Value})
+	}
+	if !hasHeader("Content-Type") && runtimeCT != "" {
+		ctxHeaders = append(ctxHeaders, auth.HeaderKV{Key: "Content-Type", Value: runtimeCT})
+	}
+
+	timeout := time.Duration(opts.TimeoutMS) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	appliedAuth, err := auth.ApplyWithContext(effAuth, resolver, auth.RequestContext{
+		Method:   out.Method,
+		URL:      out.URL,
+		Headers:  ctxHeaders,
+		Body:     bodyBytes,
+		Context:  opts.Context,
+		Timeout:  timeout,
+		Insecure: opts.Insecure,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out.AppliedAuth = appliedAuth
+
+	if appliedAuth != nil {
+		if appliedAuth.ResolvedURL != "" {
+			out.URL = appliedAuth.ResolvedURL
+		}
+		out.URL = appendAuthQueryParams(out.URL, appliedAuth.AllQueryParams(), resolver)
+		for _, h := range appliedAuth.AllHeaders() {
+			if !hasHeader(h.Key) {
+				out.Headers = append(out.Headers, KV{Key: h.Key, Value: h.Value})
+			}
+		}
+	}
+
 	out.Warnings = resolver.Warnings()
 	return out, nil
 }
 
 // Execute は prerequest / HTTP リクエスト / test スクリプトを実行し、変数永続化と RunResult 構築を行う。
 func Execute(tomlText string, opts Options) (*RunResult, error) {
-	prep, err := prepareRequest(tomlText, opts)
+	timeout := time.Duration(opts.TimeoutMS) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	baseCtx := opts.Context
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, timeout)
+	defer cancel()
+
+	resolveOpts := opts
+	resolveOpts.Context = ctx
+	prep, err := prepareRequest(tomlText, resolveOpts)
 	if err != nil {
 		if prep != nil && prep.execCtx != nil {
 			_ = persistDirtyScopes(opts, prep.execCtx)
@@ -422,9 +506,25 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		return nil, execErr
 	}
 
-	bodyBytes, runtimeContentType, bodyPreview, isBinaryBody, err := buildRequestPayload(resolved)
-	if err != nil {
-		return failWithPersist(err)
+	var (
+		bodyBytes          []byte
+		runtimeContentType string
+		bodyPreview        string
+		isBinaryBody       bool
+	)
+	if resolved.hasCachedPayload {
+		if resolved.payloadErr != nil {
+			return failWithPersist(resolved.payloadErr)
+		}
+		bodyBytes = resolved.payloadBytes
+		runtimeContentType = resolved.runtimeContentType
+		bodyPreview = resolved.bodyPreview
+		isBinaryBody = resolved.isBinaryBody
+	} else {
+		bodyBytes, runtimeContentType, bodyPreview, isBinaryBody, err = buildRequestPayload(resolved)
+		if err != nil {
+			return failWithPersist(err)
+		}
 	}
 
 	// formdata / urlencoded 等でランタイム Content-Type が確定した場合に反映
@@ -439,13 +539,6 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	if !hasCT && runtimeContentType != "" {
 		execHeaders = append(execHeaders, KV{Key: "Content-Type", Value: runtimeContentType})
 	}
-
-	timeout := time.Duration(opts.TimeoutMS) * time.Millisecond
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 
 	makeBody := func() io.ReadCloser {
 		if len(bodyBytes) == 0 {
@@ -480,10 +573,17 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 			InsecureSkipVerify: opts.Insecure,
 		},
 	}
-	rt := &verboseRoundTripper{
+	var rt http.RoundTripper = &verboseRoundTripper{
 		base:   baseTransport,
 		logger: tl,
 	}
+	if auth.NeedsChallenge(resolved.EffectiveAuth) && resolved.AppliedAuth == nil {
+		rt = auth.NewChallengeRoundTripper(rt, resolved.EffectiveAuth, resolved.Resolver)
+	}
+
+	initialOrigin := auth.OriginKey(req.URL)
+	crossedOrigin := false
+	lastAppliedAuth := resolved.AppliedAuth
 
 	client := &http.Client{
 		Transport: rt,
@@ -491,6 +591,23 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("リダイレクト回数が上限 (10回) を超えました")
+			}
+			nextOrigin := auth.OriginKey(nextReq.URL)
+			prevOrigin := ""
+			if len(via) > 0 {
+				prevOrigin = auth.OriginKey(via[len(via)-1].URL)
+			}
+			if crossedOrigin || nextOrigin != initialOrigin || (prevOrigin != "" && nextOrigin != prevOrigin) {
+				crossedOrigin = true
+				stripRedirectAuthHeaders(nextReq.Header, resolved.AppliedAuth, lastAppliedAuth)
+				tl.logf("* Issue another request to this URL: '%s'", nextReq.URL.String())
+				return nil
+			}
+
+			if auth.IsRequestBound(resolved.EffectiveAuth) {
+				if err := resignRedirectRequest(nextReq, resolved.EffectiveAuth, resolved.Resolver, &lastAppliedAuth, timeout, opts.Insecure); err != nil {
+					return err
+				}
 			}
 			tl.logf("* Issue another request to this URL: '%s'", nextReq.URL.String())
 			return nil
@@ -1199,4 +1316,165 @@ func resolveRelPath(baseDir, p string) string {
 		return p
 	}
 	return filepath.Join(baseDir, p)
+}
+
+func appendAuthQueryParams(rawURL string, authQueries []auth.QueryKV, resolver *vars.Resolver) string {
+	if len(authQueries) == 0 {
+		return rawURL
+	}
+	qParts := make([]string, 0, len(authQueries))
+	for _, q := range authQueries {
+		if resolver != nil {
+			if q.Key != "" && resolver.Mask(q.Key) != q.Key {
+				resolver.AddSecret(url.QueryEscape(q.Key))
+			}
+			if q.Value != "" && resolver.Mask(q.Value) != q.Value {
+				resolver.AddSecret(url.QueryEscape(q.Value))
+			}
+		}
+		qParts = append(qParts, url.QueryEscape(q.Key)+"="+url.QueryEscape(q.Value))
+	}
+	sep := "?"
+	if strings.Contains(rawURL, "?") {
+		sep = "&"
+	}
+	return rawURL + sep + strings.Join(qParts, "&")
+}
+
+func stripRedirectAuthHeaders(h http.Header, initialApplied, lastApplied *auth.Applied) {
+	if h == nil {
+		return
+	}
+	h.Del("Authorization")
+	h.Del("X-Amz-Security-Token")
+	h.Del("X-Amz-Date")
+	h.Del("X-Amz-Content-Sha256")
+	for _, applied := range []*auth.Applied{initialApplied, lastApplied} {
+		if applied == nil {
+			continue
+		}
+		for _, ah := range applied.AllHeaders() {
+			if ah.Key != "" {
+				h.Del(ah.Key)
+			}
+		}
+	}
+}
+
+func resignRedirectRequest(
+	nextReq *http.Request,
+	effAuth *auth.Config,
+	resolver *vars.Resolver,
+	lastApplied **auth.Applied,
+	timeout time.Duration,
+	insecure bool,
+) error {
+	var prevApplied *auth.Applied
+	if lastApplied != nil {
+		prevApplied = *lastApplied
+	}
+
+	if prevApplied != nil {
+		for _, ah := range prevApplied.AllHeaders() {
+			if ah.Key != "" {
+				nextReq.Header.Del(ah.Key)
+			}
+		}
+	}
+	nextReq.Header.Del("Authorization")
+
+	if prevApplied != nil && nextReq.URL != nil && nextReq.URL.RawQuery != "" {
+		prevQs := prevApplied.AllQueryParams()
+		if len(prevQs) > 0 {
+			removeKeys := make(map[string]struct{}, len(prevQs))
+			for _, q := range prevQs {
+				removeKeys[q.Key] = struct{}{}
+			}
+			q := nextReq.URL.Query()
+			changed := false
+			for k := range removeKeys {
+				if q.Has(k) {
+					q.Del(k)
+					changed = true
+				}
+			}
+			if changed {
+				nextReq.URL.RawQuery = q.Encode()
+			}
+		}
+	}
+
+	var hopBody []byte
+	if nextReq.GetBody != nil {
+		rc, err := nextReq.GetBody()
+		if err != nil {
+			return fmt.Errorf("リダイレクト時のリクエストボディ取得に失敗しました: %w", err)
+		}
+		hopBody, err = io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			return fmt.Errorf("リダイレクト時のリクエストボディ読み取りに失敗しました: %w", err)
+		}
+	} else if nextReq.Body != nil {
+		var err error
+		hopBody, err = io.ReadAll(nextReq.Body)
+		_ = nextReq.Body.Close()
+		if err != nil {
+			return fmt.Errorf("リダイレクト時のリクエストボディ読み取りに失敗しました: %w", err)
+		}
+		nextReq.Body = io.NopCloser(bytes.NewReader(hopBody))
+		nextReq.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(hopBody)), nil
+		}
+	}
+
+	keys := make([]string, 0, len(nextReq.Header))
+	for k := range nextReq.Header {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	hopHeaders := make([]auth.HeaderKV, 0, len(keys)+1)
+	if nextReq.Host != "" {
+		hopHeaders = append(hopHeaders, auth.HeaderKV{Key: "Host", Value: nextReq.Host})
+	}
+	for _, k := range keys {
+		for _, v := range nextReq.Header[k] {
+			hopHeaders = append(hopHeaders, auth.HeaderKV{Key: k, Value: v})
+		}
+	}
+
+	reApplied, err := auth.ApplyWithContext(effAuth, resolver, auth.RequestContext{
+		Method:   nextReq.Method,
+		URL:      nextReq.URL.String(),
+		Headers:  hopHeaders,
+		Body:     hopBody,
+		Context:  nextReq.Context(),
+		Timeout:  timeout,
+		Insecure: insecure,
+	})
+	if err != nil {
+		return err
+	}
+	if lastApplied != nil {
+		*lastApplied = reApplied
+	}
+	if reApplied != nil {
+		if reApplied.ResolvedURL != "" {
+			if parsedU, pErr := url.Parse(reApplied.ResolvedURL); pErr == nil {
+				nextReq.URL = parsedU
+			}
+		}
+		if qs := reApplied.AllQueryParams(); len(qs) > 0 {
+			if parsedU, pErr := url.Parse(appendAuthQueryParams(nextReq.URL.String(), qs, resolver)); pErr == nil {
+				nextReq.URL = parsedU
+			}
+		}
+		for _, h := range reApplied.AllHeaders() {
+			if h.Key != "" && nextReq.Header.Get(h.Key) == "" {
+				nextReq.Header.Set(h.Key, h.Value)
+			}
+		}
+	}
+	return nil
 }
