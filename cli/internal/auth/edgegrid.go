@@ -63,7 +63,7 @@ func applyEdgeGrid(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied,
 		}
 	}
 
-	u, err := resolveEdgeGridURL(ctx.URL, baseURI)
+	u, resolvedFromBase, err := resolveEdgeGridURL(ctx.URL, baseURI)
 	if err != nil {
 		return nil, fmt.Errorf("edgegrid: URL のパースに失敗しました: %w", err)
 	}
@@ -114,25 +114,29 @@ func applyEdgeGrid(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied,
 	addSecret(r, signingKey)
 	addSecret(r, signature)
 
-	return &Applied{
+	applied := &Applied{
 		HeaderKey:   "Authorization",
 		HeaderValue: authData + "signature=" + signature,
-	}, nil
+	}
+	if resolvedFromBase {
+		applied.ResolvedURL = u.String()
+	}
+	return applied, nil
 }
 
-func resolveEdgeGridURL(rawURL, baseURI string) (*url.URL, error) {
+func resolveEdgeGridURL(rawURL, baseURI string) (*url.URL, bool, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if u.Scheme == "" && baseURI != "" {
 		bu, bErr := url.Parse(baseURI)
 		if bErr != nil {
-			return nil, bErr
+			return nil, false, bErr
 		}
-		return bu.ResolveReference(u), nil
+		return bu.ResolveReference(u), true, nil
 	}
-	return u, nil
+	return u, false, nil
 }
 
 func buildEdgeGridHeaders(headersToSignRaw string, headers []HeaderKV) string {
@@ -142,20 +146,17 @@ func buildEdgeGridHeaders(headersToSignRaw string, headers []HeaderKV) string {
 	names := strings.FieldsFunc(headersToSignRaw, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n'
 	})
-	var b strings.Builder
+	var entries []string
 	for _, name := range names {
 		name = strings.TrimSpace(name)
 		if name == "" {
 			continue
 		}
 		if val, ok := findHeader(headers, name); ok {
-			b.WriteString(strings.ToLower(name))
-			b.WriteByte(':')
-			b.WriteString(collapseSpaces(val))
-			b.WriteByte('\t')
+			entries = append(entries, strings.ToLower(name)+":"+collapseSpaces(val))
 		}
 	}
-	return b.String()
+	return strings.Join(entries, "\t")
 }
 
 func newEdgeGridUUIDv4() string {

@@ -6,10 +6,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/vars"
 )
+
+const maxChallengeBodyDrainBytes = 10 << 20
 
 // NeedsChallenge は 401 チャレンジハンドシェイク（Digest/NTLM）が必要かどうかを返す。
 func NeedsChallenge(cfg *Config) bool {
@@ -42,12 +45,36 @@ func NewChallengeRoundTripper(base http.RoundTripper, cfg *Config, r *vars.Resol
 }
 
 type challengeRoundTripper struct {
-	base     http.RoundTripper
-	cfg      *Config
-	resolver *vars.Resolver
+	base          http.RoundTripper
+	cfg           *Config
+	resolver      *vars.Resolver
+	mu            sync.Mutex
+	initialOrigin string
+	crossedOrigin bool
+}
+
+func (c *challengeRoundTripper) isAllowedOrigin(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	cur := OriginKey(req.URL)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.initialOrigin == "" {
+		c.initialOrigin = cur
+		return true
+	}
+	if c.crossedOrigin || cur != c.initialOrigin {
+		c.crossedOrigin = true
+		return false
+	}
+	return true
 }
 
 func (c *challengeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !c.isAllowedOrigin(req) {
+		return c.base.RoundTrip(req)
+	}
 	if req.Header.Get("Authorization") != "" {
 		return c.base.RoundTrip(req)
 	}
@@ -235,13 +262,13 @@ func drainAndClose(body io.ReadCloser) {
 	if body == nil {
 		return
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64*1024))
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxChallengeBodyDrainBytes))
 	_ = body.Close()
 }
 
 func chooseDigestQop(serverQop, preferredQop string) string {
-	if serverQop == "" {
-		return selectDigestQop(preferredQop)
+	if strings.TrimSpace(serverQop) == "" {
+		return ""
 	}
 	offered := make([]string, 0, 2)
 	for _, part := range strings.Split(serverQop, ",") {

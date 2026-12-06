@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/url"
 	"sort"
 	"strconv"
@@ -21,7 +22,7 @@ func applyOAuth1(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 	tokenSecret, _ := expandParam(r, cfg.Params["tokenSecret"])
 	sigMethod, _ := expandParam(r, cfg.Params["signatureMethod"])
 	timestamp, _ := expandParam(r, cfg.Params["timestamp"])
-	nonce, _ := expandParam(r, cfg.Params["nonce"])
+	nonce, nSec := expandParam(r, cfg.Params["nonce"])
 	version, _ := expandParam(r, cfg.Params["version"])
 	realm, _ := expandParam(r, cfg.Params["realm"])
 	callback, _ := expandParam(r, cfg.Params["callback"])
@@ -62,12 +63,20 @@ func applyOAuth1(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 	addEmpty := parseBoolParam(addEmptyRaw, false)
 
 	addSecret(r, consumerSecret)
+	addSecret(r, rfc5849Encode(consumerSecret))
 	addSecret(r, tokenSecret)
+	addSecret(r, rfc5849Encode(tokenSecret))
 	if ckSec {
 		addSecret(r, consumerKey)
+		addSecret(r, rfc5849Encode(consumerKey))
 	}
 	if tSec {
 		addSecret(r, token)
+		addSecret(r, rfc5849Encode(token))
+	}
+	if nSec {
+		addSecret(r, nonce)
+		addSecret(r, rfc5849Encode(nonce))
 	}
 
 	oauthParams := []struct {
@@ -106,7 +115,7 @@ func applyOAuth1(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 		if method == "" {
 			method = "GET"
 		}
-		baseURI := oauth1BaseStringURI(u)
+		baseURI := oauth1BaseStringURI(u, ctx.Headers)
 
 		type paramPair struct {
 			ek string
@@ -206,16 +215,33 @@ func applyOAuth1(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 	}, nil
 }
 
-func oauth1BaseStringURI(u *url.URL) string {
+func oauth1BaseStringURI(u *url.URL, headers []HeaderKV) string {
 	if u == nil {
 		return "/"
 	}
 	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	port := u.Port()
+	authority := u.Host
+	if hv, ok := findHeader(headers, "Host"); ok && strings.TrimSpace(hv) != "" {
+		authority = strings.TrimSpace(hv)
+	}
+
+	var host, port string
+	if authority != "" {
+		if h, p, err := net.SplitHostPort(authority); err == nil {
+			host = h
+			port = p
+		} else {
+			host = strings.TrimPrefix(strings.TrimSuffix(authority, "]"), "[")
+		}
+	}
+	host = strings.ToLower(host)
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
 	if port != "" && !((scheme == "http" && port == "80") || (scheme == "https" && port == "443")) {
 		host = host + ":" + port
 	}
+
 	path := u.EscapedPath()
 	if path == "" {
 		path = "/"

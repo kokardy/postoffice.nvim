@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"path"
 	"sort"
 	"strings"
 
@@ -28,7 +29,14 @@ func applyAWSv4(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, er
 	service, _ := expandParam(r, cfg.Params["service"])
 	sessionToken, _ := expandParam(r, cfg.Params["sessionToken"])
 	addToQueryRaw, _ := expandParam(r, cfg.Params["addAuthDataToQuery"])
-	expires, _ := expandParam(r, cfg.Params["expires"])
+	expiresRaw := cfg.Params["expires"]
+	if expiresRaw == "" {
+		expiresRaw = cfg.Params["X-Amz-Expires"]
+	}
+	if expiresRaw == "" {
+		expiresRaw = cfg.Params["x-amz-expires"]
+	}
+	expires, _ := expandParam(r, expiresRaw)
 
 	if accessKey == "" && secretKey == "" {
 		return nil, nil
@@ -47,9 +55,12 @@ func applyAWSv4(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, er
 	addSecret(r, sessionToken)
 	if akSec {
 		addSecret(r, accessKey)
+		addSecret(r, awsPercentEncode(accessKey))
+		addSecret(r, url.QueryEscape(accessKey))
 	}
 
 	addToQuery := parseBoolParam(addToQueryRaw, false)
+	isS3 := strings.EqualFold(strings.TrimSpace(service), "s3")
 
 	u, err := url.Parse(ctx.URL)
 	if err != nil {
@@ -64,11 +75,35 @@ func applyAWSv4(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, er
 	now := ctx.now().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
+	hasExplicitDate := false
+	if explicitDate, ok := findHeader(ctx.Headers, "X-Amz-Date"); ok {
+		if trimmedDate := strings.TrimSpace(explicitDate); trimmedDate != "" {
+			amzDate = trimmedDate
+			if len(trimmedDate) >= 8 {
+				dateStamp = trimmedDate[:8]
+			}
+			hasExplicitDate = true
+		}
+	}
 	credentialScope := fmt.Sprintf("%s/%s/%s/aws4_request", dateStamp, region, service)
 
 	host := u.Host
 	if hv, ok := findHeader(ctx.Headers, "Host"); ok && strings.TrimSpace(hv) != "" {
 		host = strings.TrimSpace(hv)
+	}
+
+	explicitSHA256, hasExplicitSHA256 := findHeader(ctx.Headers, "X-Amz-Content-Sha256")
+	explicitSHA256 = strings.TrimSpace(explicitSHA256)
+	hasExplicitSHA256 = hasExplicitSHA256 && explicitSHA256 != ""
+
+	var payloadHash string
+	if isS3 && addToQuery {
+		payloadHash = "UNSIGNED-PAYLOAD"
+	} else if isS3 && !addToQuery && hasExplicitSHA256 {
+		payloadHash = explicitSHA256
+	} else {
+		payloadSum := sha256.Sum256(ctx.Body)
+		payloadHash = hex.EncodeToString(payloadSum[:])
 	}
 
 	// ヘッダ正規化
@@ -83,13 +118,22 @@ func applyAWSv4(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, er
 		}
 		headerMap[lk] = append(headerMap[lk], collapseSpaces(h.Value))
 	}
+	hasExplicitSecToken := false
+	if _, exists := headerMap["x-amz-security-token"]; exists {
+		hasExplicitSecToken = true
+	}
+	emitContentSHA256 := false
 	if !addToQuery {
 		if _, exists := headerMap["x-amz-date"]; !exists {
 			headerMap["x-amz-date"] = []string{amzDate}
 		}
-		if sessionToken != "" {
-			if _, exists := headerMap["x-amz-security-token"]; !exists {
-				headerMap["x-amz-security-token"] = []string{collapseSpaces(sessionToken)}
+		if sessionToken != "" && !hasExplicitSecToken {
+			headerMap["x-amz-security-token"] = []string{collapseSpaces(sessionToken)}
+		}
+		if isS3 && !hasExplicitSHA256 {
+			if _, exists := headerMap["x-amz-content-sha256"]; !exists {
+				headerMap["x-amz-content-sha256"] = []string{payloadHash}
+				emitContentSHA256 = true
 			}
 		}
 	}
@@ -129,15 +173,17 @@ func applyAWSv4(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, er
 
 	var presignParams []QueryKV
 	if addToQuery {
+		expiresVal := strings.TrimSpace(expires)
+		if expiresVal == "" {
+			expiresVal = "3600"
+		}
 		presignParams = []QueryKV{
 			{Key: "X-Amz-Algorithm", Value: "AWS4-HMAC-SHA256"},
 			{Key: "X-Amz-Credential", Value: accessKey + "/" + credentialScope},
 			{Key: "X-Amz-Date", Value: amzDate},
+			{Key: "X-Amz-Expires", Value: expiresVal},
+			{Key: "X-Amz-SignedHeaders", Value: signedHeaders},
 		}
-		if strings.TrimSpace(expires) != "" {
-			presignParams = append(presignParams, QueryKV{Key: "X-Amz-Expires", Value: strings.TrimSpace(expires)})
-		}
-		presignParams = append(presignParams, QueryKV{Key: "X-Amz-SignedHeaders", Value: signedHeaders})
 		if sessionToken != "" {
 			presignParams = append(presignParams, QueryKV{Key: "X-Amz-Security-Token", Value: sessionToken})
 		}
@@ -161,10 +207,7 @@ func applyAWSv4(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, er
 	}
 	canonicalQuery := strings.Join(qStrParts, "&")
 
-	canonicalURI := awsCanonicalURI(u)
-
-	payloadSum := sha256.Sum256(ctx.Body)
-	payloadHash := hex.EncodeToString(payloadSum[:])
+	canonicalURI := awsCanonicalURI(u, service)
 
 	canonicalRequest := strings.Join([]string{
 		method,
@@ -201,10 +244,14 @@ func applyAWSv4(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, er
 	authHeader := fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
 		accessKey, credentialScope, signedHeaders, signature)
 
-	headers := []HeaderKV{
-		{Key: "X-Amz-Date", Value: amzDate},
+	var headers []HeaderKV
+	if !hasExplicitDate {
+		headers = append(headers, HeaderKV{Key: "X-Amz-Date", Value: amzDate})
 	}
-	if sessionToken != "" {
+	if emitContentSHA256 {
+		headers = append(headers, HeaderKV{Key: "X-Amz-Content-Sha256", Value: payloadHash})
+	}
+	if sessionToken != "" && !hasExplicitSecToken {
 		headers = append(headers, HeaderKV{Key: "X-Amz-Security-Token", Value: sessionToken})
 	}
 	headers = append(headers, HeaderKV{Key: "Authorization", Value: authHeader})
@@ -216,32 +263,52 @@ func applyAWSv4(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, er
 	}, nil
 }
 
-func awsCanonicalURI(u *url.URL) string {
+func awsCanonicalURI(u *url.URL, service string) string {
 	if u == nil {
 		return "/"
 	}
-	rawPath := u.RawPath
-	if rawPath == "" {
-		rawPath = u.Path
-	}
+	rawPath := u.EscapedPath()
 	if rawPath == "" {
 		return "/"
+	}
+	isS3 := strings.EqualFold(strings.TrimSpace(service), "s3")
+	if !isS3 {
+		rawPath = normalizeAWSPath(rawPath)
 	}
 	segs := strings.Split(rawPath, "/")
 	encoded := make([]string, len(segs))
 	for i, seg := range segs {
-		if u.RawPath != "" {
-			if unescaped, err := url.PathUnescape(seg); err == nil {
-				seg = unescaped
-			}
+		if unescaped, err := url.PathUnescape(seg); err == nil {
+			seg = unescaped
 		}
-		encoded[i] = awsPercentEncode(seg)
+		enc := awsPercentEncode(seg)
+		if !isS3 {
+			enc = awsPercentEncode(enc)
+		}
+		encoded[i] = enc
 	}
 	res := strings.Join(encoded, "/")
 	if !strings.HasPrefix(res, "/") {
 		res = "/" + res
 	}
 	return res
+}
+
+func normalizeAWSPath(p string) string {
+	if p == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	needsTrailingSlash := strings.HasSuffix(p, "/") ||
+		p == "/." || p == "/.." ||
+		strings.HasSuffix(p, "/.") || strings.HasSuffix(p, "/..")
+	cleaned := path.Clean(p)
+	if needsTrailingSlash && cleaned != "/" && !strings.HasSuffix(cleaned, "/") {
+		cleaned += "/"
+	}
+	return cleaned
 }
 
 // awsPercentEncode は RFC 3986 準拠で unreserved 文字以外を大文字 %XX へエンコードする。

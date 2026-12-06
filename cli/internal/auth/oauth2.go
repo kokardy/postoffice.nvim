@@ -1,6 +1,9 @@
 package auth
 
 import (
+	"context"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -134,7 +137,7 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 		return "", "", fmt.Errorf("oauth2 client_credentials: accessTokenUrl が指定されていません")
 	}
 
-	clientID, _ := expandParam(r, cfg.Params["clientId"])
+	clientID, cidSec := expandParam(r, cfg.Params["clientId"])
 	clientSecret, _ := expandParam(r, cfg.Params["clientSecret"])
 	scope, _ := expandParam(r, cfg.Params["scope"])
 	audience, _ := expandParam(r, cfg.Params["audience"])
@@ -150,6 +153,9 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	}
 
 	addSecret(r, clientSecret)
+	if cidSec {
+		addSecret(r, clientID)
+	}
 
 	now := ctx.now()
 	cacheKey := oauth2CacheKey{
@@ -181,20 +187,40 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 		form.Set("client_secret", clientSecret)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+	reqCtx := ctx.Context
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", "", fmt.Errorf("oauth2 トークンリクエストの生成に失敗しました: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	if clientAuth != "body" && (clientID != "" || clientSecret != "") {
-		req.SetBasicAuth(clientID, clientSecret)
+		// RFC 6749 §2.3.1 に従い client_id / client_secret を form-encode してから Basic 認証文字列を組み立てる
+		basicRaw := url.QueryEscape(clientID) + ":" + url.QueryEscape(clientSecret)
+		basicEncoded := base64.StdEncoding.EncodeToString([]byte(basicRaw))
+		addSecret(r, basicEncoded)
+		req.Header.Set("Authorization", "Basic "+basicEncoded)
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	timeout := ctx.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	client := &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: ctx.Insecure,
+			},
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("oauth2 トークン取得リクエストに失敗しました: %w", err)
+		return "", "", fmt.Errorf("oauth2 トークン取得リクエストに失敗しました: %s", maskText(r, err.Error()))
 	}
 	defer resp.Body.Close()
 
@@ -205,6 +231,9 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 
 	var parsed oauth2TokenResponse
 	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+		if resp.StatusCode >= 400 {
+			return "", "", fmt.Errorf("oauth2 トークン取得に失敗しました (status=%d): %s", resp.StatusCode, maskText(r, strings.TrimSpace(string(bodyBytes))))
+		}
 		return "", "", fmt.Errorf("oauth2 トークンレスポンスの JSON パースに失敗しました (status=%d): %w", resp.StatusCode, err)
 	}
 
@@ -216,7 +245,7 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 		if errMsg == "" {
 			errMsg = string(bodyBytes)
 		}
-		return "", "", fmt.Errorf("oauth2 トークン取得に失敗しました (status=%d): %s", resp.StatusCode, errMsg)
+		return "", "", fmt.Errorf("oauth2 トークン取得に失敗しました (status=%d): %s", resp.StatusCode, maskText(r, errMsg))
 	}
 
 	if parsed.AccessToken == "" {
@@ -238,4 +267,11 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	oauth2CacheMu.Unlock()
 
 	return parsed.AccessToken, parsed.TokenType, nil
+}
+
+func maskText(r *vars.Resolver, s string) string {
+	if r == nil {
+		return s
+	}
+	return r.Mask(s)
 }

@@ -165,6 +165,8 @@ func BuildDigestAuthorization(p DigestParams) (string, string, error) {
 		parts = append(parts, fmt.Sprintf(`qop=%s`, qop))
 		parts = append(parts, fmt.Sprintf(`nc=%s`, nc))
 		parts = append(parts, fmt.Sprintf(`cnonce="%s"`, escapeDigestQuoted(cnonce)))
+	} else if strings.HasSuffix(upperAlg, "-SESS") && cnonce != "" {
+		parts = append(parts, fmt.Sprintf(`cnonce="%s"`, escapeDigestQuoted(cnonce)))
 	}
 	parts = append(parts, fmt.Sprintf(`response="%s"`, responseHex))
 	if p.Opaque != "" {

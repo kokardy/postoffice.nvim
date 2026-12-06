@@ -1,10 +1,12 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -31,12 +33,15 @@ type QueryKV struct {
 
 // RequestContext は署名・トークン生成時に参照するリクエストコンテキストを表す。
 type RequestContext struct {
-	Method  string
-	URL     string
-	Headers []HeaderKV
-	Body    []byte
-	Now     func() time.Time
-	Nonce   func() string
+	Method   string
+	URL      string
+	Headers  []HeaderKV
+	Body     []byte
+	Context  context.Context
+	Timeout  time.Duration
+	Insecure bool
+	Now      func() time.Time
+	Nonce    func() string
 }
 
 func (c RequestContext) now() time.Time {
@@ -102,6 +107,7 @@ type Applied struct {
 	QueryValue  string
 	Headers     []HeaderKV
 	QueryParams []QueryKV
+	ResolvedURL string
 }
 
 // AllHeaders は単一ヘッダ (HeaderKey/HeaderValue) と複数ヘッダ (Headers) を統合して返す。
@@ -275,4 +281,61 @@ func findHeader(headers []HeaderKV, name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// RequiresBody は認証ヘッダ/署名生成時にリクエストボディのバイト列が必要かどうかを返す。
+func RequiresBody(cfg *Config, bodyMode string) bool {
+	if cfg == nil || cfg.Type == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
+	case "awsv4", "hawk", "edgegrid":
+		return true
+	case "oauth1":
+		return strings.EqualFold(strings.TrimSpace(bodyMode), "urlencoded")
+	case "digest":
+		return strings.Contains(strings.ToLower(cfg.Params["qop"]), "auth-int")
+	default:
+		return false
+	}
+}
+
+// IsRequestBound はリダイレクト時に再署名が必要なリクエスト単位の認証方式かどうかを返す。
+func IsRequestBound(cfg *Config) bool {
+	if cfg == nil || cfg.Type == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
+	case "awsv4", "oauth1", "hawk", "edgegrid":
+		return true
+	case "digest":
+		return strings.TrimSpace(cfg.Params["nonce"]) != ""
+	default:
+		return false
+	}
+}
+
+// OriginKey は URL から正規化されたオリジン文字列 (scheme://host:port) を返す。
+func OriginKey(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port
+	}
+	return scheme + "://" + host
 }

@@ -9,6 +9,7 @@ import (
 
 // Generate は TOML テキストと指定インデックスからシェルエスケープ済みの curl コマンド文字列を生成する。
 func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string, error) {
+	opts.SkipBodyMaterialization = true
 	resolved, err := httpexec.ResolveRequest(tomlText, opts)
 	if err != nil {
 		return "", err
@@ -81,31 +82,46 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 		}
 	}
 
+	hasCT := false
 	for _, h := range resolved.Headers {
+		if strings.EqualFold(h.Key, "Content-Type") {
+			hasCT = true
+		}
 		parts = append(parts, "-H "+shellQuote(mask(h.Key)+": "+mask(h.Value)))
+	}
+	if resolved.SignedBody != nil && resolved.SignedContentType != "" && !hasCT {
+		parts = append(parts, "-H "+shellQuote("Content-Type: "+mask(resolved.SignedContentType)))
 	}
 
 	switch resolved.BodyMode {
 	case "raw", "graphql":
 		parts = append(parts, "--data-raw "+shellQuote(mask(resolved.RawBody)))
 	case "urlencoded":
-		for _, kv := range resolved.URLEncoded {
-			parts = append(parts, "--data-urlencode "+shellQuote(mask(kv.Key)+"="+mask(kv.Value)))
+		if resolved.SignedBody != nil {
+			parts = append(parts, "--data-raw "+shellQuote(mask(string(resolved.SignedBody))))
+		} else {
+			for _, kv := range resolved.URLEncoded {
+				parts = append(parts, "--data-urlencode "+shellQuote(mask(kv.Key)+"="+mask(kv.Value)))
+			}
 		}
 	case "formdata":
-		for _, fd := range resolved.FormParts {
-			if fd.FilePath != "" {
-				val := fmt.Sprintf("%s=@%s", mask(fd.Key), mask(fd.FilePath))
-				if fd.ContentType != "" {
-					val += ";type=" + mask(fd.ContentType)
+		if resolved.SignedBody != nil {
+			parts = append(parts, "--data-binary "+shellQuote(mask(string(resolved.SignedBody))))
+		} else {
+			for _, fd := range resolved.FormParts {
+				if fd.FilePath != "" {
+					val := fmt.Sprintf("%s=@%s", mask(fd.Key), mask(fd.FilePath))
+					if fd.ContentType != "" {
+						val += ";type=" + mask(fd.ContentType)
+					}
+					parts = append(parts, "-F "+shellQuote(val))
+				} else {
+					val := fmt.Sprintf("%s=%s", mask(fd.Key), mask(fd.Value))
+					if fd.ContentType != "" {
+						val += ";type=" + mask(fd.ContentType)
+					}
+					parts = append(parts, "-F "+shellQuote(val))
 				}
-				parts = append(parts, "-F "+shellQuote(val))
-			} else {
-				val := fmt.Sprintf("%s=%s", mask(fd.Key), mask(fd.Value))
-				if fd.ContentType != "" {
-					val += ";type=" + mask(fd.ContentType)
-				}
-				parts = append(parts, "-F "+shellQuote(val))
 			}
 		}
 	case "file":

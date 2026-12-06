@@ -1,6 +1,7 @@
 package curlgen
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -294,6 +295,153 @@ nonce = "n1"
 					t.Fatalf("secret %q leaked in curl:\n%s", tc.wantAbsent, out)
 				}
 			})
+		}
+	})
+
+	t.Run("edgegrid baseUri propagates full URL to curl", func(t *testing.T) {
+		tomlText := `
+[[request]]
+method = "GET"
+url = "/diagnostic-tools/v2/locations?x=1"
+
+[request.auth]
+type = "edgegrid"
+baseUri = "https://akaa-base.luna.akamaiapis.net"
+accessToken = "at1"
+clientToken = "ct1"
+clientSecret = "{{sec_val}}"
+timestamp = "20260101T00:00:00+0000"
+nonce = "n1"
+`
+		out, err := Generate(tomlText, httpexec.Options{Index: 0, EnvPath: envPath}, true)
+		if err != nil {
+			t.Fatalf("Generate failed: %v", err)
+		}
+		if !strings.Contains(out, "'https://akaa-base.luna.akamaiapis.net/diagnostic-tools/v2/locations?x=1'") {
+			t.Fatalf("expected resolved edgegrid URL in curl:\n%s", out)
+		}
+	})
+
+	t.Run("lazy body skips reading file when auth does not require body", func(t *testing.T) {
+		tomlText := `
+[[request]]
+method = "POST"
+url = "https://api.example.com/upload"
+
+[request.body]
+mode = "file"
+src = "/nonexistent/path/to/huge-file.bin"
+
+[request.auth]
+type = "bearer"
+token = "{{sec_val}}"
+`
+		out, err := Generate(tomlText, httpexec.Options{Index: 0, EnvPath: envPath}, true)
+		if err != nil {
+			t.Fatalf("expected curl Generate not to read file for bearer auth, got err: %v", err)
+		}
+		if !strings.Contains(out, "--data-binary '@/nonexistent/path/to/huge-file.bin'") {
+			t.Fatalf("unexpected file curl output:\n%s", out)
+		}
+	})
+
+	t.Run("body-signed curl uses exact SignedBody and SignedContentType", func(t *testing.T) {
+		oauth1TOML := `
+[[request]]
+method = "POST"
+url = "https://api.example.com/submit"
+
+[request.body]
+mode = "urlencoded"
+
+[request.body.fields]
+status = "hello world"
+b = "1"
+
+[request.auth]
+type = "oauth1"
+consumerKey = "ck1"
+consumerSecret = "{{sec_val}}"
+timestamp = "1700000000"
+nonce = "n1"
+`
+		outOAuth1, err := Generate(oauth1TOML, httpexec.Options{Index: 0, EnvPath: envPath}, true)
+		if err != nil {
+			t.Fatalf("Generate oauth1 urlencoded failed: %v", err)
+		}
+		if !strings.Contains(outOAuth1, "-H 'Content-Type: application/x-www-form-urlencoded'") ||
+			!strings.Contains(outOAuth1, "--data-raw 'b=1&status=hello+world'") {
+			t.Fatalf("expected exact signed urlencoded payload in curl:\n%s", outOAuth1)
+		}
+		if strings.Contains(outOAuth1, "--data-urlencode") {
+			t.Fatalf("did not expect --data-urlencode when SignedBody is used:\n%s", outOAuth1)
+		}
+
+		awsFormTOML := `
+[[request]]
+method = "POST"
+url = "https://example.amazonaws.com/form"
+
+[request.body]
+mode = "formdata"
+
+[[request.body.fields]]
+key = "field1"
+value = "val1"
+
+[request.auth]
+type = "awsv4"
+accessKey = "AKIA123"
+secretKey = "{{sec_val}}"
+region = "us-east-1"
+service = "execute-api"
+`
+		outAWS, err := Generate(awsFormTOML, httpexec.Options{Index: 0, EnvPath: envPath}, true)
+		if err != nil {
+			t.Fatalf("Generate awsv4 formdata failed: %v", err)
+		}
+		if !strings.Contains(outAWS, "-H 'Content-Type: multipart/form-data; boundary=") ||
+			!strings.Contains(outAWS, "--data-binary '") ||
+			!strings.Contains(outAWS, `name="field1"`) {
+			t.Fatalf("expected exact signed formdata payload and Content-Type in curl:\n%s", outAWS)
+		}
+		if strings.Contains(outAWS, " -F ") {
+			t.Fatalf("did not expect -F when SignedBody is used:\n%s", outAWS)
+		}
+	})
+
+	t.Run("url-escaped secret query values are masked in curl", func(t *testing.T) {
+		specialEnvPath := filepath.Join(dir, "special_env.json")
+		rawSecret := "session+/= token"
+		if err := os.WriteFile(specialEnvPath, []byte(`{
+  "name": "Env",
+  "values": [
+    { "key": "q_sec", "value": "`+rawSecret+`", "type": "secret" }
+  ]
+}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		tomlText := `
+[[request]]
+method = "GET"
+url = "https://api.example.com/me"
+
+[request.auth]
+type = "oauth2"
+accessToken = "{{q_sec}}"
+addTokenTo = "query"
+`
+		masked, err := Generate(tomlText, httpexec.Options{Index: 0, EnvPath: specialEnvPath}, true)
+		if err != nil {
+			t.Fatalf("Generate failed: %v", err)
+		}
+		escaped := url.QueryEscape(rawSecret)
+		if strings.Contains(masked, escaped) || strings.Contains(masked, rawSecret) {
+			t.Fatalf("URL-escaped secret %q leaked in masked curl:\n%s", escaped, masked)
+		}
+		if !strings.Contains(masked, "access_token=********") {
+			t.Fatalf("expected masked access_token in curl:\n%s", masked)
 		}
 	})
 }

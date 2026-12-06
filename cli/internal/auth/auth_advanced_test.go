@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -290,6 +292,7 @@ func TestApplyAWSv4(t *testing.T) {
 		}
 		if qMap["X-Amz-Algorithm"] != "AWS4-HMAC-SHA256" ||
 			qMap["X-Amz-Date"] != "20260201T102030Z" ||
+			qMap["X-Amz-Expires"] != "3600" ||
 			qMap["X-Amz-SignedHeaders"] != "host" ||
 			qMap["X-Amz-Security-Token"] != "session-tok-xyz" ||
 			qMap["X-Amz-Signature"] == "" {
@@ -297,6 +300,201 @@ func TestApplyAWSv4(t *testing.T) {
 		}
 		if r.Mask(qMap["X-Amz-Signature"]) != "********" || r.Mask(qMap["X-Amz-Security-Token"]) != "********" {
 			t.Fatalf("expected presigned signature and session token masked")
+		}
+	})
+
+	t.Run("explicit X-Amz-Date overrides ctx.now", func(t *testing.T) {
+		r := newAdvancedTestResolver()
+		applied, err := ApplyWithContext(&Config{
+			Type: "awsv4",
+			Params: map[string]string{
+				"accessKey": "AKIDEXAMPLE",
+				"secretKey": "{{sec_aws_secret}}",
+				"region":    "us-east-1",
+				"service":   "iam",
+			},
+		}, r, RequestContext{
+			Method: "GET",
+			URL:    "https://iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08",
+			Headers: []HeaderKV{
+				{Key: "Content-Type", Value: "application/x-www-form-urlencoded; charset=utf-8"},
+				{Key: "X-Amz-Date", Value: "20150830T123600Z"},
+			},
+			Now: func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) },
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantSig := "5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
+		if !strings.Contains(applied.HeaderValue, "Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request") ||
+			!strings.Contains(applied.HeaderValue, "Signature="+wantSig) {
+			t.Fatalf("explicit X-Amz-Date did not drive signature: %s", applied.HeaderValue)
+		}
+		if len(applied.AllHeaders()) != 1 {
+			t.Fatalf("expected only Authorization generated when X-Amz-Date was explicit, got %+v", applied.AllHeaders())
+		}
+	})
+
+	t.Run("service-aware URI canonicalization, S3 headers, and query expires/UNSIGNED-PAYLOAD", func(t *testing.T) {
+		fixedNow := time.Date(2026, 2, 1, 10, 20, 30, 0, time.UTC)
+		r := newAdvancedTestResolver()
+
+		// 1) non-s3: dot segment normalization + trailing slash + double-encoding
+		apiApplied, err := ApplyWithContext(&Config{
+			Type: "awsv4",
+			Params: map[string]string{
+				"accessKey": "AKIDTEST",
+				"secretKey": "secret123",
+				"region":    "us-east-1",
+				"service":   "execute-api",
+			},
+		}, r, RequestContext{
+			Method: "GET",
+			URL:    "https://api.example.com/v1/a/../b%20c/",
+			Now:    func() time.Time { return fixedNow },
+		})
+		if err != nil {
+			t.Fatalf("non-s3 apply failed: %v", err)
+		}
+		emptySum := sha256.Sum256(nil)
+		emptyHash := hex.EncodeToString(emptySum[:])
+		canonReq := strings.Join([]string{
+			"GET",
+			"/v1/b%2520c/",
+			"",
+			"host:api.example.com\nx-amz-date:20260201T102030Z\n",
+			"host;x-amz-date",
+			emptyHash,
+		}, "\n")
+		crSum := sha256.Sum256([]byte(canonReq))
+		sts := "AWS4-HMAC-SHA256\n20260201T102030Z\n20260201/us-east-1/execute-api/aws4_request\n" + hex.EncodeToString(crSum[:])
+		kDate := hmacSHA256Bytes([]byte("AWS4secret123"), "20260201")
+		kReg := hmacSHA256Bytes(kDate, "us-east-1")
+		kSvc := hmacSHA256Bytes(kReg, "execute-api")
+		kSign := hmacSHA256Bytes(kSvc, "aws4_request")
+		wantAPISig := hex.EncodeToString(hmacSHA256Bytes(kSign, sts))
+		if !strings.Contains(apiApplied.HeaderValue, "Signature="+wantAPISig) {
+			t.Fatalf("non-s3 URI canonicalization signature mismatch:\ngot=%s\nwantSig=%s", apiApplied.HeaderValue, wantAPISig)
+		}
+
+		// 2) s3 header mode: emits X-Amz-Content-Sha256 and includes it in SignedHeaders
+		s3HdrApplied, err := ApplyWithContext(&Config{
+			Type: "awsv4",
+			Params: map[string]string{
+				"accessKey": "AKIDTEST",
+				"secretKey": "secret123",
+				"region":    "us-east-1",
+				"service":   "s3",
+			},
+		}, r, RequestContext{
+			Method: "PUT",
+			URL:    "https://my-bucket.s3.amazonaws.com/dir/my%20file.txt",
+			Body:   []byte("s3-payload"),
+			Now:    func() time.Time { return fixedNow },
+		})
+		if err != nil {
+			t.Fatalf("s3 header apply failed: %v", err)
+		}
+		bodySum := sha256.Sum256([]byte("s3-payload"))
+		wantBodyHash := hex.EncodeToString(bodySum[:])
+		var gotSHA256Hdr string
+		for _, h := range s3HdrApplied.AllHeaders() {
+			if strings.EqualFold(h.Key, "X-Amz-Content-Sha256") {
+				gotSHA256Hdr = h.Value
+			}
+		}
+		if gotSHA256Hdr != wantBodyHash {
+			t.Fatalf("expected X-Amz-Content-Sha256=%s, got %q", wantBodyHash, gotSHA256Hdr)
+		}
+		if !strings.Contains(s3HdrApplied.HeaderValue, "SignedHeaders=host;x-amz-content-sha256;x-amz-date") {
+			t.Fatalf("expected x-amz-content-sha256 in SignedHeaders: %s", s3HdrApplied.HeaderValue)
+		}
+
+		// 3) s3 header mode with explicit X-Amz-Content-Sha256: UNSIGNED-PAYLOAD
+		s3ExplicitApplied, err := ApplyWithContext(&Config{
+			Type: "awsv4",
+			Params: map[string]string{
+				"accessKey": "AKIDTEST",
+				"secretKey": "secret123",
+				"region":    "us-east-1",
+				"service":   "s3",
+			},
+		}, r, RequestContext{
+			Method: "PUT",
+			URL:    "https://my-bucket.s3.amazonaws.com/dir/my%20file.txt",
+			Headers: []HeaderKV{
+				{Key: "X-Amz-Content-Sha256", Value: "UNSIGNED-PAYLOAD"},
+			},
+			Body: []byte("s3-payload"),
+			Now:  func() time.Time { return fixedNow },
+		})
+		if err != nil {
+			t.Fatalf("s3 explicit sha256 apply failed: %v", err)
+		}
+		for _, h := range s3ExplicitApplied.AllHeaders() {
+			if strings.EqualFold(h.Key, "X-Amz-Content-Sha256") {
+				t.Fatalf("did not expect duplicate X-Amz-Content-Sha256 header emitted: %+v", s3ExplicitApplied.AllHeaders())
+			}
+		}
+		s3Canon := strings.Join([]string{
+			"PUT",
+			"/dir/my%20file.txt",
+			"",
+			"host:my-bucket.s3.amazonaws.com\nx-amz-content-sha256:UNSIGNED-PAYLOAD\nx-amz-date:20260201T102030Z\n",
+			"host;x-amz-content-sha256;x-amz-date",
+			"UNSIGNED-PAYLOAD",
+		}, "\n")
+		s3Sum := sha256.Sum256([]byte(s3Canon))
+		s3STS := "AWS4-HMAC-SHA256\n20260201T102030Z\n20260201/us-east-1/s3/aws4_request\n" + hex.EncodeToString(s3Sum[:])
+		kS3Svc := hmacSHA256Bytes(kReg, "s3")
+		kS3Sign := hmacSHA256Bytes(kS3Svc, "aws4_request")
+		wantS3Sig := hex.EncodeToString(hmacSHA256Bytes(kS3Sign, s3STS))
+		if !strings.Contains(s3ExplicitApplied.HeaderValue, "Signature="+wantS3Sig) {
+			t.Fatalf("s3 explicit UNSIGNED-PAYLOAD signature mismatch: %s", s3ExplicitApplied.HeaderValue)
+		}
+
+		// 4) s3 presigned query mode: uses UNSIGNED-PAYLOAD and configured X-Amz-Expires
+		s3QueryApplied, err := ApplyWithContext(&Config{
+			Type: "awsv4",
+			Params: map[string]string{
+				"accessKey":          "AKIDTEST",
+				"secretKey":          "secret123",
+				"region":             "us-east-1",
+				"service":            "s3",
+				"addAuthDataToQuery": "true",
+				"X-Amz-Expires":      "900",
+			},
+		}, r, RequestContext{
+			Method: "PUT",
+			URL:    "https://my-bucket.s3.amazonaws.com/dir/my%20file.txt",
+			Body:   []byte("ignored-for-presigned-s3"),
+			Now:    func() time.Time { return fixedNow },
+		})
+		if err != nil {
+			t.Fatalf("s3 query apply failed: %v", err)
+		}
+		s3QCanon := strings.Join([]string{
+			"PUT",
+			"/dir/my%20file.txt",
+			"X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDTEST%2F20260201%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260201T102030Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host",
+			"host:my-bucket.s3.amazonaws.com\n",
+			"host",
+			"UNSIGNED-PAYLOAD",
+		}, "\n")
+		s3QSum := sha256.Sum256([]byte(s3QCanon))
+		s3QSTS := "AWS4-HMAC-SHA256\n20260201T102030Z\n20260201/us-east-1/s3/aws4_request\n" + hex.EncodeToString(s3QSum[:])
+		wantS3QSig := hex.EncodeToString(hmacSHA256Bytes(kS3Sign, s3QSTS))
+		var gotS3QSig, gotExp string
+		for _, q := range s3QueryApplied.AllQueryParams() {
+			if q.Key == "X-Amz-Signature" {
+				gotS3QSig = q.Value
+			}
+			if q.Key == "X-Amz-Expires" {
+				gotExp = q.Value
+			}
+		}
+		if gotExp != "900" || gotS3QSig != wantS3QSig {
+			t.Fatalf("s3 presigned query mismatch: expires=%s sig=%s wantSig=%s", gotExp, gotS3QSig, wantS3QSig)
 		}
 	})
 }
@@ -444,8 +642,8 @@ func TestApplyDigest(t *testing.T) {
 		}
 	})
 
-	t.Run("MD5-sess and empty qop", func(t *testing.T) {
-		_, respHex, err := BuildDigestAuthorization(DigestParams{
+	t.Run("MD5-sess and empty qop emits cnonce", func(t *testing.T) {
+		hdr, respHex, err := BuildDigestAuthorization(DigestParams{
 			Username:  "u",
 			Password:  "p",
 			Realm:     "r",
@@ -467,6 +665,15 @@ func TestApplyDigest(t *testing.T) {
 		want := sum(ha1 + ":n:" + ha2)
 		if respHex != want {
 			t.Fatalf("MD5-sess empty qop mismatch: got %s, want %s", respHex, want)
+		}
+		if !strings.Contains(hdr, `cnonce="c"`) || strings.Contains(hdr, "qop=") {
+			t.Fatalf("expected cnonce emitted without qop for MD5-sess: %s", hdr)
+		}
+	})
+
+	t.Run("challenge without qop ignores configured qop", func(t *testing.T) {
+		if got := chooseDigestQop("", "auth"); got != "" {
+			t.Fatalf("expected empty qop when challenge omits qop, got %q", got)
 		}
 	})
 }
@@ -612,6 +819,27 @@ func TestApplyEdgeGrid(t *testing.T) {
 	if applied == nil || !strings.HasPrefix(applied.HeaderValue, wantPrefix) {
 		t.Fatalf("unexpected edgegrid header: %+v", applied)
 	}
+	if applied.ResolvedURL != "https://akaa-baseurl.luna.akamaiapis.net/diagnostic-tools/v2/ghost-locations/available?foo=bar" {
+		t.Fatalf("unexpected ResolvedURL: %q", applied.ResolvedURL)
+	}
+	// 手計算で double-tab 修正後の署名を検算
+	bodySum := sha256.Sum256([]byte("0123456789"))
+	contentHash := base64.StdEncoding.EncodeToString(bodySum[:])
+	authData := "EG1-HMAC-SHA256 client_token=akaa-client-456;access_token=akaa-access-123;timestamp=20260101T12:00:00+0000;nonce=nonce-uuid-1;"
+	dataToSign := strings.Join([]string{
+		"POST",
+		"https",
+		"akaa-baseurl.luna.akamaiapis.net",
+		"/diagnostic-tools/v2/ghost-locations/available?foo=bar",
+		"x-custom:hello world",
+		contentHash,
+		authData,
+	}, "\t")
+	signingKey := base64.StdEncoding.EncodeToString(hmacSHA256Bytes([]byte("edge-secret-key-999"), "20260101T12:00:00+0000"))
+	wantSig := base64.StdEncoding.EncodeToString(hmacSHA256Bytes([]byte(signingKey), dataToSign))
+	if applied.HeaderValue != authData+"signature="+wantSig {
+		t.Fatalf("edgegrid signature mismatch:\ngot=%s\nwant=%s", applied.HeaderValue, authData+"signature="+wantSig)
+	}
 	masked := r.Mask(applied.HeaderValue)
 	if !strings.HasSuffix(masked, "signature=********") {
 		t.Fatalf("expected signature masked in edgegrid header: %s", masked)
@@ -667,5 +895,254 @@ func TestNeedsChallengeAndBoundedRetry(t *testing.T) {
 	}
 	if hits.Load() != 2 {
 		t.Fatalf("expected exactly 2 attempts (initial + 1 retry), got %d", hits.Load())
+	}
+}
+
+func TestOAuth1HostHeaderIPv6AndEncodedSecrets(t *testing.T) {
+	u1, _ := url.Parse("https://127.0.0.1:9443/v1/items")
+	if got := oauth1BaseStringURI(u1, []HeaderKV{{Key: "Host", Value: "api.example.com:8443"}}); got != "https://api.example.com:8443/v1/items" {
+		t.Fatalf("expected Host header override in baseURI, got %q", got)
+	}
+	if got := oauth1BaseStringURI(u1, []HeaderKV{{Key: "Host", Value: "api.example.com:443"}}); got != "https://api.example.com/v1/items" {
+		t.Fatalf("expected default 443 stripped from Host header, got %q", got)
+	}
+
+	uIPv6, _ := url.Parse("https://[::1]/")
+	if got := oauth1BaseStringURI(uIPv6, nil); got != "https://[::1]/" {
+		t.Fatalf("expected bracketed IPv6 baseURI, got %q", got)
+	}
+	uIPv6Port, _ := url.Parse("https://[::1]:8443/a")
+	if got := oauth1BaseStringURI(uIPv6Port, nil); got != "https://[::1]:8443/a" {
+		t.Fatalf("expected bracketed IPv6+port baseURI, got %q", got)
+	}
+
+	env := &postman.Environment{
+		Values: []postman.EnvVar{
+			{Key: "ck_sec", Value: "ck+1/2", Type: "secret", Enabled: true},
+			{Key: "tok_sec", Value: "tok+3/4", Type: "secret", Enabled: true},
+			{Key: "nonce_sec", Value: "n+5/6", Type: "secret", Enabled: true},
+		},
+	}
+	r := vars.NewResolver(nil, nil, nil, env)
+	applied, err := ApplyWithContext(&Config{
+		Type: "oauth1",
+		Params: map[string]string{
+			"consumerKey":    "{{ck_sec}}",
+			"consumerSecret": "cs",
+			"token":          "{{tok_sec}}",
+			"tokenSecret":    "ts",
+			"nonce":          "{{nonce_sec}}",
+			"timestamp":      "1700000000",
+		},
+	}, r, RequestContext{
+		Method: "GET",
+		URL:    "https://[::1]:8443/res",
+	})
+	if err != nil {
+		t.Fatalf("oauth1 apply failed: %v", err)
+	}
+	masked := r.Mask(applied.HeaderValue)
+	for _, leaked := range []string{"ck%2B1%2F2", "tok%2B3%2F4", "n%2B5%2F6"} {
+		if strings.Contains(masked, leaked) {
+			t.Fatalf("percent-encoded secret %q leaked in %s", leaked, masked)
+		}
+	}
+}
+
+func TestOAuth2RFC6749BasicEncodingContextInsecureAndMaskedErrors(t *testing.T) {
+	t.Run("RFC 6749 Basic credentials form encoding and TLS Insecure", func(t *testing.T) {
+		var gotAuth string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "tls-tok-123",
+				"token_type":   "Bearer",
+				"expires_in":   60,
+			})
+		}))
+		defer srv.Close()
+
+		r := newAdvancedTestResolver()
+		cfg := &Config{
+			Type: "oauth2",
+			Params: map[string]string{
+				"grant_type":     "client_credentials",
+				"accessTokenUrl": srv.URL,
+				"clientId":       "client+id/1",
+				"clientSecret":   "sec:ret+1/2=",
+			},
+		}
+		// Insecure=false では自己署名証明書でエラーになる
+		if _, err := ApplyWithContext(cfg, r, RequestContext{Insecure: false}); err == nil {
+			t.Fatal("expected TLS verification error when Insecure=false")
+		}
+		// Insecure=true で成功し、RFC 6749 §2.3.1 形式で Basic ヘッダが送られる
+		applied, err := ApplyWithContext(cfg, r, RequestContext{Insecure: true})
+		if err != nil {
+			t.Fatalf("expected success with Insecure=true: %v", err)
+		}
+		if applied.HeaderValue != "Bearer tls-tok-123" {
+			t.Fatalf("unexpected token: %+v", applied)
+		}
+		wantRaw := url.QueryEscape("client+id/1") + ":" + url.QueryEscape("sec:ret+1/2=")
+		wantHdr := "Basic " + base64.StdEncoding.EncodeToString([]byte(wantRaw))
+		if gotAuth != wantHdr {
+			t.Fatalf("Basic auth mismatch: got %q, want %q", gotAuth, wantHdr)
+		}
+	})
+
+	t.Run("Context cancellation and masked error response", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error":             "invalid_client",
+				"error_description": "rejected cs-secret-456",
+			})
+		}))
+		defer srv.Close()
+
+		r := newAdvancedTestResolver()
+		cfg := &Config{
+			Type: "oauth2",
+			Params: map[string]string{
+				"grant_type":     "client_credentials",
+				"accessTokenUrl": srv.URL,
+				"clientId":       "c1",
+				"clientSecret":   "{{sec_client_secret}}",
+			},
+		}
+		_, err := ApplyWithContext(cfg, r, RequestContext{})
+		if err == nil {
+			t.Fatal("expected error from 400 token endpoint")
+		}
+		if strings.Contains(err.Error(), "cs-secret-456") {
+			t.Fatalf("secret leaked in oauth2 error: %v", err)
+		}
+		if !strings.Contains(err.Error(), "********") {
+			t.Fatalf("expected masked secret in oauth2 error: %v", err)
+		}
+
+		// Context キャンセル伝播確認
+		cancelCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, cErr := ApplyWithContext(cfg, r, RequestContext{Context: cancelCtx})
+		if cErr == nil {
+			t.Fatal("expected error for cancelled context")
+		}
+	})
+}
+
+func TestChallengeCrossOriginAndLarge401Drain(t *testing.T) {
+	t.Run("ChallengeRoundTripper restricts to initial origin", func(t *testing.T) {
+		var srv2Hits atomic.Int32
+		srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv2Hits.Add(1)
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("unexpected Authorization sent to cross-origin server: %s", r.Header.Get("Authorization"))
+			}
+			w.Header().Set("WWW-Authenticate", `Digest realm="evil", nonce="n2", qop="auth"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer srv2.Close()
+
+		srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, srv2.URL+"/target", http.StatusFound)
+		}))
+		defer srv1.Close()
+
+		rt := NewChallengeRoundTripper(http.DefaultTransport, &Config{
+			Type:   "digest",
+			Params: map[string]string{"username": "u", "password": "p"},
+		}, vars.NewResolver(nil, nil, nil, nil))
+
+		req, _ := http.NewRequest(http.MethodGet, srv1.URL+"/start", nil)
+		resp, err := (&http.Client{Transport: rt}).Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if srv2Hits.Load() != 1 {
+			t.Fatalf("expected exactly 1 hit on cross-origin srv2 (no Digest retry), got %d", srv2Hits.Load())
+		}
+	})
+
+	t.Run("NTLM drains >64KiB 401 body for connection reuse", func(t *testing.T) {
+		serverChal := [8]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
+		t2 := make([]byte, 48)
+		copy(t2[0:8], "NTLMSSP\x00")
+		t2[8] = 2
+		t2[20] = 0x01
+		t2[21] = 0x02
+		copy(t2[24:32], serverChal[:])
+		t2B64 := base64.StdEncoding.EncodeToString(t2)
+
+		var addr1, addr3 string
+		var step atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := step.Add(1)
+			if n == 1 {
+				addr1 = r.RemoteAddr
+				w.Header().Set("WWW-Authenticate", "NTLM "+t2B64)
+				w.WriteHeader(http.StatusUnauthorized)
+				// 64KiB 超の 401 ボディを返却しても接続再利用されること
+				_, _ = w.Write(bytes.Repeat([]byte("X"), 128*1024))
+				return
+			}
+			addr3 = r.RemoteAddr
+			_, _ = w.Write([]byte("reused-ok"))
+		}))
+		defer srv.Close()
+
+		rt := NewChallengeRoundTripper(&http.Transport{}, &Config{
+			Type:   "ntlm",
+			Params: map[string]string{"username": "u", "password": "p"},
+		}, vars.NewResolver(nil, nil, nil, nil))
+
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/ntlm", nil)
+		resp, err := (&http.Client{Transport: rt}).Do(req)
+		if err != nil {
+			t.Fatalf("ntlm request failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+		if addr1 == "" || addr1 != addr3 {
+			t.Fatalf("expected NTLM Type 1 and Type 3 on same TCP connection, got %q vs %q", addr1, addr3)
+		}
+	})
+}
+
+func TestRequiresBodyAndIsRequestBound(t *testing.T) {
+	if !RequiresBody(&Config{Type: "awsv4"}, "file") {
+		t.Fatal("expected RequiresBody true for awsv4")
+	}
+	if !RequiresBody(&Config{Type: "hawk"}, "raw") {
+		t.Fatal("expected RequiresBody true for hawk")
+	}
+	if !RequiresBody(&Config{Type: "edgegrid"}, "formdata") {
+		t.Fatal("expected RequiresBody true for edgegrid")
+	}
+	if !RequiresBody(&Config{Type: "oauth1"}, "urlencoded") || RequiresBody(&Config{Type: "oauth1"}, "file") {
+		t.Fatal("expected RequiresBody true only for urlencoded in oauth1")
+	}
+	if !RequiresBody(&Config{Type: "digest", Params: map[string]string{"qop": "auth-int"}}, "file") ||
+		RequiresBody(&Config{Type: "digest", Params: map[string]string{"qop": "auth"}}, "file") {
+		t.Fatal("expected RequiresBody true only for auth-int in digest")
+	}
+	if RequiresBody(&Config{Type: "bearer"}, "file") {
+		t.Fatal("expected RequiresBody false for bearer")
+	}
+
+	for _, typ := range []string{"awsv4", "oauth1", "hawk", "edgegrid"} {
+		if !IsRequestBound(&Config{Type: typ}) {
+			t.Fatalf("expected IsRequestBound true for %s", typ)
+		}
+	}
+	if !IsRequestBound(&Config{Type: "digest", Params: map[string]string{"nonce": "n1"}}) {
+		t.Fatal("expected IsRequestBound true for pre-configured digest")
+	}
+	if IsRequestBound(&Config{Type: "digest"}) || IsRequestBound(&Config{Type: "bearer"}) {
+		t.Fatal("expected IsRequestBound false for challenge digest / bearer")
 	}
 }
