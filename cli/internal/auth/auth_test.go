@@ -123,8 +123,9 @@ func TestApplyNilNoauthAndUnknown(t *testing.T) {
 		nil,
 		{Type: ""},
 		{Type: "noauth"},
-		{Type: "oauth2", Params: map[string]string{"accessToken": "tok"}},
+		{Type: "unknown_scheme", Params: map[string]string{"token": "tok"}},
 		{Type: "digest", Params: map[string]string{"username": "u"}},
+		{Type: "ntlm", Params: map[string]string{"username": "u"}},
 	} {
 		applied, err := Apply(cfg, r)
 		if err != nil {

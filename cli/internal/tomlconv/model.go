@@ -13,6 +13,24 @@ type Auth struct {
 	Params map[string]string
 }
 
+// ProtocolProfileBehavior は Postman の protocolProfileBehavior 設定を表す。
+type ProtocolProfileBehavior struct {
+	FollowRedirects           *bool
+	MaxRedirects              *int
+	FollowOriginalHttpMethod  *bool
+	FollowAuthorizationHeader *bool
+	DisableBodyPruning        *bool
+	StrictSSL                 *bool
+	DisabledSystemHeaders     map[string]bool
+	Extra                     map[string]any // 未知プロパティを round-trip 保持
+}
+
+// Scripts は prerequest / test スクリプトを表す。
+type Scripts struct {
+	PreRequest string
+	Test       string
+}
+
 // FormField は formdata モードの 1 フィールドを表す。
 type FormField struct {
 	Key         string
@@ -36,36 +54,42 @@ type Body struct {
 
 // CollectionMeta は [collection] セクションを表す。
 type CollectionMeta struct {
-	Name        string
-	Description string
-	Version     string
-	Variables   []KVEntry
-	Auth        *Auth
+	Name                    string
+	Description             string
+	Version                 string
+	Variables               []KVEntry
+	Auth                    *Auth
+	Scripts                 *Scripts
+	ProtocolProfileBehavior *ProtocolProfileBehavior
 }
 
 // Folder は [[folder]] セクションを表す。
 type Folder struct {
-	Path        string
-	ID          string
-	Description string
-	Variables   []KVEntry
-	Auth        *Auth
+	Path                    string
+	ID                      string
+	Description             string
+	Variables               []KVEntry
+	Auth                    *Auth
+	Scripts                 *Scripts
+	ProtocolProfileBehavior *ProtocolProfileBehavior
 }
 
 // Request は [[request]] セクションを表す。
 type Request struct {
-	ID            string
-	Name          string
-	Folder        string
-	Description   string
-	Method        string
-	URL           string
-	Headers       []KVEntry
-	Query         []KVEntry
-	PathVariables []KVEntry
-	Auth          *Auth
-	Body          *Body
-	HasBody       bool
+	ID                      string
+	Name                    string
+	Folder                  string
+	Description             string
+	Method                  string
+	URL                     string
+	Headers                 []KVEntry
+	Query                   []KVEntry
+	PathVariables           []KVEntry
+	Auth                    *Auth
+	Scripts                 *Scripts
+	Body                    *Body
+	HasBody                 bool
+	ProtocolProfileBehavior *ProtocolProfileBehavior
 }
 
 // Document は TOML ファイル全体の内部表現。

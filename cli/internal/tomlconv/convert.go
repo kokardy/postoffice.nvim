@@ -40,6 +40,8 @@ func CollectionRawToDocument(raw map[string]any) *Document {
 	if a := postman.NormalizeAuth(raw["auth"]); a != nil {
 		doc.Collection.Auth = &Auth{Type: a.Type, Params: a.Params}
 	}
+	doc.Collection.Scripts = scriptsFromEvents(raw["event"])
+	doc.Collection.ProtocolProfileBehavior = mapToProtocolProfileBehavior(postman.NormalizeProtocolProfileBehavior(raw["protocolProfileBehavior"]))
 
 	if items, ok := postman.AsSlice(raw["item"]); ok {
 		walkCollectionItems(items, nil, nil, doc)
@@ -69,12 +71,16 @@ func walkCollectionItems(items []any, folderParts []string, indexPath []int, doc
 			fDesc := postman.ExtractDescription(m["description"])
 			fVars := postman.NormalizeVariables(m["variable"])
 			fAuth := postman.NormalizeAuth(m["auth"])
+			fPPB := mapToProtocolProfileBehavior(postman.NormalizeProtocolProfileBehavior(m["protocolProfileBehavior"]))
+			fScripts := scriptsFromEvents(m["event"])
 
-			if fID != "" || fDesc != "" || len(fVars) > 0 || fAuth != nil {
+			if fID != "" || fDesc != "" || len(fVars) > 0 || fAuth != nil || fScripts != nil || fPPB != nil {
 				folder := Folder{
-					Path:        folderPath,
-					ID:          fID,
-					Description: fDesc,
+					Path:                    folderPath,
+					ID:                      fID,
+					Description:             fDesc,
+					Scripts:                 fScripts,
+					ProtocolProfileBehavior: fPPB,
 				}
 				for _, v := range fVars {
 					folder.Variables = append(folder.Variables, KVEntry{
@@ -106,11 +112,13 @@ func convertRawItemToRequest(itemMap map[string]any, folderParts []string, curId
 	}
 
 	req := Request{
-		ID:          reqID,
-		Name:        postman.ExtractString(itemMap["name"]),
-		Folder:      JoinFolderPath(folderParts),
-		Description: postman.ExtractDescription(itemMap["description"]),
-		Method:      "GET",
+		ID:                      reqID,
+		Name:                    postman.ExtractString(itemMap["name"]),
+		Folder:                  JoinFolderPath(folderParts),
+		Description:             postman.ExtractDescription(itemMap["description"]),
+		Method:                  "GET",
+		Scripts:                 scriptsFromEvents(itemMap["event"]),
+		ProtocolProfileBehavior: mapToProtocolProfileBehavior(postman.NormalizeProtocolProfileBehavior(itemMap["protocolProfileBehavior"])),
 	}
 
 	rawReqVal := itemMap["request"]
@@ -126,6 +134,9 @@ func convertRawItemToRequest(itemMap map[string]any, folderParts []string, curId
 	reqMap, ok := postman.AsMap(rawReqVal)
 	if !ok {
 		return req
+	}
+	if req.ProtocolProfileBehavior == nil {
+		req.ProtocolProfileBehavior = mapToProtocolProfileBehavior(postman.NormalizeProtocolProfileBehavior(reqMap["protocolProfileBehavior"]))
 	}
 
 	if m := postman.ExtractString(reqMap["method"]); m != "" {
@@ -258,6 +269,16 @@ func MergeDocumentIntoCollection(doc *Document, baseRaw map[string]any) map[stri
 		delete(out, "auth")
 	}
 
+	// collection.protocolProfileBehavior 更新
+	if mergedColPPB := postman.MergeProtocolProfileBehavior(out["protocolProfileBehavior"], ppbToPostmanMap(doc.Collection.ProtocolProfileBehavior)); len(mergedColPPB) > 0 {
+		out["protocolProfileBehavior"] = mergedColPPB
+	} else {
+		delete(out, "protocolProfileBehavior")
+	}
+
+	// collection.event 更新
+	mergeEventField(out, doc.Collection.Scripts)
+
 	// [[folder]] メタデータマップ
 	folderMetaByPath := make(map[string]Folder)
 	for _, f := range doc.Folders {
@@ -342,6 +363,7 @@ func buildMergedItem(r Request, orig *indexedItem) map[string]any {
 
 	itemMap["name"] = r.Name
 	updateDescriptionField(itemMap, r.Description)
+	mergeEventField(itemMap, r.Scripts)
 
 	// request オブジェクトの取得と更新
 	var reqMap map[string]any
@@ -423,7 +445,19 @@ func buildMergedItem(r Request, orig *indexedItem) map[string]any {
 		delete(reqMap, "body")
 	}
 
+	origItemPPB := itemMap["protocolProfileBehavior"]
+	if origItemPPB == nil {
+		origItemPPB = reqMap["protocolProfileBehavior"]
+	}
+	delete(reqMap, "protocolProfileBehavior")
+
 	itemMap["request"] = reqMap
+
+	if mergedItemPPB := postman.MergeProtocolProfileBehavior(origItemPPB, ppbToPostmanMap(r.ProtocolProfileBehavior)); len(mergedItemPPB) > 0 {
+		itemMap["protocolProfileBehavior"] = mergedItemPPB
+	} else {
+		delete(itemMap, "protocolProfileBehavior")
+	}
 	return itemMap
 }
 
@@ -490,6 +524,36 @@ func buildPostmanBody(b *Body) map[string]any {
 	return out
 }
 
+func scriptsFromEvents(v any) *Scripts {
+	pre, test := postman.NormalizeEvents(v)
+	if pre == "" && test == "" {
+		return nil
+	}
+	return &Scripts{
+		PreRequest: pre,
+		Test:       test,
+	}
+}
+
+func mergeEventField(obj map[string]any, s *Scripts) {
+	var pre, test string
+	if s != nil {
+		pre = s.PreRequest
+		test = s.Test
+	}
+	if pre == "" && test == "" {
+		if _, hasOrig := obj["event"]; !hasOrig {
+			return
+		}
+	}
+	merged := postman.MergeEvents(obj["event"], pre, test)
+	if len(merged) > 0 {
+		obj["event"] = merged
+	} else {
+		delete(obj, "event")
+	}
+}
+
 func updateDescriptionField(obj map[string]any, desc string) {
 	if desc == "" {
 		delete(obj, "description")
@@ -551,6 +615,45 @@ func buildMergedVariables(entries []KVEntry, orig map[string]map[string]any) []a
 			delete(vm, "disabled")
 		}
 		out = append(out, vm)
+	}
+	return out
+}
+
+func ppbToPostmanMap(ppb *ProtocolProfileBehavior) map[string]any {
+	if isEmptyPPB(ppb) {
+		return nil
+	}
+	out := make(map[string]any)
+	for k, v := range ppb.Extra {
+		out[k] = postman.DeepCopyValue(v)
+	}
+	if ppb.FollowRedirects != nil {
+		out["followRedirects"] = *ppb.FollowRedirects
+	}
+	if ppb.MaxRedirects != nil {
+		out["maxRedirects"] = *ppb.MaxRedirects
+	}
+	if ppb.FollowOriginalHttpMethod != nil {
+		out["followOriginalHttpMethod"] = *ppb.FollowOriginalHttpMethod
+	}
+	if ppb.FollowAuthorizationHeader != nil {
+		out["followAuthorizationHeader"] = *ppb.FollowAuthorizationHeader
+	}
+	if ppb.DisableBodyPruning != nil {
+		out["disableBodyPruning"] = *ppb.DisableBodyPruning
+	}
+	if ppb.StrictSSL != nil {
+		out["strictSSL"] = *ppb.StrictSSL
+	}
+	if len(ppb.DisabledSystemHeaders) > 0 {
+		dsh := make(map[string]any, len(ppb.DisabledSystemHeaders))
+		for k, v := range ppb.DisabledSystemHeaders {
+			dsh[k] = v
+		}
+		out["disabledSystemHeaders"] = dsh
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -659,6 +762,18 @@ func (n *folderTreeNode) toPostmanItems(prefixParts []string, metaByPath map[str
 			} else {
 				delete(origMap, "auth")
 			}
+
+			mergeEventField(origMap, fm.Scripts)
+		}
+
+		var fPPB *ProtocolProfileBehavior
+		if fm != nil {
+			fPPB = fm.ProtocolProfileBehavior
+		}
+		if mergedFolderPPB := postman.MergeProtocolProfileBehavior(origMap["protocolProfileBehavior"], ppbToPostmanMap(fPPB)); len(mergedFolderPPB) > 0 {
+			origMap["protocolProfileBehavior"] = mergedFolderPPB
+		} else {
+			delete(origMap, "protocolProfileBehavior")
 		}
 
 		origMap["item"] = child.toPostmanItems(nextParts, metaByPath, origByPath, origByID)

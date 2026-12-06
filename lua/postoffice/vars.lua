@@ -1158,7 +1158,7 @@ function M.new_evaluator(bufnr)
   local doc = M.parse_toml_document(lines)
   local globals_path = env.find_globals(bufnr)
   local env_path = env.get_active_env(bufnr)
-  local globals_data = load_env_file(globals_path, false)
+  local globals_data = load_env_file(globals_path, true)
   local env_data = load_env_file(env_path, true)
   local ctx_cache = {}
 
@@ -1194,7 +1194,7 @@ function M.collect_context(bufnr, row)
   local doc = M.parse_toml_document(lines)
   local globals_path = env.find_globals(bufnr)
   local env_path = env.get_active_env(bufnr)
-  local globals_data = load_env_file(globals_path, false)
+  local globals_data = load_env_file(globals_path, true)
   local env_data = load_env_file(env_path, true)
   return build_context_from_loaded(doc, globals_data, env_data, env_path, globals_path, r)
 end

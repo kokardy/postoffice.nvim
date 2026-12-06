@@ -48,7 +48,7 @@ return h.suite("editor_ux", function(ctx)
     h.rm_rf(tmp_dir)
   end)
 
-  ctx.it("resolves scope precedence (Global < Collection < Folder outer->inner < Environment), aligns globals with CLI, and applies env .local.json overrides", function()
+  ctx.it("resolves scope precedence (Global < Collection < Folder outer->inner < Environment) and applies .local.json overrides", function()
     local globals_path = tmp_dir .. "/team.postman_globals.json"
     local globals_local_path = tmp_dir .. "/team.postman_globals.local.json"
     local env_path = tmp_dir .. "/dev.postman_environment.json"
@@ -71,7 +71,7 @@ return h.suite("editor_ux", function(ctx)
       vim.json.encode({
         values = {
           { key = "global_override_me", value = "local-global", enabled = true },
-          { key = "only_in_globals_local", value = "ignored", enabled = true },
+          { key = "only_in_globals_local", value = "from-globals-local", enabled = true },
         },
       })
     )
@@ -157,13 +157,16 @@ return h.suite("editor_ux", function(ctx)
       assert.equals("g-val", r_global.value)
       assert.equals("global", r_global.scope)
 
-      -- CLI の postman.LoadGlobals に合わせて globals.local.json は適用しない
+      -- CLI の postman.LoadGlobals に合わせて globals.local.json も上書き適用する
       local r_g_local = vars.resolve_var(buf, "global_override_me", row)
-      assert.equals("base-global", r_g_local.value)
+      assert.equals("defined", r_g_local.status)
+      assert.equals("local-global", r_g_local.value)
       assert.equals("global", r_g_local.scope)
 
       local r_g_local_only = vars.resolve_var(buf, "only_in_globals_local", row)
-      assert.equals("undefined", r_g_local_only.status)
+      assert.equals("defined", r_g_local_only.status)
+      assert.equals("from-globals-local", r_g_local_only.value)
+      assert.equals("global", r_g_local_only.scope)
 
       local r_outer = vars.resolve_var(buf, "outer_only", row)
       assert.equals("outer-val", r_outer.value)
