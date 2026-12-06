@@ -37,10 +37,11 @@ type Resolver struct {
 	dirtyCollection map[string]*string
 	dirtyEnv        map[string]*string
 
-	vars     map[string]Entry
-	secrets  map[string]struct{}
-	warnings map[string]struct{}
-	dynCache map[string]string
+	vars       map[string]Entry
+	secretKeys map[string]map[string]bool
+	secrets    map[string]struct{}
+	warnings   map[string]struct{}
+	dynCache   map[string]string
 }
 
 // NewResolver は Global < Collection < Folder(外->内) < Environment < Local の順で変数を登録する。
@@ -54,17 +55,27 @@ func NewResolver(globals *postman.Environment, collectionVars map[string]string,
 		dirtyCollection: make(map[string]*string),
 		dirtyEnv:        make(map[string]*string),
 		vars:            make(map[string]Entry),
+		secretKeys:      make(map[string]map[string]bool),
 		secrets:         make(map[string]struct{}),
 		warnings:        make(map[string]struct{}),
 		dynCache:        make(map[string]string),
 	}
 
 	if globals != nil {
+		for _, v := range globals.Values {
+			if v.Type == "secret" && v.Key != "" {
+				r.markSecretKey("global", v.Key)
+			}
+		}
 		for k, v := range globals.EffectiveVars() {
+			isSecret := v.Type == "secret" || r.isSecretKey("global", k)
+			if isSecret {
+				r.markSecretKey("global", k)
+			}
 			r.globals[k] = Entry{
 				Key:    k,
 				Value:  v.Value,
-				Secret: v.Type == "secret",
+				Secret: isSecret,
 			}
 		}
 	}
@@ -88,11 +99,20 @@ func NewResolver(globals *postman.Environment, collectionVars map[string]string,
 	}
 
 	if env != nil {
+		for _, v := range env.Values {
+			if v.Type == "secret" && v.Key != "" {
+				r.markSecretKey("environment", v.Key)
+			}
+		}
 		for k, v := range env.EffectiveVars() {
+			isSecret := v.Type == "secret" || r.isSecretKey("environment", k)
+			if isSecret {
+				r.markSecretKey("environment", k)
+			}
 			r.env[k] = Entry{
 				Key:    k,
 				Value:  v.Value,
-				Secret: v.Type == "secret",
+				Secret: isSecret,
 			}
 		}
 	}
@@ -131,7 +151,10 @@ func (r *Resolver) ApplyCollectionState(state map[string]postman.StateEntry) {
 			delete(r.collection, k)
 			continue
 		}
-		prevSecret := r.collection[k].Secret
+		prevSecret := r.collection[k].Secret || r.isSecretKey("collection", k)
+		if prevSecret {
+			r.markSecretKey("collection", k)
+		}
 		r.collection[k] = Entry{
 			Key:    k,
 			Value:  st.Value,
@@ -184,6 +207,23 @@ func (r *Resolver) GetScope(scope, key string) (string, bool) {
 	return e.Value, true
 }
 
+func (r *Resolver) markSecretKey(scope, key string) {
+	if scope == "" || key == "" {
+		return
+	}
+	if r.secretKeys[scope] == nil {
+		r.secretKeys[scope] = make(map[string]bool)
+	}
+	r.secretKeys[scope][key] = true
+}
+
+func (r *Resolver) isSecretKey(scope, key string) bool {
+	if r.secretKeys == nil {
+		return false
+	}
+	return r.secretKeys[scope][key]
+}
+
 // SetScope は指定スコープの変数を設定し、永続化対象スコープであれば変更を記録する。
 func (r *Resolver) SetScope(scope, key, val string) {
 	if key == "" {
@@ -193,11 +233,15 @@ func (r *Resolver) SetScope(scope, key, val string) {
 	if !ok {
 		return
 	}
-	prevSecret := m[key].Secret
+	isSecret := m[key].Secret || r.isSecretKey(scope, key)
+	if isSecret {
+		r.markSecretKey(scope, key)
+		r.AddSecret(val)
+	}
 	m[key] = Entry{
 		Key:    key,
 		Value:  val,
-		Secret: prevSecret,
+		Secret: isSecret,
 	}
 	if dirty != nil {
 		cp := val
@@ -214,6 +258,9 @@ func (r *Resolver) UnsetScope(scope, key string) {
 	m, dirty, ok := r.scopeMap(scope)
 	if !ok {
 		return
+	}
+	if m[key].Secret {
+		r.markSecretKey(scope, key)
 	}
 	delete(m, key)
 	if dirty != nil {
@@ -233,7 +280,10 @@ func (r *Resolver) ClearScope(scope string) {
 			dirty[k] = nil
 		}
 	}
-	for k := range m {
+	for k, e := range m {
+		if e.Secret {
+			r.markSecretKey(scope, k)
+		}
 		delete(m, k)
 	}
 	r.rebuildVars()

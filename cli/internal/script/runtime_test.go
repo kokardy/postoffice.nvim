@@ -237,3 +237,185 @@ func TestScriptTimeout(t *testing.T) {
 		t.Fatalf("expected timeout error message, got %q", runner.ScriptErrors[0])
 	}
 }
+
+func TestCyclicExpectLazyAndSafeFormatting(t *testing.T) {
+	runner := NewRunner(RunOptions{
+		EventName: "test",
+	})
+	runner.Run(`
+		pm.test("passing cyclic equal/eql does not format or crash", function() {
+			var x = { a: 1 };
+			x.self = x;
+			pm.expect(x).to.equal(x);
+			pm.expect(x).to.eql(x);
+		});
+
+		pm.test("failing cyclic equal formats safely with [Circular]", function() {
+			var x = { a: 1 };
+			x.self = x;
+			pm.expect(x).to.equal({});
+		});
+
+		pm.test("failing deep and wide values are bounded", function() {
+			var deep = { n: 1 };
+			var cur = deep;
+			for (var i = 0; i < 12; i++) {
+				cur.next = { n: i };
+				cur = cur.next;
+			}
+			pm.expect(deep).to.equal({});
+		});
+
+		pm.test("failing long array is item-bounded", function() {
+			var arr = [];
+			for (var i = 0; i < 100; i++) {
+				arr.push(i);
+			}
+			pm.expect(arr).to.equal([]);
+		});
+	`)
+
+	if len(runner.ScriptErrors) != 0 {
+		t.Fatalf("unexpected script errors: %v", runner.ScriptErrors)
+	}
+	if len(runner.Tests) != 4 {
+		t.Fatalf("expected 4 tests, got %d", len(runner.Tests))
+	}
+	if !runner.Tests[0].Passed {
+		t.Fatalf("cyclic passing test failed: %+v", runner.Tests[0])
+	}
+	if runner.Tests[1].Passed || !strings.Contains(runner.Tests[1].Error, "[Circular]") {
+		t.Fatalf("expected [Circular] in failure error, got %+v", runner.Tests[1])
+	}
+	if runner.Tests[2].Passed || !strings.Contains(runner.Tests[2].Error, "[MaxDepth]") {
+		t.Fatalf("expected [MaxDepth] in failure error, got %+v", runner.Tests[2])
+	}
+	if runner.Tests[3].Passed || !strings.Contains(runner.Tests[3].Error, "... (50 more)") {
+		t.Fatalf("expected bounded array message in failure error, got %+v", runner.Tests[3])
+	}
+}
+
+func TestHostBudgetAndGiantSparseArray(t *testing.T) {
+	start := time.Now()
+	runner := NewRunner(RunOptions{
+		EventName: "test",
+		Timeout:   150 * time.Millisecond,
+	})
+	runner.Run(`
+		pm.test("giant sparse array oneOf miss finishes fast", function() {
+			pm.expect(1).to.be.oneOf(new Array(4294967295));
+		});
+		pm.test("giant sparse array oneOf undefined hit finishes fast", function() {
+			pm.expect(undefined).to.be.oneOf(new Array(4294967295));
+		});
+		console.log("sparse", new Array(4294967295));
+	`)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("sparse array operations took too long: %v", elapsed)
+	}
+	if len(runner.ScriptErrors) != 0 {
+		t.Fatalf("unexpected script errors: %v", runner.ScriptErrors)
+	}
+	if len(runner.Tests) != 2 || runner.Tests[0].Passed || !runner.Tests[1].Passed {
+		t.Fatalf("unexpected test results: %+v", runner.Tests)
+	}
+	if len(runner.ConsoleLogs) != 1 || !strings.Contains(runner.ConsoleLogs[0].Message, "... (4294967245 more)") {
+		t.Fatalf("expected bounded console output, got %+v", runner.ConsoleLogs)
+	}
+
+	// Host callback loop (headers.each) respects deadline timeout
+	headers := make([]Header, 50)
+	for i := range headers {
+		headers[i] = Header{Key: "X-H", Value: "v"}
+	}
+	timeoutRunner := NewRunner(RunOptions{
+		EventName: "prerequest",
+		Timeout:   40 * time.Millisecond,
+		Request: &RequestState{
+			Method:  "GET",
+			URL:     "https://example.com",
+			Headers: headers,
+		},
+	})
+	timeoutRunner.Run(`
+		pm.request.headers.each(function() {
+			var until = Date.now() + 15;
+			while (Date.now() < until) {}
+		});
+	`)
+	if len(timeoutRunner.ScriptErrors) != 1 || !strings.Contains(timeoutRunner.ScriptErrors[0], "timed out") {
+		t.Fatalf("expected host callback timeout error, got %+v", timeoutRunner.ScriptErrors)
+	}
+}
+
+func TestThrowingErrorGettersDoNotPanic(t *testing.T) {
+	runner := NewRunner(RunOptions{
+		EventName: "test",
+	})
+	runner.Run(`
+		pm.test("throwing getter in pm.test", function() {
+			throw {
+				get name() { throw new Error("inner name error"); },
+				get message() { throw new Error("inner message error"); },
+				toString: function() { throw new Error("inner toString error"); }
+			};
+		});
+
+		throw {
+			get name() { throw new Error("top-level inner"); },
+			message: "outer-msg"
+		};
+	`)
+
+	if len(runner.Tests) != 1 || runner.Tests[0].Passed || runner.Tests[0].Error == "" {
+		t.Fatalf("expected safe failed test for throwing getter, got %+v", runner.Tests)
+	}
+	if len(runner.ScriptErrors) != 1 || !strings.Contains(runner.ScriptErrors[0], "outer-msg") {
+		t.Fatalf("expected safe script error containing outer-msg, got %+v", runner.ScriptErrors)
+	}
+}
+
+func TestDeepEqualDatesRegExpsAndCyclicObjects(t *testing.T) {
+	runner := NewRunner(RunOptions{
+		EventName: "test",
+	})
+	runner.Run(`
+		pm.test("Date deep equality", function() {
+			pm.expect(new Date(1700000000000)).to.eql(new Date(1700000000000));
+			pm.expect(new Date(1700000000000)).to.deep.equal(new Date(1700000000000));
+			pm.expect(new Date(1000)).to.not.eql(new Date(2000));
+			pm.expect(new Date(NaN)).to.eql(new Date(NaN));
+			pm.expect(new Date(1000)).to.not.eql({});
+		});
+
+		pm.test("RegExp deep equality", function() {
+			pm.expect(/abc/gi).to.eql(/abc/ig);
+			pm.expect(/abc/g).to.not.eql(/abc/i);
+			pm.expect(/abc/).to.not.eql(/def/);
+			pm.expect(/abc/).to.not.eql({});
+		});
+
+		pm.test("Cyclic object deep equality", function() {
+			var a = { v: 1 };
+			a.self = a;
+			var b = { v: 1 };
+			b.self = b;
+			var c = { v: 2 };
+			c.self = c;
+			pm.expect(a).to.eql(b);
+			pm.expect(a).to.not.eql(c);
+		});
+	`)
+
+	if len(runner.ScriptErrors) != 0 {
+		t.Fatalf("unexpected script errors: %v", runner.ScriptErrors)
+	}
+	if len(runner.Tests) != 3 {
+		t.Fatalf("expected 3 tests, got %d", len(runner.Tests))
+	}
+	for _, tr := range runner.Tests {
+		if !tr.Passed {
+			t.Fatalf("test %q failed: %s", tr.Name, tr.Error)
+		}
+	}
+}

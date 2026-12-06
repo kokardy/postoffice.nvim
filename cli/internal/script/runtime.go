@@ -12,7 +12,18 @@ import (
 	"github.com/kokardy/postoffice.nvim/cli/internal/vars"
 )
 
-const DefaultTimeout = 5 * time.Second
+const (
+	DefaultTimeout    = 5 * time.Second
+	maxHostIterations = 100000
+)
+
+type scriptTimeoutError struct {
+	msg string
+}
+
+func (e scriptTimeoutError) Error() string {
+	return e.msg
+}
 
 // TestResult は pm.test() 1件の実行結果を表す。
 type TestResult struct {
@@ -66,6 +77,8 @@ type RunOptions struct {
 // Runner は複数スクリプト（Collection -> Folder -> Request）を通して結果を蓄積する。
 type Runner struct {
 	opts         RunOptions
+	deadline     time.Time
+	hostSteps    int
 	Tests        []TestResult
 	ConsoleLogs  []ConsoleLog
 	ScriptErrors []string
@@ -81,6 +94,27 @@ func NewRunner(opts RunOptions) *Runner {
 	}
 }
 
+func (r *Runner) checkBudget(vm *goja.Runtime) {
+	if r == nil {
+		return
+	}
+	r.hostSteps++
+	if r.hostSteps > maxHostIterations {
+		if vm != nil {
+			vm.Interrupt("script execution timed out")
+		}
+		panic(scriptTimeoutError{msg: "script execution timed out: host iteration budget exceeded"})
+	}
+	if r.hostSteps == 1 || r.hostSteps&0xf == 0 {
+		if !r.deadline.IsZero() && time.Now().After(r.deadline) {
+			if vm != nil {
+				vm.Interrupt("script execution timed out")
+			}
+			panic(scriptTimeoutError{msg: "script execution timed out"})
+		}
+	}
+}
+
 // Run は 1つの JS スクリプトを実行する。エラー発生時は ScriptErrors に記録して継続可能とする。
 func (r *Runner) Run(code string) {
 	if strings.TrimSpace(code) == "" {
@@ -88,17 +122,29 @@ func (r *Runner) Run(code string) {
 	}
 
 	vm := goja.New()
+	r.deadline = time.Now().Add(r.opts.Timeout)
+	r.hostSteps = 0
 	timer := time.AfterFunc(r.opts.Timeout, func() {
 		vm.Interrupt("script execution timed out")
 	})
-	defer timer.Stop()
+	defer func() {
+		timer.Stop()
+		r.deadline = time.Time{}
+		if rec := recover(); rec != nil {
+			if te, ok := rec.(scriptTimeoutError); ok {
+				r.ScriptErrors = append(r.ScriptErrors, te.Error())
+				return
+			}
+			panic(rec)
+		}
+	}()
 
 	r.setupGlobals(vm)
 	r.setupConsole(vm)
 	r.setupPM(vm)
 
 	if _, err := vm.RunString(code); err != nil {
-		r.ScriptErrors = append(r.ScriptErrors, formatScriptError(err))
+		r.ScriptErrors = append(r.ScriptErrors, formatScriptError(vm, err))
 	}
 }
 
@@ -161,7 +207,7 @@ func (r *Runner) setupConsole(vm *goja.Runtime) {
 		return func(call goja.FunctionCall) goja.Value {
 			parts := make([]string, 0, len(call.Arguments))
 			for _, arg := range call.Arguments {
-				parts = append(parts, formatConsoleArg(vm, arg))
+				parts = append(parts, formatConsoleArg(vm, arg, r))
 			}
 			r.ConsoleLogs = append(r.ConsoleLogs, ConsoleLog{
 				Level:   level,
@@ -177,7 +223,7 @@ func (r *Runner) setupConsole(vm *goja.Runtime) {
 	_ = vm.Set("console", console)
 }
 
-func formatConsoleArg(vm *goja.Runtime, v goja.Value) string {
+func formatConsoleArg(vm *goja.Runtime, v goja.Value, r *Runner) string {
 	if v == nil || goja.IsUndefined(v) {
 		return "undefined"
 	}
@@ -185,11 +231,89 @@ func formatConsoleArg(vm *goja.Runtime, v goja.Value) string {
 		return "null"
 	}
 	if _, ok := v.(*goja.Object); ok {
-		if b, err := json.Marshal(v.Export()); err == nil {
+		return formatConsoleJSONLike(vm, v, 0, make(map[*goja.Object]bool), r)
+	}
+	return safeValueToString(vm, v, "")
+}
+
+func formatConsoleJSONLike(vm *goja.Runtime, v goja.Value, depth int, visited map[*goja.Object]bool, r *Runner) string {
+	r.checkBudget(vm)
+	if v == nil || goja.IsUndefined(v) {
+		return "null"
+	}
+	if goja.IsNull(v) {
+		return "null"
+	}
+	obj, ok := v.(*goja.Object)
+	if !ok {
+		if s, isStr := v.Export().(string); isStr {
+			b, _ := json.Marshal(s)
 			return string(b)
 		}
+		return safeValueToString(vm, v, "null")
 	}
-	return v.String()
+	if visited[obj] {
+		return `"[Circular]"`
+	}
+	if depth >= maxFormatDepth {
+		return `"[MaxDepth]"`
+	}
+	className := obj.ClassName()
+	if className == "Function" {
+		return `"[Function]"`
+	}
+	if className == "Date" || className == "RegExp" {
+		b, _ := json.Marshal(safeValueToString(vm, obj, "["+className+"]"))
+		return string(b)
+	}
+	visited[obj] = true
+	defer delete(visited, obj)
+
+	if className == "Array" {
+		n, _ := safeArrayLength(vm, obj)
+		limit := n
+		if limit > maxFormatItems {
+			limit = maxFormatItems
+		}
+		parts := make([]string, 0, limit+1)
+		for i := int64(0); i < limit; i++ {
+			r.checkBudget(vm)
+			elem, throws := safeGetPropChecked(vm, obj, fmt.Sprintf("%d", i))
+			if throws {
+				parts = append(parts, `"[Throws]"`)
+			} else {
+				parts = append(parts, formatConsoleJSONLike(vm, elem, depth+1, visited, r))
+			}
+		}
+		if n > maxFormatItems {
+			parts = append(parts, fmt.Sprintf(`"... (%d more)"`, n-maxFormatItems))
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	}
+
+	keys := obj.Keys()
+	limit := len(keys)
+	if limit > maxFormatItems {
+		limit = maxFormatItems
+	}
+	parts := make([]string, 0, limit+1)
+	for i := 0; i < limit; i++ {
+		r.checkBudget(vm)
+		k := keys[i]
+		kb, _ := json.Marshal(k)
+		val, throws := safeGetPropChecked(vm, obj, k)
+		if throws {
+			parts = append(parts, string(kb)+`:`+`"[Throws]"`)
+		} else if goja.IsUndefined(val) {
+			continue
+		} else {
+			parts = append(parts, string(kb)+`:`+formatConsoleJSONLike(vm, val, depth+1, visited, r))
+		}
+	}
+	if len(keys) > maxFormatItems {
+		parts = append(parts, fmt.Sprintf(`"...":"(%d more)"`, len(keys)-maxFormatItems))
+	}
+	return "{" + strings.Join(parts, ",") + "}"
 }
 
 func (r *Runner) setupPM(vm *goja.Runtime) {
@@ -234,7 +358,7 @@ func (r *Runner) setupPM(vm *goja.Runtime) {
 			r.Tests = append(r.Tests, TestResult{
 				Name:   name,
 				Passed: false,
-				Error:  formatScriptError(err),
+				Error:  formatScriptError(vm, err),
 			})
 			return goja.Undefined()
 		}
@@ -246,7 +370,7 @@ func (r *Runner) setupPM(vm *goja.Runtime) {
 	})
 
 	_ = pm.Set("expect", func(call goja.FunctionCall) goja.Value {
-		return newExpectation(vm, call.Argument(0))
+		return newExpectation(vm, call.Argument(0), r)
 	})
 
 	_ = vm.Set("pm", pm)
@@ -300,7 +424,7 @@ func (r *Runner) buildScopeStore(vm *goja.Runtime, scope string) *goja.Object {
 		if res == nil {
 			return vm.NewObject()
 		}
-		return mapToJSObject(vm, res.ToMap(scope))
+		return mapToJSObject(vm, res.ToMap(scope), r)
 	})
 	return obj
 }
@@ -351,7 +475,7 @@ func (r *Runner) buildVariablesStore(vm *goja.Runtime) *goja.Object {
 		if res == nil {
 			return vm.NewObject()
 		}
-		return mapToJSObject(vm, res.ToMap("all"))
+		return mapToJSObject(vm, res.ToMap("all"), r)
 	})
 	return obj
 }
@@ -434,7 +558,7 @@ func (r *Runner) buildRequestObject(vm *goja.Runtime, req *RequestState) *goja.O
 		return goja.Undefined()
 	})
 	_ = headersObj.Set("all", func(call goja.FunctionCall) goja.Value {
-		return headersToJSArray(vm, req.Headers)
+		return headersToJSArray(vm, req.Headers, r)
 	})
 	_ = headersObj.Set("each", func(call goja.FunctionCall) goja.Value {
 		fn, ok := goja.AssertFunction(call.Argument(0))
@@ -443,6 +567,7 @@ func (r *Runner) buildRequestObject(vm *goja.Runtime, req *RequestState) *goja.O
 		}
 		snapshot := append([]Header(nil), req.Headers...)
 		for _, h := range snapshot {
+			r.checkBudget(vm)
 			item := vm.NewObject()
 			_ = item.Set("key", h.Key)
 			_ = item.Set("value", h.Value)
@@ -524,7 +649,7 @@ func (r *Runner) buildResponseObject(vm *goja.Runtime, resp *ResponseInfo) *goja
 		return vm.ToValue(false)
 	})
 	_ = headersObj.Set("all", func(call goja.FunctionCall) goja.Value {
-		return headersToJSArray(vm, resp.Headers)
+		return headersToJSArray(vm, resp.Headers, r)
 	})
 	_ = headersObj.Set("each", func(call goja.FunctionCall) goja.Value {
 		fn, ok := goja.AssertFunction(call.Argument(0))
@@ -532,6 +657,7 @@ func (r *Runner) buildResponseObject(vm *goja.Runtime, resp *ResponseInfo) *goja
 			return goja.Undefined()
 		}
 		for _, h := range resp.Headers {
+			r.checkBudget(vm)
 			item := vm.NewObject()
 			_ = item.Set("key", h.Key)
 			_ = item.Set("value", h.Value)
@@ -543,28 +669,28 @@ func (r *Runner) buildResponseObject(vm *goja.Runtime, resp *ResponseInfo) *goja
 	})
 	_ = obj.Set("headers", headersObj)
 
-	_ = obj.Set("to", buildResponseToObject(vm, resp, false))
+	_ = obj.Set("to", buildResponseToObject(vm, resp, false, r))
 	return obj
 }
 
-func buildResponseToObject(vm *goja.Runtime, resp *ResponseInfo, negate bool) *goja.Object {
+func buildResponseToObject(vm *goja.Runtime, resp *ResponseInfo, negate bool, r *Runner) *goja.Object {
 	toObj := vm.NewObject()
 
-	assertResp := func(cond bool, posMsg, negMsg string) {
+	assertResp := func(cond bool, posMsgFn, negMsgFn func() string) {
 		if negate {
 			if cond {
-				throwAssertionError(vm, negMsg)
+				throwAssertionError(vm, negMsgFn())
 			}
 			return
 		}
 		if !cond {
-			throwAssertionError(vm, posMsg)
+			throwAssertionError(vm, posMsgFn())
 		}
 	}
 
 	_ = toObj.DefineAccessorProperty("not",
 		vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			return buildResponseToObject(vm, resp, !negate)
+			return buildResponseToObject(vm, resp, !negate, r)
 		}),
 		nil, goja.FLAG_FALSE, goja.FLAG_TRUE,
 	)
@@ -574,8 +700,8 @@ func buildResponseToObject(vm *goja.Runtime, resp *ResponseInfo, negate bool) *g
 		vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			ok := resp.Code >= 200 && resp.Code < 300
 			assertResp(ok,
-				fmt.Sprintf("expected response status %d to be ok (2xx)", resp.Code),
-				fmt.Sprintf("expected response status %d not to be ok (2xx)", resp.Code),
+				func() string { return fmt.Sprintf("expected response status %d to be ok (2xx)", resp.Code) },
+				func() string { return fmt.Sprintf("expected response status %d not to be ok (2xx)", resp.Code) },
 			)
 			return goja.Undefined()
 		}),
@@ -589,15 +715,15 @@ func buildResponseToObject(vm *goja.Runtime, resp *ResponseInfo, negate bool) *g
 		if codeFloat, isNum := toFiniteFloat(arg); isNum {
 			want := int(codeFloat)
 			assertResp(resp.Code == want,
-				fmt.Sprintf("expected response status to be %d, got %d", want, resp.Code),
-				fmt.Sprintf("expected response status not to be %d", want),
+				func() string { return fmt.Sprintf("expected response status to be %d, got %d", want, resp.Code) },
+				func() string { return fmt.Sprintf("expected response status not to be %d", want) },
 			)
 			return goja.Undefined()
 		}
 		wantStr := arg.String()
 		assertResp(strings.EqualFold(resp.Status, wantStr),
-			fmt.Sprintf("expected response status to be %q, got %q", wantStr, resp.Status),
-			fmt.Sprintf("expected response status not to be %q", wantStr),
+			func() string { return fmt.Sprintf("expected response status to be %q, got %q", wantStr, resp.Status) },
+			func() string { return fmt.Sprintf("expected response status not to be %q", wantStr) },
 		)
 		return goja.Undefined()
 	})
@@ -621,14 +747,16 @@ func buildResponseToObject(vm *goja.Runtime, resp *ResponseInfo, negate bool) *g
 				}
 			}
 			assertResp(found && matched,
-				fmt.Sprintf("expected response header %q to equal %q (got %v)", name, wantVal, vals),
-				fmt.Sprintf("expected response header %q not to equal %q", name, wantVal),
+				func() string {
+					return fmt.Sprintf("expected response header %q to equal %q (got %v)", name, wantVal, vals)
+				},
+				func() string { return fmt.Sprintf("expected response header %q not to equal %q", name, wantVal) },
 			)
 			return goja.Undefined()
 		}
 		assertResp(found,
-			fmt.Sprintf("expected response to have header %q", name),
-			fmt.Sprintf("expected response not to have header %q", name),
+			func() string { return fmt.Sprintf("expected response to have header %q", name) },
+			func() string { return fmt.Sprintf("expected response not to have header %q", name) },
 		)
 		return goja.Undefined()
 	})
@@ -637,13 +765,16 @@ func buildResponseToObject(vm *goja.Runtime, resp *ResponseInfo, negate bool) *g
 		err := json.Unmarshal(resp.Body, &parsed)
 		if err != nil {
 			assertResp(false,
-				fmt.Sprintf("expected response to have valid JSON body: %v", err),
-				"expected response not to have valid JSON body",
+				func() string { return fmt.Sprintf("expected response to have valid JSON body: %v", err) },
+				func() string { return "expected response not to have valid JSON body" },
 			)
 			return goja.Undefined()
 		}
 		if len(call.Arguments) == 0 {
-			assertResp(true, "", "expected response not to have JSON body")
+			assertResp(true,
+				func() string { return "" },
+				func() string { return "expected response not to have JSON body" },
+			)
 			return goja.Undefined()
 		}
 		arg0 := call.Argument(0)
@@ -651,25 +782,29 @@ func buildResponseToObject(vm *goja.Runtime, resp *ResponseInfo, negate bool) *g
 			path := arg0.String()
 			got, exists := lookupJSONPath(parsed, path)
 			want := call.Argument(1)
-			ok := exists && deepEqual(vm, vm.ToValue(got), want, 0)
+			ok := exists && deepEqual(vm, vm.ToValue(got), want, 0, r)
 			assertResp(ok,
-				fmt.Sprintf("expected JSON body path %q to equal %s (got %v)", path, valRepr(want), got),
-				fmt.Sprintf("expected JSON body path %q not to equal %s", path, valRepr(want)),
+				func() string {
+					return fmt.Sprintf("expected JSON body path %q to equal %s (got %s)", path, safeFormatValue(vm, want), safeFormatValue(vm, vm.ToValue(got)))
+				},
+				func() string {
+					return fmt.Sprintf("expected JSON body path %q not to equal %s", path, safeFormatValue(vm, want))
+				},
 			)
 			return goja.Undefined()
 		}
 		if path, isStr := arg0.Export().(string); isStr {
 			_, exists := lookupJSONPath(parsed, path)
 			assertResp(exists,
-				fmt.Sprintf("expected JSON body to have path %q", path),
-				fmt.Sprintf("expected JSON body not to have path %q", path),
+				func() string { return fmt.Sprintf("expected JSON body to have path %q", path) },
+				func() string { return fmt.Sprintf("expected JSON body not to have path %q", path) },
 			)
 			return goja.Undefined()
 		}
-		ok := deepEqual(vm, vm.ToValue(parsed), arg0, 0)
+		ok := deepEqual(vm, vm.ToValue(parsed), arg0, 0, r)
 		assertResp(ok,
-			fmt.Sprintf("expected JSON body to equal %s", valRepr(arg0)),
-			fmt.Sprintf("expected JSON body not to equal %s", valRepr(arg0)),
+			func() string { return fmt.Sprintf("expected JSON body to equal %s", safeFormatValue(vm, arg0)) },
+			func() string { return fmt.Sprintf("expected JSON body not to equal %s", safeFormatValue(vm, arg0)) },
 		)
 		return goja.Undefined()
 	})
@@ -719,9 +854,10 @@ func parseHeaderArgs(vm *goja.Runtime, call goja.FunctionCall) (string, string, 
 	return "", "", false
 }
 
-func headersToJSArray(vm *goja.Runtime, headers []Header) goja.Value {
+func headersToJSArray(vm *goja.Runtime, headers []Header, r *Runner) goja.Value {
 	arr := make([]any, 0, len(headers))
 	for _, h := range headers {
+		r.checkBudget(vm)
 		arr = append(arr, map[string]any{
 			"key":   h.Key,
 			"value": h.Value,
@@ -730,9 +866,10 @@ func headersToJSArray(vm *goja.Runtime, headers []Header) goja.Value {
 	return vm.ToValue(arr)
 }
 
-func mapToJSObject(vm *goja.Runtime, m map[string]string) *goja.Object {
+func mapToJSObject(vm *goja.Runtime, m map[string]string, r *Runner) *goja.Object {
 	obj := vm.NewObject()
 	for k, v := range m {
+		r.checkBudget(vm)
 		_ = obj.Set(k, v)
 	}
 	return obj
@@ -745,7 +882,18 @@ func jsArgToString(v goja.Value) string {
 	return v.String()
 }
 
-func formatScriptError(err error) string {
+func formatScriptError(vm *goja.Runtime, err error) (msg string) {
+	if err == nil {
+		return ""
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			if msg == "" {
+				msg = fmt.Sprintf("script error: %v", rec)
+			}
+		}
+	}()
+
 	var intr *goja.InterruptedError
 	if errors.As(err, &intr) {
 		return fmt.Sprint(intr.Value())
@@ -755,15 +903,41 @@ func formatScriptError(err error) string {
 		val := ex.Value()
 		if val != nil && !goja.IsUndefined(val) && !goja.IsNull(val) {
 			if obj, ok := val.(*goja.Object); ok {
-				name := jsArgToString(obj.Get("name"))
-				msg := jsArgToString(obj.Get("message"))
-				if name != "" && msg != "" {
-					return name + ": " + msg
+				var nameStr, msgStr string
+				if vm != nil {
+					if tryErr := vm.Try(func() {
+						nameStr = jsArgToString(obj.Get("name"))
+					}); tryErr != nil {
+						nameStr = ""
+					}
+					if tryErr := vm.Try(func() {
+						msgStr = jsArgToString(obj.Get("message"))
+					}); tryErr != nil {
+						msgStr = ""
+					}
+				} else {
+					nameStr = jsArgToString(obj.Get("name"))
+					msgStr = jsArgToString(obj.Get("message"))
 				}
-				if msg != "" {
-					return msg
+				if nameStr != "" && msgStr != "" {
+					return nameStr + ": " + msgStr
+				}
+				if msgStr != "" {
+					return msgStr
+				}
+				if nameStr != "" {
+					return nameStr
 				}
 			}
+		}
+		if vm != nil {
+			var exStr string
+			if tryErr := vm.Try(func() {
+				exStr = ex.String()
+			}); tryErr == nil && exStr != "" {
+				return exStr
+			}
+			return "script error (unprintable thrown object)"
 		}
 		return ex.String()
 	}

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kokardy/postoffice.nvim/cli/internal/postman"
 )
 
 func TestExecuteJSONAndVerboseAndSecretMask(t *testing.T) {
@@ -358,5 +360,141 @@ pm.test("persisted values available on second run", function() {
 	}
 	if len(res2.Tests) != 1 || !res2.Tests[0].Passed {
 		t.Fatalf("expected persisted values test to pass, got %+v", res2.Tests)
+	}
+}
+
+func TestExecuteMasksTestNamesAndErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`ok`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "env.postman_environment.json")
+	if err := os.WriteFile(envPath, []byte(`{
+  "name": "Env",
+  "values": [
+    { "key": "api_secret", "value": "env-secret-111", "type": "secret" }
+  ]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlText := `
+[[request]]
+method = "GET"
+url = "` + srv.URL + `"
+
+[request.scripts]
+prerequest = '''
+var sec = pm.environment.get("api_secret");
+pm.environment.set("api_secret", "pre-rotated-secret-222");
+pm.test("pre name " + sec, function() {
+  pm.expect("got " + sec).to.equal("want " + sec);
+});
+'''
+test = '''
+var sec2 = pm.environment.get("api_secret");
+pm.test("test name " + sec2, function() {
+  pm.expect("actual " + sec2).to.equal("expected " + sec2);
+});
+'''
+`
+
+	res, err := Execute(tomlText, Options{
+		Index:   0,
+		EnvPath: envPath,
+	})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if len(res.Tests) != 2 {
+		t.Fatalf("expected 2 tests, got %+v", res.Tests)
+	}
+	for i, tr := range res.Tests {
+		if strings.Contains(tr.Name, "env-secret-111") || strings.Contains(tr.Name, "pre-rotated-secret-222") {
+			t.Fatalf("test[%d].Name leaked secret: %q", i, tr.Name)
+		}
+		if strings.Contains(tr.Error, "env-secret-111") || strings.Contains(tr.Error, "pre-rotated-secret-222") {
+			t.Fatalf("test[%d].Error leaked secret: %q", i, tr.Error)
+		}
+		if !strings.Contains(tr.Name, "********") || !strings.Contains(tr.Error, "********") {
+			t.Fatalf("expected masked secret in test[%d], got %+v", i, tr)
+		}
+	}
+}
+
+func TestExecutePersistsDirtyScopesOnRequestFailure(t *testing.T) {
+	// 閉じたサーバーへ送信して client.Do エラーを発生させる
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := srv.URL
+	srv.Close()
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "dev.postman_environment.json")
+	globalsPath := filepath.Join(dir, "team.postman_globals.json")
+	sourcePath := filepath.Join(dir, "col.toml")
+	stateDir := filepath.Join(dir, "state")
+
+	if err := os.WriteFile(envPath, []byte(`{"name":"Dev","values":[{"key":"e","value":"0"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalsPath, []byte(`{"name":"Globals","values":[{"key":"g","value":"0"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlText := `
+[collection]
+name = "FailPersist"
+
+[[request]]
+method = "GET"
+url = "` + deadURL + `/fail"
+
+[request.scripts]
+prerequest = '''
+pm.environment.set("e", "persisted-on-fail");
+pm.globals.set("g", "g-persisted-on-fail");
+pm.collectionVariables.set("c", "c-persisted-on-fail");
+'''
+`
+
+	_, err := Execute(tomlText, Options{
+		Index:       0,
+		EnvPath:     envPath,
+		GlobalsPath: globalsPath,
+		SourcePath:  sourcePath,
+		StateDir:    stateDir,
+	})
+	if err == nil {
+		t.Fatal("expected HTTP execution error, got nil")
+	}
+	if !strings.Contains(err.Error(), "HTTP リクエストの実行に失敗しました") {
+		t.Fatalf("expected original HTTP error preserved, got %v", err)
+	}
+
+	loadedEnv, loadErr := postman.LoadEnvironment(envPath)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if loadedEnv.EffectiveVars()["e"].Value != "persisted-on-fail" {
+		t.Fatalf("env mutation not persisted on failure: %+v", loadedEnv.EffectiveVars())
+	}
+
+	loadedGlobals, loadErr := postman.LoadGlobals(globalsPath)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if loadedGlobals.EffectiveVars()["g"].Value != "g-persisted-on-fail" {
+		t.Fatalf("globals mutation not persisted on failure: %+v", loadedGlobals.EffectiveVars())
+	}
+
+	stateKey := postman.CollectionStateKey(sourcePath, dir, "FailPersist")
+	colState, loadErr := postman.LoadCollectionState(stateDir, stateKey)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if colState["c"].Value != "c-persisted-on-fail" {
+		t.Fatalf("collection mutation not persisted on failure: %+v", colState)
 	}
 }

@@ -189,13 +189,77 @@ func loadExecutionContext(tomlText string, opts Options) (*executionContext, err
 	}, nil
 }
 
-// ResolveRequest は TOML テキストと指定インデックスから実行可能なリクエストを組み立てる。
-func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
-	ctx, err := loadExecutionContext(tomlText, opts)
+type preparedRequest struct {
+	execCtx       *executionContext
+	reqCopy       tomlconv.Request
+	resolved      *ResolvedRequest
+	allTests      []script.TestResult
+	allLogs       []script.ConsoleLog
+	allScriptErrs []string
+}
+
+func prepareRequest(tomlText string, opts Options) (*preparedRequest, error) {
+	execCtx, err := loadExecutionContext(tomlText, opts)
 	if err != nil {
 		return nil, err
 	}
-	return resolveFromContext(ctx.doc, ctx.req, ctx.folderAuths, ctx.resolver, ctx.baseDir)
+
+	reqCopy := execCtx.req
+	prep := &preparedRequest{
+		execCtx: execCtx,
+		reqCopy: reqCopy,
+	}
+
+	preScripts := collectPhaseScripts(execCtx.doc.Collection.Scripts, execCtx.folderScripts, reqCopy.Scripts, true)
+	if len(preScripts) > 0 {
+		reqState := buildScriptRequestState(reqCopy)
+		preRunner := script.NewRunner(script.RunOptions{
+			EventName:   "prerequest",
+			RequestName: reqCopy.Name,
+			RequestID:   reqCopy.ID,
+			Resolver:    execCtx.resolver,
+			Request:     reqState,
+		})
+		for _, code := range preScripts {
+			preRunner.Run(code)
+		}
+		applyScriptRequestMutations(&prep.reqCopy, reqState)
+		prep.allTests = append(prep.allTests, preRunner.Tests...)
+		prep.allLogs = append(prep.allLogs, preRunner.MaskedConsoleLogs()...)
+		prep.allScriptErrs = append(prep.allScriptErrs, preRunner.MaskedScriptErrors()...)
+	}
+
+	resolved, err := resolveFromContext(execCtx.doc, prep.reqCopy, execCtx.folderAuths, execCtx.resolver, execCtx.baseDir)
+	if err != nil {
+		return prep, err
+	}
+	prep.resolved = resolved
+	return prep, nil
+}
+
+func persistDirtyScopes(opts Options, execCtx *executionContext) error {
+	if execCtx == nil || execCtx.resolver == nil {
+		return nil
+	}
+	if err := postman.SaveLocalOverride(opts.EnvPath, execCtx.resolver.DirtyEnv()); err != nil {
+		return err
+	}
+	if err := postman.SaveLocalOverride(opts.GlobalsPath, execCtx.resolver.DirtyGlobals()); err != nil {
+		return err
+	}
+	if err := postman.SaveCollectionState(opts.StateDir, execCtx.stateKey, execCtx.resolver.DirtyCollection()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ResolveRequest は TOML テキストと指定インデックスから prerequest を適用した実行可能なリクエストを組み立てる。
+func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
+	prep, err := prepareRequest(tomlText, opts)
+	if err != nil {
+		return nil, err
+	}
+	return prep.resolved, nil
 }
 
 func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuths []*auth.Config, resolver *vars.Resolver, baseDir string) (*ResolvedRequest, error) {
@@ -338,44 +402,29 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 
 // Execute は prerequest / HTTP リクエスト / test スクリプトを実行し、変数永続化と RunResult 構築を行う。
 func Execute(tomlText string, opts Options) (*RunResult, error) {
-	execCtx, err := loadExecutionContext(tomlText, opts)
+	prep, err := prepareRequest(tomlText, opts)
 	if err != nil {
-		return nil, err
-	}
-
-	reqCopy := execCtx.req
-	preScripts := collectPhaseScripts(execCtx.doc.Collection.Scripts, execCtx.folderScripts, reqCopy.Scripts, true)
-
-	var allTests []script.TestResult
-	var allLogs []script.ConsoleLog
-	var allScriptErrs []string
-
-	if len(preScripts) > 0 {
-		reqState := buildScriptRequestState(reqCopy)
-		preRunner := script.NewRunner(script.RunOptions{
-			EventName:   "prerequest",
-			RequestName: reqCopy.Name,
-			RequestID:   reqCopy.ID,
-			Resolver:    execCtx.resolver,
-			Request:     reqState,
-		})
-		for _, code := range preScripts {
-			preRunner.Run(code)
+		if prep != nil && prep.execCtx != nil {
+			_ = persistDirtyScopes(opts, prep.execCtx)
 		}
-		applyScriptRequestMutations(&reqCopy, reqState)
-		allTests = append(allTests, preRunner.Tests...)
-		allLogs = append(allLogs, preRunner.MaskedConsoleLogs()...)
-		allScriptErrs = append(allScriptErrs, preRunner.MaskedScriptErrors()...)
+		return nil, err
 	}
 
-	resolved, err := resolveFromContext(execCtx.doc, reqCopy, execCtx.folderAuths, execCtx.resolver, execCtx.baseDir)
-	if err != nil {
-		return nil, err
+	execCtx := prep.execCtx
+	reqCopy := prep.reqCopy
+	resolved := prep.resolved
+	allTests := prep.allTests
+	allLogs := prep.allLogs
+	allScriptErrs := prep.allScriptErrs
+
+	failWithPersist := func(execErr error) (*RunResult, error) {
+		_ = persistDirtyScopes(opts, execCtx)
+		return nil, execErr
 	}
 
 	bodyBytes, runtimeContentType, bodyPreview, isBinaryBody, err := buildRequestPayload(resolved)
 	if err != nil {
-		return nil, err
+		return failWithPersist(err)
 	}
 
 	// formdata / urlencoded 等でランタイム Content-Type が確定した場合に反映
@@ -407,7 +456,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 
 	req, err := http.NewRequestWithContext(ctx, resolved.Method, resolved.URL, makeBody())
 	if err != nil {
-		return nil, fmt.Errorf("HTTP リクエストの生成に失敗しました: %w", err)
+		return failWithPersist(fmt.Errorf("HTTP リクエストの生成に失敗しました: %w", err))
 	}
 	if len(bodyBytes) > 0 {
 		req.ContentLength = int64(len(bodyBytes))
@@ -517,13 +566,13 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	startTotal := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("HTTP リクエストの実行に失敗しました: %w", err)
+		return failWithPersist(fmt.Errorf("HTTP リクエストの実行に失敗しました: %w", err))
 	}
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("レスポンスボディの読み取りに失敗しました: %w", err)
+		return failWithPersist(fmt.Errorf("レスポンスボディの読み取りに失敗しました: %w", err))
 	}
 	totalDur := time.Since(startTotal)
 
@@ -602,17 +651,15 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	}
 
 	// Current Value ローカル永続化
-	if err := postman.SaveLocalOverride(opts.EnvPath, execCtx.resolver.DirtyEnv()); err != nil {
-		return nil, err
-	}
-	if err := postman.SaveLocalOverride(opts.GlobalsPath, execCtx.resolver.DirtyGlobals()); err != nil {
-		return nil, err
-	}
-	if err := postman.SaveCollectionState(opts.StateDir, execCtx.stateKey, execCtx.resolver.DirtyCollection()); err != nil {
+	if err := persistDirtyScopes(opts, execCtx); err != nil {
 		return nil, err
 	}
 
-	// prerequest 中に増えた secret 値も確実にマスクされるよう、ここで再度 Mask 適用
+	// prerequest / test 中に増えた secret 値も確実にマスクされるよう、ここで再度 Mask 適用
+	for i := range allTests {
+		allTests[i].Name = execCtx.resolver.Mask(allTests[i].Name)
+		allTests[i].Error = execCtx.resolver.Mask(allTests[i].Error)
+	}
 	for i := range allLogs {
 		allLogs[i].Message = execCtx.resolver.Mask(allLogs[i].Message)
 	}

@@ -745,10 +745,21 @@ func extractScriptExec(v any) string {
 	}
 }
 
-// MergeEvents は元の event 配列の disabled / 未知イベントやメタデータを保持しつつ prerequest / test を非破壊マージする。
+func isSrcOnlyScriptEvent(m map[string]any) bool {
+	script, ok := AsMap(m["script"])
+	if !ok {
+		return false
+	}
+	return ExtractString(script["src"]) != "" && extractScriptExec(script["exec"]) == ""
+}
+
+// MergeEvents は元の event 配列の disabled / 未知イベント・src のみイベントやメタデータを保持しつつ prerequest / test を非破壊マージする。
 func MergeEvents(origRaw any, prerequest, test string) []any {
+	origPre, origTest := NormalizeEvents(origRaw)
 	prerequest = normalizeScriptForMerge(prerequest)
 	test = normalizeScriptForMerge(test)
+	preUnchanged := normalizeScriptForMerge(origPre) == prerequest
+	testUnchanged := normalizeScriptForMerge(origTest) == test
 
 	var out []any
 	handledPre := false
@@ -763,11 +774,16 @@ func MergeEvents(origRaw any, prerequest, test string) []any {
 			}
 			disabled := ExtractBool(m["disabled"])
 			listen := ExtractString(m["listen"])
-			if disabled || (listen != "prerequest" && listen != "test") {
+			if disabled || (listen != "prerequest" && listen != "test") || isSrcOnlyScriptEvent(m) {
 				out = append(out, DeepCopyMap(m))
 				continue
 			}
 			if listen == "prerequest" {
+				if preUnchanged {
+					out = append(out, DeepCopyMap(m))
+					handledPre = true
+					continue
+				}
 				if handledPre {
 					continue
 				}
@@ -778,6 +794,11 @@ func MergeEvents(origRaw any, prerequest, test string) []any {
 				continue
 			}
 			// listen == "test"
+			if testUnchanged {
+				out = append(out, DeepCopyMap(m))
+				handledTest = true
+				continue
+			}
 			if handledTest {
 				continue
 			}

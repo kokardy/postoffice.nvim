@@ -74,21 +74,24 @@ func SaveCollectionState(stateDir, key string, updates map[string]*string) error
 	if stateDir == "" || key == "" || len(updates) == 0 {
 		return nil
 	}
-	state, err := LoadCollectionState(stateDir, key)
-	if err != nil {
-		return err
-	}
-	for k, valPtr := range updates {
-		if valPtr == nil {
-			state[k] = StateEntry{Unset: true}
-		} else {
-			state[k] = StateEntry{Value: *valPtr, Unset: false}
+	targetPath := collectionStatePath(stateDir, key)
+	return withFileLock(targetPath, func() error {
+		state, err := LoadCollectionState(stateDir, key)
+		if err != nil {
+			return err
 		}
-	}
-	payload, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return fmt.Errorf("コレクション状態ファイルの JSON シリアライズに失敗しました: %w", err)
-	}
-	payload = append(payload, '\n')
-	return writeFileAtomic(collectionStatePath(stateDir, key), payload, 0o600)
+		for k, valPtr := range updates {
+			if valPtr == nil {
+				state[k] = StateEntry{Unset: true}
+			} else {
+				state[k] = StateEntry{Value: *valPtr, Unset: false}
+			}
+		}
+		payload, err := json.MarshalIndent(state, "", "  ")
+		if err != nil {
+			return fmt.Errorf("コレクション状態ファイルの JSON シリアライズに失敗しました: %w", err)
+		}
+		payload = append(payload, '\n')
+		return writeFileAtomic(targetPath, payload, 0o600)
+	})
 }

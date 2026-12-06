@@ -217,152 +217,154 @@ func SaveLocalOverride(basePath string, updates map[string]*string) error {
 		return nil
 	}
 
-	var baseEnv *Environment
-	if _, err := os.Stat(basePath); err == nil {
-		baseEnv, err = loadEnvSingle(basePath)
-		if err != nil {
-			return err
-		}
-	}
-
-	baseActive := make(map[string]EnvVar)
-	baseTypes := make(map[string]string)
-	if baseEnv != nil {
-		baseActive = baseEnv.EffectiveVars()
-		for _, v := range baseEnv.Values {
-			if v.Type == "secret" {
-				baseTypes[v.Key] = "secret"
-			} else if _, exists := baseTypes[v.Key]; !exists {
-				baseTypes[v.Key] = v.Type
+	return withFileLock(localPath, func() error {
+		var baseEnv *Environment
+		if _, err := os.Stat(basePath); err == nil {
+			baseEnv, err = loadEnvSingle(basePath)
+			if err != nil {
+				return err
 			}
 		}
-	}
 
-	var rootObj map[string]any
-	if data, err := os.ReadFile(localPath); err == nil {
-		if err := json.Unmarshal(data, &rootObj); err != nil {
-			return fmt.Errorf("ローカル環境ファイルの JSON パースに失敗しました (%s): %w", localPath, err)
-		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("ローカル環境ファイルの読み込みに失敗しました (%s): %w", localPath, err)
-	}
-
-	if rootObj == nil {
-		rootObj = make(map[string]any)
+		baseActive := make(map[string]EnvVar)
+		baseTypes := make(map[string]string)
 		if baseEnv != nil {
-			if baseEnv.ID != "" {
-				rootObj["id"] = baseEnv.ID
-			}
-			if baseEnv.Name != "" {
-				rootObj["name"] = baseEnv.Name
-			}
-			if baseEnv.Scope != "" {
-				rootObj["_postman_variable_scope"] = baseEnv.Scope
-			}
-		}
-	}
-
-	targetObj := rootObj
-	if envWrap, ok := AsMap(rootObj["environment"]); ok {
-		targetObj = envWrap
-	} else if globWrap, ok := AsMap(rootObj["globals"]); ok {
-		targetObj = globWrap
-	}
-
-	var entries []map[string]any
-	if rawVals, ok := AsSlice(targetObj["values"]); ok {
-		for _, elem := range rawVals {
-			if m, ok := AsMap(elem); ok {
-				entries = append(entries, DeepCopyMap(m))
+			baseActive = baseEnv.EffectiveVars()
+			for _, v := range baseEnv.Values {
+				if v.Type == "secret" {
+					baseTypes[v.Key] = "secret"
+				} else if _, exists := baseTypes[v.Key]; !exists {
+					baseTypes[v.Key] = v.Type
+				}
 			}
 		}
-	}
 
-	// 既存エントリをキーごとに末尾インデックスで参照（重複があれば最後のエントリを更新、その他は除去）
-	findLastIdx := func(key string) int {
-		for i := len(entries) - 1; i >= 0; i-- {
-			if ExtractString(entries[i]["key"]) == key {
-				return i
+		var rootObj map[string]any
+		if data, err := os.ReadFile(localPath); err == nil {
+			if err := json.Unmarshal(data, &rootObj); err != nil {
+				return fmt.Errorf("ローカル環境ファイルの JSON パースに失敗しました (%s): %w", localPath, err)
+			}
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("ローカル環境ファイルの読み込みに失敗しました (%s): %w", localPath, err)
+		}
+
+		if rootObj == nil {
+			rootObj = make(map[string]any)
+			if baseEnv != nil {
+				if baseEnv.ID != "" {
+					rootObj["id"] = baseEnv.ID
+				}
+				if baseEnv.Name != "" {
+					rootObj["name"] = baseEnv.Name
+				}
+				if baseEnv.Scope != "" {
+					rootObj["_postman_variable_scope"] = baseEnv.Scope
+				}
 			}
 		}
-		return -1
-	}
 
-	keys := make([]string, 0, len(updates))
-	for k := range updates {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+		targetObj := rootObj
+		if envWrap, ok := AsMap(rootObj["environment"]); ok {
+			targetObj = envWrap
+		} else if globWrap, ok := AsMap(rootObj["globals"]); ok {
+			targetObj = globWrap
+		}
 
-	for _, k := range keys {
-		valPtr := updates[k]
-		idx := findLastIdx(k)
-		if valPtr == nil {
-			// unset
-			if _, inBase := baseActive[k]; inBase {
-				var ent map[string]any
-				if idx >= 0 {
-					ent = entries[idx]
-				} else {
-					ent = map[string]any{"key": k}
-					if t := baseTypes[k]; t != "" {
-						ent["type"] = t
+		var entries []map[string]any
+		if rawVals, ok := AsSlice(targetObj["values"]); ok {
+			for _, elem := range rawVals {
+				if m, ok := AsMap(elem); ok {
+					entries = append(entries, DeepCopyMap(m))
+				}
+			}
+		}
+
+		// 既存エントリをキーごとに末尾インデックスで参照（重複があれば最後のエントリを更新、その他は除去）
+		findLastIdx := func(key string) int {
+			for i := len(entries) - 1; i >= 0; i-- {
+				if ExtractString(entries[i]["key"]) == key {
+					return i
+				}
+			}
+			return -1
+		}
+
+		keys := make([]string, 0, len(updates))
+		for k := range updates {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+
+		for _, k := range keys {
+			valPtr := updates[k]
+			idx := findLastIdx(k)
+			if valPtr == nil {
+				// unset
+				if _, inBase := baseActive[k]; inBase {
+					var ent map[string]any
+					if idx >= 0 {
+						ent = entries[idx]
 					} else {
-						ent["type"] = "default"
+						ent = map[string]any{"key": k}
+						if t := baseTypes[k]; t != "" {
+							ent["type"] = t
+						} else {
+							ent["type"] = "default"
+						}
+						entries = append(entries, ent)
 					}
-					entries = append(entries, ent)
-				}
-				ent["key"] = k
-				ent["value"] = ""
-				ent["enabled"] = false
-			} else if idx >= 0 {
-				// ベースに存在しないキーは local から削除
-				filtered := entries[:0]
-				for _, e := range entries {
-					if ExtractString(e["key"]) != k {
-						filtered = append(filtered, e)
+					ent["key"] = k
+					ent["value"] = ""
+					ent["enabled"] = false
+				} else if idx >= 0 {
+					// ベースに存在しないキーは local から削除
+					filtered := entries[:0]
+					for _, e := range entries {
+						if ExtractString(e["key"]) != k {
+							filtered = append(filtered, e)
+						}
 					}
+					entries = filtered
 				}
-				entries = filtered
+				continue
 			}
-			continue
-		}
 
-		// set / update
-		var ent map[string]any
-		if idx >= 0 {
-			ent = entries[idx]
-		} else {
-			ent = map[string]any{}
-			entries = append(entries, ent)
-		}
-		varType := ExtractString(ent["type"])
-		if varType != "secret" {
-			if baseTypes[k] == "secret" {
-				varType = "secret"
-			} else if varType == "" {
-				varType = "default"
+			// set / update
+			var ent map[string]any
+			if idx >= 0 {
+				ent = entries[idx]
+			} else {
+				ent = map[string]any{}
+				entries = append(entries, ent)
 			}
+			varType := ExtractString(ent["type"])
+			if varType != "secret" {
+				if baseTypes[k] == "secret" {
+					varType = "secret"
+				} else if varType == "" {
+					varType = "default"
+				}
+			}
+			ent["key"] = k
+			ent["value"] = *valPtr
+			ent["type"] = varType
+			ent["enabled"] = true
 		}
-		ent["key"] = k
-		ent["value"] = *valPtr
-		ent["type"] = varType
-		ent["enabled"] = true
-	}
 
-	outVals := make([]any, 0, len(entries))
-	for _, e := range entries {
-		outVals = append(outVals, e)
-	}
-	targetObj["values"] = outVals
+		outVals := make([]any, 0, len(entries))
+		for _, e := range entries {
+			outVals = append(outVals, e)
+		}
+		targetObj["values"] = outVals
 
-	payload, err := json.MarshalIndent(rootObj, "", "  ")
-	if err != nil {
-		return fmt.Errorf("ローカル環境ファイルの JSON シリアライズに失敗しました: %w", err)
-	}
-	payload = append(payload, '\n')
+		payload, err := json.MarshalIndent(rootObj, "", "  ")
+		if err != nil {
+			return fmt.Errorf("ローカル環境ファイルの JSON シリアライズに失敗しました: %w", err)
+		}
+		payload = append(payload, '\n')
 
-	return writeFileAtomic(localPath, payload, 0o600)
+		return writeFileAtomic(localPath, payload, 0o600)
+	})
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {

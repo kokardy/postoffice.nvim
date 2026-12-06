@@ -212,3 +212,42 @@ func TestScopesMutationDirtyAndCollectionState(t *testing.T) {
 		t.Fatalf("expected empty collection map after clear, got %+v", m)
 	}
 }
+
+func TestSecretMetadataPreservedAfterUnsetAndClear(t *testing.T) {
+	globals := &postman.Environment{
+		Values: []postman.EnvVar{
+			{Key: "g_sec", Value: "g-init-secret", Type: "secret", Enabled: true},
+		},
+	}
+	env := &postman.Environment{
+		Values: []postman.EnvVar{
+			{Key: "api_key", Value: "env-init-secret", Type: "secret", Enabled: true},
+		},
+	}
+	r := NewResolver(globals, nil, nil, env)
+
+	// Unset -> Set でも secret 属性とマスキングが維持されること
+	r.UnsetScope("environment", "api_key")
+	if r.Has("api_key") {
+		t.Fatal("api_key should be unset")
+	}
+	r.SetScope("environment", "api_key", "rotated-env-secret")
+	val, isSec := r.Expand("{{api_key}}")
+	if !isSec || val != "rotated-env-secret" {
+		t.Fatalf("expected rotated secret with Secret=true, got val=%q isSec=%v", val, isSec)
+	}
+	if masked := r.Mask("Authorization: Bearer rotated-env-secret"); masked != "Authorization: Bearer ********" {
+		t.Fatalf("re-set secret was not masked: %q", masked)
+	}
+
+	// Clear -> Set でも secret 属性とマスキングが維持されること
+	r.ClearScope("global")
+	r.SetScope("global", "g_sec", "rotated-global-secret")
+	gVal, gSec := r.Expand("{{g_sec}}")
+	if !gSec || gVal != "rotated-global-secret" {
+		t.Fatalf("expected rotated global secret with Secret=true, got val=%q isSec=%v", gVal, gSec)
+	}
+	if masked := r.Mask("X-Global: rotated-global-secret"); masked != "X-Global: ********" {
+		t.Fatalf("re-set global secret after clear was not masked: %q", masked)
+	}
+}

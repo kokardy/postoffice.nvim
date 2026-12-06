@@ -5,22 +5,30 @@ import (
 	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/dop251/goja"
 )
 
+const (
+	maxFormatDepth = 6
+	maxFormatItems = 50
+)
+
 type expectation struct {
 	vm          *goja.Runtime
+	runner      *Runner
 	actual      goja.Value
 	negate      bool
 	deep        bool
 	includeMode bool
 }
 
-func newExpectation(vm *goja.Runtime, actual goja.Value) *goja.Object {
+func newExpectation(vm *goja.Runtime, actual goja.Value, r *Runner) *goja.Object {
 	exp := &expectation{
 		vm:     vm,
+		runner: r,
 		actual: actual,
 	}
 	return exp.toJSObject()
@@ -29,6 +37,7 @@ func newExpectation(vm *goja.Runtime, actual goja.Value) *goja.Object {
 func (e *expectation) clone() *expectation {
 	return &expectation{
 		vm:          e.vm,
+		runner:      e.runner,
 		actual:      e.actual,
 		negate:      e.negate,
 		deep:        e.deep,
@@ -36,15 +45,15 @@ func (e *expectation) clone() *expectation {
 	}
 }
 
-func (e *expectation) assert(cond bool, posMsg, negMsg string) {
+func (e *expectation) assert(cond bool, posMsgFn, negMsgFn func() string) {
 	if e.negate {
 		if cond {
-			throwAssertionError(e.vm, negMsg)
+			throwAssertionError(e.vm, negMsgFn())
 		}
 		return
 	}
 	if !cond {
-		throwAssertionError(e.vm, posMsg)
+		throwAssertionError(e.vm, posMsgFn())
 	}
 }
 
@@ -78,56 +87,71 @@ func (e *expectation) toJSObject() *goja.Object {
 	}), nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
 
 	// Property assertions
-	definePropAssert := func(name string, eval func() (bool, string, string)) {
+	definePropAssert := func(name string, eval func() bool, posMsgFn, negMsgFn func() string) {
 		getter := vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			ok, posMsg, negMsg := eval()
-			e.assert(ok, posMsg, negMsg)
+			ok := eval()
+			e.assert(ok, posMsgFn, negMsgFn)
 			return e.clone().toJSObject()
 		})
 		_ = obj.DefineAccessorProperty(name, getter, nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
 	}
 
-	definePropAssert("true", func() (bool, string, string) {
-		ok := isBoolValue(e.actual, true)
-		return ok, fmt.Sprintf("expected %s to be true", valRepr(e.actual)), fmt.Sprintf("expected %s not to be true", valRepr(e.actual))
-	})
-	definePropAssert("false", func() (bool, string, string) {
-		ok := isBoolValue(e.actual, false)
-		return ok, fmt.Sprintf("expected %s to be false", valRepr(e.actual)), fmt.Sprintf("expected %s not to be false", valRepr(e.actual))
-	})
-	definePropAssert("null", func() (bool, string, string) {
-		ok := goja.IsNull(e.actual)
-		return ok, fmt.Sprintf("expected %s to be null", valRepr(e.actual)), fmt.Sprintf("expected %s not to be null", valRepr(e.actual))
-	})
-	definePropAssert("undefined", func() (bool, string, string) {
-		ok := goja.IsUndefined(e.actual)
-		return ok, fmt.Sprintf("expected %s to be undefined", valRepr(e.actual)), fmt.Sprintf("expected %s not to be undefined", valRepr(e.actual))
-	})
-	definePropAssert("ok", func() (bool, string, string) {
-		ok := e.actual != nil && !goja.IsUndefined(e.actual) && !goja.IsNull(e.actual) && e.actual.ToBoolean()
-		return ok, fmt.Sprintf("expected %s to be truthy", valRepr(e.actual)), fmt.Sprintf("expected %s to be falsy", valRepr(e.actual))
-	})
-	definePropAssert("exist", func() (bool, string, string) {
-		ok := e.actual != nil && !goja.IsUndefined(e.actual) && !goja.IsNull(e.actual)
-		return ok, fmt.Sprintf("expected %s to exist", valRepr(e.actual)), fmt.Sprintf("expected %s not to exist", valRepr(e.actual))
-	})
-	definePropAssert("empty", func() (bool, string, string) {
-		ok := isEmptyValue(vm, e.actual)
-		return ok, fmt.Sprintf("expected %s to be empty", valRepr(e.actual)), fmt.Sprintf("expected %s not to be empty", valRepr(e.actual))
-	})
+	definePropAssert("true",
+		func() bool { return isBoolValue(e.actual, true) },
+		func() string { return fmt.Sprintf("expected %s to be true", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to be true", safeFormatValue(vm, e.actual)) },
+	)
+	definePropAssert("false",
+		func() bool { return isBoolValue(e.actual, false) },
+		func() string { return fmt.Sprintf("expected %s to be false", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to be false", safeFormatValue(vm, e.actual)) },
+	)
+	definePropAssert("null",
+		func() bool { return goja.IsNull(e.actual) },
+		func() string { return fmt.Sprintf("expected %s to be null", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to be null", safeFormatValue(vm, e.actual)) },
+	)
+	definePropAssert("undefined",
+		func() bool { return goja.IsUndefined(e.actual) },
+		func() string { return fmt.Sprintf("expected %s to be undefined", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to be undefined", safeFormatValue(vm, e.actual)) },
+	)
+	definePropAssert("ok",
+		func() bool {
+			return e.actual != nil && !goja.IsUndefined(e.actual) && !goja.IsNull(e.actual) && e.actual.ToBoolean()
+		},
+		func() string { return fmt.Sprintf("expected %s to be truthy", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s to be falsy", safeFormatValue(vm, e.actual)) },
+	)
+	definePropAssert("exist",
+		func() bool {
+			return e.actual != nil && !goja.IsUndefined(e.actual) && !goja.IsNull(e.actual)
+		},
+		func() string { return fmt.Sprintf("expected %s to exist", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to exist", safeFormatValue(vm, e.actual)) },
+	)
+	definePropAssert("empty",
+		func() bool { return isEmptyValue(vm, e.actual) },
+		func() string { return fmt.Sprintf("expected %s to be empty", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to be empty", safeFormatValue(vm, e.actual)) },
+	)
 
 	// Equality assertions
 	equalFn := func(call goja.FunctionCall) goja.Value {
 		expected := call.Argument(0)
 		var ok bool
 		if e.deep {
-			ok = deepEqual(vm, e.actual, expected, 0)
+			ok = deepEqual(vm, e.actual, expected, 0, e.runner)
 		} else {
 			ok = strictEqual(e.actual, expected)
 		}
 		e.assert(ok,
-			fmt.Sprintf("expected %s to equal %s", valRepr(e.actual), valRepr(expected)),
-			fmt.Sprintf("expected %s not to equal %s", valRepr(e.actual), valRepr(expected)),
+			func() string {
+				return fmt.Sprintf("expected %s to equal %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, expected))
+			},
+			func() string {
+				return fmt.Sprintf("expected %s not to equal %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, expected))
+			},
 		)
 		return e.clone().toJSObject()
 	}
@@ -136,10 +160,14 @@ func (e *expectation) toJSObject() *goja.Object {
 
 	_ = obj.Set("eql", func(call goja.FunctionCall) goja.Value {
 		expected := call.Argument(0)
-		ok := deepEqual(vm, e.actual, expected, 0)
+		ok := deepEqual(vm, e.actual, expected, 0, e.runner)
 		e.assert(ok,
-			fmt.Sprintf("expected %s to deeply equal %s", valRepr(e.actual), valRepr(expected)),
-			fmt.Sprintf("expected %s not to deeply equal %s", valRepr(e.actual), valRepr(expected)),
+			func() string {
+				return fmt.Sprintf("expected %s to deeply equal %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, expected))
+			},
+			func() string {
+				return fmt.Sprintf("expected %s not to deeply equal %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, expected))
+			},
 		)
 		return e.clone().toJSObject()
 	})
@@ -152,8 +180,12 @@ func (e *expectation) toJSObject() *goja.Object {
 			b, bOK := toFiniteFloat(target)
 			ok := aOK && bOK && cmp(a, b)
 			e.assert(ok,
-				fmt.Sprintf("expected %s to be %s %s", valRepr(e.actual), op, valRepr(target)),
-				fmt.Sprintf("expected %s not to be %s %s", valRepr(e.actual), op, valRepr(target)),
+				func() string {
+					return fmt.Sprintf("expected %s to be %s %s", safeFormatValue(vm, e.actual), op, safeFormatValue(vm, target))
+				},
+				func() string {
+					return fmt.Sprintf("expected %s not to be %s %s", safeFormatValue(vm, e.actual), op, safeFormatValue(vm, target))
+				},
 			)
 			return e.clone().toJSObject()
 		}
@@ -177,8 +209,12 @@ func (e *expectation) toJSObject() *goja.Object {
 		gotType := chaiTypeOf(vm, e.actual)
 		ok := gotType == wantType
 		e.assert(ok,
-			fmt.Sprintf("expected %s (type %s) to be a %s", valRepr(e.actual), gotType, wantType),
-			fmt.Sprintf("expected %s not to be a %s", valRepr(e.actual), wantType),
+			func() string {
+				return fmt.Sprintf("expected %s (type %s) to be a %s", safeFormatValue(vm, e.actual), gotType, wantType)
+			},
+			func() string {
+				return fmt.Sprintf("expected %s not to be a %s", safeFormatValue(vm, e.actual), wantType)
+			},
 		)
 		return e.clone().toJSObject()
 	}
@@ -195,10 +231,14 @@ func (e *expectation) toJSObject() *goja.Object {
 	// include / includes / contain / contains (can be called as fn OR chained like .include.keys(...))
 	includeFn := func(call goja.FunctionCall) goja.Value {
 		needle := call.Argument(0)
-		ok := checkInclude(vm, e.actual, needle, e.deep)
+		ok := checkInclude(vm, e.actual, needle, e.deep, e.runner)
 		e.assert(ok,
-			fmt.Sprintf("expected %s to include %s", valRepr(e.actual), valRepr(needle)),
-			fmt.Sprintf("expected %s not to include %s", valRepr(e.actual), valRepr(needle)),
+			func() string {
+				return fmt.Sprintf("expected %s to include %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, needle))
+			},
+			func() string {
+				return fmt.Sprintf("expected %s not to include %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, needle))
+			},
 		)
 		return e.clone().toJSObject()
 	}
@@ -222,7 +262,7 @@ func (e *expectation) toJSObject() *goja.Object {
 			targetObj := e.actual.ToObject(vm)
 			if targetObj != nil && objectHasProperty(targetObj, propName) {
 				hasProp = true
-				propVal = targetObj.Get(propName)
+				propVal = safeGetProp(vm, targetObj, propName)
 			}
 		}
 
@@ -231,19 +271,29 @@ func (e *expectation) toJSObject() *goja.Object {
 			valMatch := false
 			if hasProp {
 				if e.deep {
-					valMatch = deepEqual(vm, propVal, expectedVal, 0)
+					valMatch = deepEqual(vm, propVal, expectedVal, 0, e.runner)
 				} else {
 					valMatch = strictEqual(propVal, expectedVal)
 				}
 			}
 			e.assert(hasProp && valMatch,
-				fmt.Sprintf("expected %s to have property %q equal to %s (got %s)", valRepr(e.actual), propName, valRepr(expectedVal), valRepr(propVal)),
-				fmt.Sprintf("expected %s not to have property %q equal to %s", valRepr(e.actual), propName, valRepr(expectedVal)),
+				func() string {
+					return fmt.Sprintf("expected %s to have property %q equal to %s (got %s)",
+						safeFormatValue(vm, e.actual), propName, safeFormatValue(vm, expectedVal), safeFormatValue(vm, propVal))
+				},
+				func() string {
+					return fmt.Sprintf("expected %s not to have property %q equal to %s",
+						safeFormatValue(vm, e.actual), propName, safeFormatValue(vm, expectedVal))
+				},
 			)
 		} else {
 			e.assert(hasProp,
-				fmt.Sprintf("expected %s to have property %q", valRepr(e.actual), propName),
-				fmt.Sprintf("expected %s not to have property %q", valRepr(e.actual), propName),
+				func() string {
+					return fmt.Sprintf("expected %s to have property %q", safeFormatValue(vm, e.actual), propName)
+				},
+				func() string {
+					return fmt.Sprintf("expected %s not to have property %q", safeFormatValue(vm, e.actual), propName)
+				},
 			)
 		}
 
@@ -260,8 +310,12 @@ func (e *expectation) toJSObject() *goja.Object {
 		gotLen, gotOK := valueLength(vm, e.actual)
 		ok := wantOK && gotOK && float64(gotLen) == wantLen
 		e.assert(ok,
-			fmt.Sprintf("expected %s to have length %s (got %d)", valRepr(e.actual), valRepr(call.Argument(0)), gotLen),
-			fmt.Sprintf("expected %s not to have length %s", valRepr(e.actual), valRepr(call.Argument(0))),
+			func() string {
+				return fmt.Sprintf("expected %s to have length %s (got %d)", safeFormatValue(vm, e.actual), safeFormatValue(vm, call.Argument(0)), gotLen)
+			},
+			func() string {
+				return fmt.Sprintf("expected %s not to have length %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, call.Argument(0)))
+			},
 		)
 		return e.clone().toJSObject()
 	}
@@ -273,8 +327,12 @@ func (e *expectation) toJSObject() *goja.Object {
 		pattern := call.Argument(0)
 		ok := matchRegex(vm, e.actual, pattern)
 		e.assert(ok,
-			fmt.Sprintf("expected %s to match %s", valRepr(e.actual), valRepr(pattern)),
-			fmt.Sprintf("expected %s not to match %s", valRepr(e.actual), valRepr(pattern)),
+			func() string {
+				return fmt.Sprintf("expected %s to match %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, pattern))
+			},
+			func() string {
+				return fmt.Sprintf("expected %s not to match %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, pattern))
+			},
 		)
 		return e.clone().toJSObject()
 	})
@@ -285,23 +343,43 @@ func (e *expectation) toJSObject() *goja.Object {
 		ok := false
 		if isArrayValue(vm, listVal) {
 			arrObj := listVal.ToObject(vm)
-			n := int(arrObj.Get("length").ToInteger())
-			for i := 0; i < n; i++ {
-				item := arrObj.Get(fmt.Sprintf("%d", i))
-				if e.deep {
-					if deepEqual(vm, e.actual, item, 0) {
-						ok = true
-						break
+			n, _ := safeArrayLength(vm, arrObj)
+			if n > 0 {
+				matchItem := func(item goja.Value) bool {
+					if e.deep {
+						return deepEqual(vm, e.actual, item, 0, e.runner)
 					}
-				} else if strictEqual(e.actual, item) {
+					return strictEqual(e.actual, item)
+				}
+				keys := arrObj.Keys()
+				var indexKeys []string
+				for _, k := range keys {
+					e.runner.checkBudget(vm)
+					if isArrayIndexKey(k, n) {
+						indexKeys = append(indexKeys, k)
+					}
+				}
+				if int64(len(indexKeys)) < n && matchItem(goja.Undefined()) {
 					ok = true
-					break
+				} else {
+					for _, k := range indexKeys {
+						e.runner.checkBudget(vm)
+						item := safeGetProp(vm, arrObj, k)
+						if matchItem(item) {
+							ok = true
+							break
+						}
+					}
 				}
 			}
 		}
 		e.assert(ok,
-			fmt.Sprintf("expected %s to be one of %s", valRepr(e.actual), valRepr(listVal)),
-			fmt.Sprintf("expected %s not to be one of %s", valRepr(e.actual), valRepr(listVal)),
+			func() string {
+				return fmt.Sprintf("expected %s to be one of %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, listVal))
+			},
+			func() string {
+				return fmt.Sprintf("expected %s not to be one of %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, listVal))
+			},
 		)
 		return e.clone().toJSObject()
 	})
@@ -314,30 +392,42 @@ func (e *expectation) assertKeys(call goja.FunctionCall) {
 	var wantKeys []string
 	if len(call.Arguments) == 1 && isArrayValue(vm, call.Argument(0)) {
 		arrObj := call.Argument(0).ToObject(vm)
-		n := int(arrObj.Get("length").ToInteger())
-		for i := 0; i < n; i++ {
-			wantKeys = append(wantKeys, arrObj.Get(fmt.Sprintf("%d", i)).String())
+		n, _ := safeArrayLength(vm, arrObj)
+		if n > maxHostIterations {
+			e.runner.checkBudget(vm)
+		}
+		for i := int64(0); i < n; i++ {
+			e.runner.checkBudget(vm)
+			wantKeys = append(wantKeys, safeValueToString(vm, safeGetProp(vm, arrObj, strconv.FormatInt(i, 10)), ""))
 		}
 	} else {
 		for _, arg := range call.Arguments {
-			wantKeys = append(wantKeys, arg.String())
+			e.runner.checkBudget(vm)
+			wantKeys = append(wantKeys, safeValueToString(vm, arg, ""))
 		}
 	}
 
 	if e.actual == nil || goja.IsNull(e.actual) || goja.IsUndefined(e.actual) {
-		e.assert(false, fmt.Sprintf("expected %s to have keys %v", valRepr(e.actual), wantKeys), "expected not to have keys")
+		e.assert(false,
+			func() string {
+				return fmt.Sprintf("expected %s to have keys %v", safeFormatValue(vm, e.actual), truncateStrings(wantKeys, maxFormatItems))
+			},
+			func() string { return "expected not to have keys" },
+		)
 		return
 	}
 	actualObj := e.actual.ToObject(vm)
 	actualKeys := actualObj.Keys()
 	actualSet := make(map[string]bool, len(actualKeys))
 	for _, k := range actualKeys {
+		e.runner.checkBudget(vm)
 		actualSet[k] = true
 	}
 
 	ok := true
 	if e.includeMode {
 		for _, wk := range wantKeys {
+			e.runner.checkBudget(vm)
 			if !actualSet[wk] {
 				ok = false
 				break
@@ -346,12 +436,14 @@ func (e *expectation) assertKeys(call goja.FunctionCall) {
 	} else {
 		wantSet := make(map[string]bool, len(wantKeys))
 		for _, wk := range wantKeys {
+			e.runner.checkBudget(vm)
 			wantSet[wk] = true
 		}
 		if len(wantSet) != len(actualSet) {
 			ok = false
 		} else {
 			for wk := range wantSet {
+				e.runner.checkBudget(vm)
 				if !actualSet[wk] {
 					ok = false
 					break
@@ -361,8 +453,14 @@ func (e *expectation) assertKeys(call goja.FunctionCall) {
 	}
 
 	e.assert(ok,
-		fmt.Sprintf("expected %s to have keys %v (got %v)", valRepr(e.actual), wantKeys, actualKeys),
-		fmt.Sprintf("expected %s not to have keys %v", valRepr(e.actual), wantKeys),
+		func() string {
+			return fmt.Sprintf("expected %s to have keys %v (got %v)",
+				safeFormatValue(vm, e.actual), truncateStrings(wantKeys, maxFormatItems), truncateStrings(actualKeys, maxFormatItems))
+		},
+		func() string {
+			return fmt.Sprintf("expected %s not to have keys %v",
+				safeFormatValue(vm, e.actual), truncateStrings(wantKeys, maxFormatItems))
+		},
 	)
 }
 
@@ -376,26 +474,198 @@ func throwAssertionError(vm *goja.Runtime, msg string) {
 	panic(vm.NewTypeError(msg))
 }
 
-func valRepr(v goja.Value) string {
+func safeFormatValue(vm *goja.Runtime, v goja.Value) string {
+	return formatGojaValue(vm, v, 0, make(map[*goja.Object]bool))
+}
+
+func formatGojaValue(vm *goja.Runtime, v goja.Value, depth int, visited map[*goja.Object]bool) string {
 	if v == nil || goja.IsUndefined(v) {
 		return "undefined"
 	}
 	if goja.IsNull(v) {
 		return "null"
 	}
-	return fmt.Sprintf("%v", v.Export())
+	obj, ok := v.(*goja.Object)
+	if !ok {
+		if s, isStr := v.Export().(string); isStr {
+			return fmt.Sprintf("%q", s)
+		}
+		return safeValueToString(vm, v, "")
+	}
+
+	if visited[obj] {
+		return "[Circular]"
+	}
+	if depth >= maxFormatDepth {
+		return "[MaxDepth]"
+	}
+
+	className := obj.ClassName()
+	switch className {
+	case "Function":
+		return "[Function]"
+	case "RegExp":
+		return safeValueToString(vm, obj, "[RegExp]")
+	case "Date":
+		if t, ok := getDateTime(vm, obj); ok {
+			if math.IsNaN(t) {
+				return "Invalid Date"
+			}
+			return "Date(" + safeValueToString(vm, obj, fmt.Sprintf("%v", t)) + ")"
+		}
+		return "[Date]"
+	case "Array":
+		visited[obj] = true
+		defer delete(visited, obj)
+
+		n, _ := safeArrayLength(vm, obj)
+		limit := n
+		if limit > maxFormatItems {
+			limit = maxFormatItems
+		}
+		parts := make([]string, 0, limit+1)
+		for i := int64(0); i < limit; i++ {
+			elem, throws := safeGetPropChecked(vm, obj, strconv.FormatInt(i, 10))
+			if throws {
+				parts = append(parts, "[Throws]")
+			} else {
+				parts = append(parts, formatGojaValue(vm, elem, depth+1, visited))
+			}
+		}
+		if n > maxFormatItems {
+			parts = append(parts, fmt.Sprintf("... (%d more)", n-maxFormatItems))
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	default:
+		visited[obj] = true
+		defer delete(visited, obj)
+
+		keys := obj.Keys()
+		limit := len(keys)
+		if limit > maxFormatItems {
+			limit = maxFormatItems
+		}
+		parts := make([]string, 0, limit+1)
+		for i := 0; i < limit; i++ {
+			k := keys[i]
+			val, throws := safeGetPropChecked(vm, obj, k)
+			if throws {
+				parts = append(parts, k+": [Throws]")
+			} else {
+				parts = append(parts, k+": "+formatGojaValue(vm, val, depth+1, visited))
+			}
+		}
+		if len(keys) > maxFormatItems {
+			parts = append(parts, fmt.Sprintf("... (%d more)", len(keys)-maxFormatItems))
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
+	}
+}
+
+func safeValueToString(vm *goja.Runtime, v goja.Value, fallback string) string {
+	if v == nil || goja.IsUndefined(v) {
+		return "undefined"
+	}
+	if goja.IsNull(v) {
+		return "null"
+	}
+	if vm == nil {
+		return v.String()
+	}
+	var out string
+	if err := vm.Try(func() {
+		out = v.String()
+	}); err != nil {
+		return fallback
+	}
+	return out
+}
+
+func safeGetProp(vm *goja.Runtime, obj *goja.Object, key string) goja.Value {
+	val, throws := safeGetPropChecked(vm, obj, key)
+	if throws {
+		return goja.Undefined()
+	}
+	return val
+}
+
+func safeGetPropChecked(vm *goja.Runtime, obj *goja.Object, key string) (goja.Value, bool) {
+	if obj == nil {
+		return goja.Undefined(), false
+	}
+	if vm == nil {
+		return obj.Get(key), false
+	}
+	var val goja.Value
+	if err := vm.Try(func() {
+		val = obj.Get(key)
+	}); err != nil {
+		return goja.Undefined(), true
+	}
+	return val, false
+}
+
+func safeArrayLength(vm *goja.Runtime, obj *goja.Object) (int64, bool) {
+	if obj == nil {
+		return 0, false
+	}
+	lenVal, throws := safeGetPropChecked(vm, obj, "length")
+	if throws || lenVal == nil || goja.IsUndefined(lenVal) || goja.IsNull(lenVal) {
+		return 0, false
+	}
+	var n int64
+	if vm != nil {
+		if err := vm.Try(func() {
+			n = lenVal.ToInteger()
+		}); err != nil {
+			return 0, false
+		}
+	} else {
+		n = lenVal.ToInteger()
+	}
+	if n < 0 {
+		n = 0
+	}
+	return n, true
+}
+
+func isArrayIndexKey(k string, length int64) bool {
+	if k == "" || (len(k) > 1 && k[0] == '0') {
+		return false
+	}
+	idx, err := strconv.ParseInt(k, 10, 64)
+	if err != nil || idx < 0 || idx >= length {
+		return false
+	}
+	return true
+}
+
+func truncateStrings(ss []string, max int) []string {
+	if len(ss) <= max {
+		return ss
+	}
+	out := make([]string, 0, max+1)
+	out = append(out, ss[:max]...)
+	out = append(out, fmt.Sprintf("... (%d more)", len(ss)-max))
+	return out
 }
 
 func isBoolValue(v goja.Value, want bool) bool {
 	if v == nil || goja.IsNull(v) || goja.IsUndefined(v) {
 		return false
 	}
+	if _, isObj := v.(*goja.Object); isObj {
+		return false
+	}
 	b, ok := v.Export().(bool)
 	return ok && b == want
 }
 
-func toFiniteFloat(v goja.Value) (float64, bool) {
+func toFloatIncludingNaN(v goja.Value) (float64, bool) {
 	if v == nil || goja.IsNull(v) || goja.IsUndefined(v) {
+		return 0, false
+	}
+	if _, isObj := v.(*goja.Object); isObj {
 		return 0, false
 	}
 	switch n := v.Export().(type) {
@@ -404,13 +674,18 @@ func toFiniteFloat(v goja.Value) (float64, bool) {
 	case int:
 		return float64(n), true
 	case float64:
-		if math.IsNaN(n) {
-			return 0, false
-		}
 		return n, true
 	default:
 		return 0, false
 	}
+}
+
+func toFiniteFloat(v goja.Value) (float64, bool) {
+	n, ok := toFloatIncludingNaN(v)
+	if !ok || math.IsNaN(n) {
+		return 0, false
+	}
+	return n, true
 }
 
 func strictEqual(a, b goja.Value) bool {
@@ -447,6 +722,9 @@ func chaiTypeOf(vm *goja.Runtime, v goja.Value) string {
 	if _, ok := goja.AssertFunction(v); ok {
 		return "function"
 	}
+	if _, isObj := v.(*goja.Object); isObj {
+		return "object"
+	}
 	switch v.Export().(type) {
 	case string:
 		return "string"
@@ -463,17 +741,20 @@ func valueLength(vm *goja.Runtime, v goja.Value) (int, bool) {
 	if v == nil || goja.IsNull(v) || goja.IsUndefined(v) {
 		return 0, false
 	}
+	if isArrayValue(vm, v) {
+		n, _ := safeArrayLength(vm, v.ToObject(vm))
+		return int(n), true
+	}
+	if obj, ok := v.(*goja.Object); ok {
+		if objectHasProperty(obj, "length") {
+			if n, nOK := toFiniteFloat(safeGetProp(vm, obj, "length")); nOK {
+				return int(n), true
+			}
+		}
+		return 0, false
+	}
 	if s, ok := v.Export().(string); ok {
 		return len([]rune(s)), true
-	}
-	if isArrayValue(vm, v) {
-		obj := v.ToObject(vm)
-		return int(obj.Get("length").ToInteger()), true
-	}
-	if obj, ok := v.(*goja.Object); ok && objectHasProperty(obj, "length") {
-		if n, nOK := toFiniteFloat(obj.Get("length")); nOK {
-			return int(n), true
-		}
 	}
 	return 0, false
 }
@@ -482,19 +763,92 @@ func isEmptyValue(vm *goja.Runtime, v goja.Value) bool {
 	if v == nil || goja.IsNull(v) || goja.IsUndefined(v) {
 		return false
 	}
-	if s, ok := v.Export().(string); ok {
-		return len(s) == 0
-	}
 	if isArrayValue(vm, v) {
-		return v.ToObject(vm).Get("length").ToInteger() == 0
+		n, ok := safeArrayLength(vm, v.ToObject(vm))
+		return ok && n == 0
 	}
 	if obj, ok := v.(*goja.Object); ok {
 		return len(obj.Keys()) == 0
 	}
+	if s, ok := v.Export().(string); ok {
+		return len(s) == 0
+	}
 	return false
 }
 
-func deepEqual(vm *goja.Runtime, a, b goja.Value, depth int) bool {
+type objPair struct {
+	a *goja.Object
+	b *goja.Object
+}
+
+func getDateTime(vm *goja.Runtime, obj *goja.Object) (float64, bool) {
+	if obj == nil {
+		return 0, false
+	}
+	var res goja.Value
+	callGetTime := func() {
+		if fn, ok := goja.AssertFunction(obj.Get("getTime")); ok {
+			if v, err := fn(obj); err == nil {
+				res = v
+			}
+		}
+	}
+	if vm != nil {
+		if err := vm.Try(callGetTime); err != nil {
+			return 0, false
+		}
+	} else {
+		callGetTime()
+	}
+	return toFloatIncludingNaN(res)
+}
+
+func datesEqual(vm *goja.Runtime, aObj, bObj *goja.Object) bool {
+	ta, okA := getDateTime(vm, aObj)
+	tb, okB := getDateTime(vm, bObj)
+	if !okA || !okB {
+		return false
+	}
+	if math.IsNaN(ta) && math.IsNaN(tb) {
+		return true
+	}
+	return ta == tb
+}
+
+func getRegExpParts(vm *goja.Runtime, obj *goja.Object) (string, string, bool) {
+	if obj == nil {
+		return "", "", false
+	}
+	var src, flags string
+	read := func() {
+		src = obj.Get("source").String()
+		flags = obj.Get("flags").String()
+	}
+	if vm != nil {
+		if err := vm.Try(read); err != nil {
+			return "", "", false
+		}
+	} else {
+		read()
+	}
+	return src, flags, true
+}
+
+func regExpsEqual(vm *goja.Runtime, aObj, bObj *goja.Object) bool {
+	sa, fa, okA := getRegExpParts(vm, aObj)
+	sb, fb, okB := getRegExpParts(vm, bObj)
+	if !okA || !okB {
+		return false
+	}
+	return sa == sb && fa == fb
+}
+
+func deepEqual(vm *goja.Runtime, a, b goja.Value, depth int, r *Runner) bool {
+	return deepEqualWithVisited(vm, a, b, depth, make(map[objPair]bool), r)
+}
+
+func deepEqualWithVisited(vm *goja.Runtime, a, b goja.Value, depth int, visited map[objPair]bool, r *Runner) bool {
+	r.checkBudget(vm)
 	if depth > 64 {
 		return false
 	}
@@ -504,30 +858,91 @@ func deepEqual(vm *goja.Runtime, a, b goja.Value, depth int) bool {
 	if a == nil || b == nil || goja.IsNull(a) || goja.IsNull(b) || goja.IsUndefined(a) || goja.IsUndefined(b) {
 		return false
 	}
-	aArr := isArrayValue(vm, a)
-	bArr := isArrayValue(vm, b)
-	if aArr != bArr {
-		return false
-	}
 	aObj, aIsObj := a.(*goja.Object)
 	bObj, bIsObj := b.(*goja.Object)
 	if !aIsObj || !bIsObj {
+		fa, okA := toFloatIncludingNaN(a)
+		fb, okB := toFloatIncludingNaN(b)
+		if okA && okB && math.IsNaN(fa) && math.IsNaN(fb) {
+			return true
+		}
+		return false
+	}
+
+	pair := objPair{a: aObj, b: bObj}
+	if visited[pair] {
+		return true
+	}
+	visited[pair] = true
+	defer delete(visited, pair)
+
+	aClass := aObj.ClassName()
+	bClass := bObj.ClassName()
+	if aClass == "Date" || bClass == "Date" {
+		if aClass != bClass {
+			return false
+		}
+		return datesEqual(vm, aObj, bObj)
+	}
+	if aClass == "RegExp" || bClass == "RegExp" {
+		if aClass != bClass {
+			return false
+		}
+		return regExpsEqual(vm, aObj, bObj)
+	}
+
+	aArr := aClass == "Array"
+	bArr := bClass == "Array"
+	if aArr != bArr {
 		return false
 	}
 	if aArr {
-		la := int(aObj.Get("length").ToInteger())
-		lb := int(bObj.Get("length").ToInteger())
-		if la != lb {
+		la, okA := safeArrayLength(vm, aObj)
+		lb, okB := safeArrayLength(vm, bObj)
+		if !okA || !okB || la != lb {
 			return false
 		}
-		for i := 0; i < la; i++ {
-			idx := fmt.Sprintf("%d", i)
-			if !deepEqual(vm, aObj.Get(idx), bObj.Get(idx), depth+1) {
+		if la <= 1024 {
+			for i := int64(0); i < la; i++ {
+				r.checkBudget(vm)
+				idx := strconv.FormatInt(i, 10)
+				if !deepEqualWithVisited(vm, safeGetProp(vm, aObj, idx), safeGetProp(vm, bObj, idx), depth+1, visited, r) {
+					return false
+				}
+			}
+			return true
+		}
+		keysA := aObj.Keys()
+		keysB := bObj.Keys()
+		seen := make(map[string]struct{}, len(keysA)+len(keysB))
+		var union []string
+		for _, k := range keysA {
+			r.checkBudget(vm)
+			if isArrayIndexKey(k, la) {
+				if _, exists := seen[k]; !exists {
+					seen[k] = struct{}{}
+					union = append(union, k)
+				}
+			}
+		}
+		for _, k := range keysB {
+			r.checkBudget(vm)
+			if isArrayIndexKey(k, lb) {
+				if _, exists := seen[k]; !exists {
+					seen[k] = struct{}{}
+					union = append(union, k)
+				}
+			}
+		}
+		for _, k := range union {
+			r.checkBudget(vm)
+			if !deepEqualWithVisited(vm, safeGetProp(vm, aObj, k), safeGetProp(vm, bObj, k), depth+1, visited, r) {
 				return false
 			}
 		}
 		return true
 	}
+
 	keysA := aObj.Keys()
 	keysB := bObj.Keys()
 	if len(keysA) != len(keysB) {
@@ -536,38 +951,59 @@ func deepEqual(vm *goja.Runtime, a, b goja.Value, depth int) bool {
 	sort.Strings(keysA)
 	sort.Strings(keysB)
 	for i := range keysA {
+		r.checkBudget(vm)
 		if keysA[i] != keysB[i] {
 			return false
 		}
 	}
 	for _, k := range keysA {
-		if !deepEqual(vm, aObj.Get(k), bObj.Get(k), depth+1) {
+		r.checkBudget(vm)
+		if !deepEqualWithVisited(vm, safeGetProp(vm, aObj, k), safeGetProp(vm, bObj, k), depth+1, visited, r) {
 			return false
 		}
 	}
 	return true
 }
 
-func checkInclude(vm *goja.Runtime, haystack, needle goja.Value, deep bool) bool {
+func checkInclude(vm *goja.Runtime, haystack, needle goja.Value, deep bool, r *Runner) bool {
 	if haystack == nil || goja.IsNull(haystack) || goja.IsUndefined(haystack) {
 		return false
 	}
-	if s, ok := haystack.Export().(string); ok {
-		if needle == nil || goja.IsNull(needle) || goja.IsUndefined(needle) {
-			return false
+	if _, isObj := haystack.(*goja.Object); !isObj {
+		if s, ok := haystack.Export().(string); ok {
+			if needle == nil || goja.IsNull(needle) || goja.IsUndefined(needle) {
+				return false
+			}
+			return strings.Contains(s, safeValueToString(vm, needle, ""))
 		}
-		return strings.Contains(s, needle.String())
 	}
 	if isArrayValue(vm, haystack) {
 		arrObj := haystack.ToObject(vm)
-		n := int(arrObj.Get("length").ToInteger())
-		for i := 0; i < n; i++ {
-			item := arrObj.Get(fmt.Sprintf("%d", i))
+		n, _ := safeArrayLength(vm, arrObj)
+		if n <= 0 {
+			return false
+		}
+		matchItem := func(item goja.Value) bool {
 			if deep {
-				if deepEqual(vm, item, needle, 0) {
-					return true
-				}
-			} else if strictEqual(item, needle) {
+				return deepEqual(vm, item, needle, 0, r)
+			}
+			return strictEqual(item, needle)
+		}
+		keys := arrObj.Keys()
+		var indexKeys []string
+		for _, k := range keys {
+			r.checkBudget(vm)
+			if isArrayIndexKey(k, n) {
+				indexKeys = append(indexKeys, k)
+			}
+		}
+		if int64(len(indexKeys)) < n && matchItem(goja.Undefined()) {
+			return true
+		}
+		for _, k := range indexKeys {
+			r.checkBudget(vm)
+			item := safeGetProp(vm, arrObj, k)
+			if matchItem(item) {
 				return true
 			}
 		}
@@ -576,14 +1012,15 @@ func checkInclude(vm *goja.Runtime, haystack, needle goja.Value, deep bool) bool
 	if hObj, ok := haystack.(*goja.Object); ok {
 		if nObj, ok := needle.(*goja.Object); ok && !isArrayValue(vm, needle) {
 			for _, k := range nObj.Keys() {
+				r.checkBudget(vm)
 				if !objectHasProperty(hObj, k) {
 					return false
 				}
 				if deep {
-					if !deepEqual(vm, hObj.Get(k), nObj.Get(k), 0) {
+					if !deepEqual(vm, safeGetProp(vm, hObj, k), safeGetProp(vm, nObj, k), 0, r) {
 						return false
 					}
-				} else if !strictEqual(hObj.Get(k), nObj.Get(k)) {
+				} else if !strictEqual(safeGetProp(vm, hObj, k), safeGetProp(vm, nObj, k)) {
 					return false
 				}
 			}
@@ -606,6 +1043,9 @@ func objectHasProperty(obj *goja.Object, name string) bool {
 
 func matchRegex(vm *goja.Runtime, actual, pattern goja.Value) bool {
 	if actual == nil || goja.IsNull(actual) || goja.IsUndefined(actual) {
+		return false
+	}
+	if _, isObj := actual.(*goja.Object); isObj {
 		return false
 	}
 	s, ok := actual.Export().(string)

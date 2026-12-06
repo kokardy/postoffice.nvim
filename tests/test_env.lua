@@ -119,4 +119,70 @@ return h.suite("env", function(ctx)
     assert.is_nil(env.get_active_env(buf3))
     assert.equals(env_b, env.get_active_env(buf2))
   end)
+
+  ctx.it("get_source_path falls back to standalone buffer path and passes --source in run/copy_curl", function()
+    vim.notify = function() end
+    local postoffice = require("postoffice")
+    local curl = require("postoffice.curl")
+    local captured_file = tmp_dir .. "/captured-args.txt"
+    local mock_cli = h.write_mock_script(
+      tmp_dir,
+      "capture-cli",
+      string.format(
+        [[#!/usr/bin/env bash
+printf '%%s\n' "$@" >> %q
+printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","request":{"method":"GET","url":"https://example.com","headers":[]},"warnings":[]}\n'
+]],
+        captured_file
+      )
+    )
+    config.setup({ cli_path = mock_cli })
+
+    local toml_a = tmp_dir .. "/first.toml"
+    local toml_b = tmp_dir .. "/second.toml"
+    h.write_file(toml_a, '[[request]]\nmethod = "GET"\nurl = "https://example.com/a"\n')
+    h.write_file(toml_b, '[[request]]\nmethod = "GET"\nurl = "https://example.com/b"\n')
+
+    -- Standalone TOML buffer gets its full path as source_path
+    vim.cmd.edit(vim.fn.fnameescape(toml_a))
+    local buf_a = vim.api.nvim_get_current_buf()
+    table.insert(bufs, buf_a)
+    assert.equals(vim.fn.fnamemodify(toml_a, ":p"), env.get_source_path(buf_a))
+
+    -- postoffice_source_json overrides buffer name when present
+    vim.b[buf_a].postoffice_source_json = "/explicit/col.json"
+    assert.equals("/explicit/col.json", env.get_source_path(buf_a))
+    vim.b[buf_a].postoffice_source_json = nil
+
+    -- Unnamed / postoffice:// buffer without postoffice_source_json returns nil
+    local unnamed = new_buf()
+    assert.is_nil(env.get_source_path(unnamed))
+    local virtual_buf = new_buf()
+    vim.api.nvim_buf_set_name(virtual_buf, "postoffice:///tmp/col.json")
+    assert.is_nil(env.get_source_path(virtual_buf))
+
+    -- M.run and curl.copy pass distinct --source for standalone .toml files in the same dir
+    local done_run = false
+    postoffice.run(function()
+      done_run = true
+    end)
+    assert.is_true(vim.wait(3000, function()
+      return done_run
+    end, 10), "postoffice.run timed out")
+
+    vim.cmd.edit(vim.fn.fnameescape(toml_b))
+    local buf_b = vim.api.nvim_get_current_buf()
+    table.insert(bufs, buf_b)
+    local done_curl = false
+    curl.copy(buf_b, false, function()
+      done_curl = true
+    end)
+    assert.is_true(vim.wait(3000, function()
+      return done_curl
+    end, 10), "curl.copy timed out")
+
+    local args_text = h.read_file(captured_file)
+    assert.contains(vim.fn.fnamemodify(toml_a, ":p"), args_text)
+    assert.contains(vim.fn.fnamemodify(toml_b, ":p"), args_text)
+  end)
 end)

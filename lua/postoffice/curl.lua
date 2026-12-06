@@ -31,10 +31,10 @@ function M.copy(bufnr, mask_secrets, on_done)
     vim.fn.stdpath("state") .. "/postoffice",
   }
 
-  local source_json = vim.b[bufnr].postoffice_source_json
-  if type(source_json) == "string" and source_json ~= "" then
+  local source_path = env.get_source_path(bufnr)
+  if source_path and source_path ~= "" then
     table.insert(args, "--source")
-    table.insert(args, source_json)
+    table.insert(args, source_path)
   end
 
   local active_env = env.get_active_env(bufnr)
