@@ -372,6 +372,7 @@ func TestCLIResponses(t *testing.T) {
 		}{
 			{[]string{"responses"}, "INVALID_ARGS"},
 			{[]string{"responses", "unknown", "--source", testdataCol, "--index", "0"}, "UNKNOWN_COMMAND"},
+			{[]string{"responses", "delete", "--name", "foo"}, "UNKNOWN_COMMAND"},
 			{[]string{"responses", "list"}, "INVALID_ARGS"},
 			{[]string{"responses", "list", "--source", testdataCol}, "INVALID_ARGS"},
 			{[]string{"responses", "save", "--source", testdataCol, "--index", "-1"}, "INVALID_ARGS"},
@@ -383,6 +384,13 @@ func TestCLIResponses(t *testing.T) {
 			}
 			assertErrorJSON(t, stderr, tc.wantCode)
 		}
+
+		// JSON null は INVALID_ARGS として拒否される
+		_, stderr, code := runCLI(t, "null", "responses", "save", "--source", testdataCol, "--index", "1", "--name", "NullBody")
+		if code != 1 {
+			t.Fatalf("null stdin exit code = %d, want 1", code)
+		}
+		assertErrorJSON(t, stderr, "INVALID_ARGS")
 	})
 
 	t.Run("list and save round trip", func(t *testing.T) {

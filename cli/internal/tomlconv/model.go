@@ -25,6 +25,12 @@ type ProtocolProfileBehavior struct {
 	Extra                     map[string]any // 未知プロパティを round-trip 保持
 }
 
+// Scripts は prerequest / test スクリプトを表す。
+type Scripts struct {
+	PreRequest string
+	Test       string
+}
+
 // FormField は formdata モードの 1 フィールドを表す。
 type FormField struct {
 	Key         string
@@ -53,6 +59,7 @@ type CollectionMeta struct {
 	Version                 string
 	Variables               []KVEntry
 	Auth                    *Auth
+	Scripts                 *Scripts
 	ProtocolProfileBehavior *ProtocolProfileBehavior
 }
 
@@ -63,6 +70,7 @@ type Folder struct {
 	Description             string
 	Variables               []KVEntry
 	Auth                    *Auth
+	Scripts                 *Scripts
 	ProtocolProfileBehavior *ProtocolProfileBehavior
 }
 
@@ -78,6 +86,7 @@ type Request struct {
 	Query                   []KVEntry
 	PathVariables           []KVEntry
 	Auth                    *Auth
+	Scripts                 *Scripts
 	Body                    *Body
 	HasBody                 bool
 	ProtocolProfileBehavior *ProtocolProfileBehavior

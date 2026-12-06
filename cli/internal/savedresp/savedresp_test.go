@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/httpexec"
@@ -32,13 +33,18 @@ func TestListFromTestdataAndMatching(t *testing.T) {
 		t.Fatalf("unexpected body: %q", r.Body)
 	}
 
-	// index フォールバック (仮 ID "po-item-1-0" の場合でも index=1 で取得できる)
-	listByIdx, err := List(colPath, 1, "po-item-1-0")
+	// index のみ指定 (itemID="" なら index=1 で取得できる)
+	listByIdx, err := List(colPath, 1, "")
 	if err != nil {
-		t.Fatalf("List by index fallback failed: %v", err)
+		t.Fatalf("List by index failed: %v", err)
 	}
 	if len(listByIdx) != 1 || listByIdx[0].Name != "200 OK Sample" {
-		t.Fatalf("unexpected index fallback result: %+v", listByIdx)
+		t.Fatalf("unexpected index result: %+v", listByIdx)
+	}
+
+	// 明示 ID が異なるアイテムに対して "po-item-1-0" は一致せずエラーになること（誤って index フォールバックしない）
+	if _, err := List(colPath, 1, "po-item-1-0"); err == nil {
+		t.Fatal("expected mismatch error when item has explicit id rather than placeholder po-item-1-0")
 	}
 
 	// 保存済みレスポンスが空のリクエスト (index=0: req-root-anything) では空スライスを返す
@@ -198,5 +204,146 @@ func TestListAndSaveErrors(t *testing.T) {
 	}
 	if _, err := List(colPath, 999, ""); err == nil {
 		t.Fatal("expected error for out of range index")
+	}
+}
+
+func TestSavedRespPlaceholderDuplicateAndNoFallback(t *testing.T) {
+	colJSON := `{
+  "info": { "name": "Placeholder Dup", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+  "item": [
+    {
+      "name": "Folder",
+      "item": [
+        { "id": "dup-id", "name": "First Dup", "request": { "method": "GET", "url": "https://example.com/1" }, "response": [{"name":"R1","code":200,"body":"one"}] },
+        { "name": "ID-less Item", "request": { "method": "GET", "url": "https://example.com/2" }, "response": [{"name":"R2","code":200,"body":"two"}] }
+      ]
+    },
+    { "id": "dup-id", "name": "Second Dup", "request": { "method": "GET", "url": "https://example.com/3" }, "response": [{"name":"R3","code":200,"body":"three"}] }
+  ]
+}`
+	path := filepath.Join(t.TempDir(), "col.postman_collection.json")
+	if err := os.WriteFile(path, []byte(colJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// IDなしアイテムはプレースホルダ ID "po-item-0-1" で取得でき、index がズレていても誤一致しない
+	res, err := List(path, 0, "po-item-0-1")
+	if err != nil || len(res) != 1 || res[0].Name != "R2" {
+		t.Fatalf("expected po-item-0-1 -> R2, got res=%+v err=%v", res, err)
+	}
+	// 重複 ID は index により一意に選択される
+	dup2, err := List(path, 2, "dup-id")
+	if err != nil || len(dup2) != 1 || dup2[0].Name != "R3" {
+		t.Fatalf("expected dup-id at index 2 -> R3, got res=%+v err=%v", dup2, err)
+	}
+	// 不明な ID は index 指定があってもエラーにする
+	if _, err := List(path, 1, "does-not-exist"); err == nil {
+		t.Fatal("expected error for unknown id without falling back to index")
+	}
+}
+
+func TestSavedRespUTF8512BoundaryAndMetadata(t *testing.T) {
+	colJSON := `{
+  "info": { "name": "Meta UTF8", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+  "item": [
+    { "id": "req-1", "name": "One", "request": { "method": "GET", "url": "https://example.com/q?a=b%26c" } }
+  ]
+}`
+	path := filepath.Join(t.TempDir(), "meta.postman_collection.json")
+	if err := os.WriteFile(path, []byte(colJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 512バイト境界を跨ぐマルチバイト文字 ("あ" は 3 バイト) を含めてもバイナリ誤判定されないこと
+	utf8Body := strings.Repeat("a", 511) + "あい" + strings.Repeat("b", 20)
+	input := SaveInput{
+		Name:        "UTF8 H2",
+		StatusCode:  200,
+		StatusText:  "200 OK",
+		Proto:       "HTTP/2.0",
+		ContentType: "application/json",
+		Body:        utf8Body,
+		Request: httpexec.RequestSummary{
+			Method: "GET",
+			URL:    "https://example.com/q?a=b%26c&d=1",
+		},
+	}
+	saved, err := Save(path, 0, "req-1", input)
+	if err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	if saved.IsBinary {
+		t.Fatalf("expected IsBinary=false across 512-byte UTF-8 boundary")
+	}
+	if saved.Proto != "HTTP/2.0" {
+		t.Fatalf("expected Proto HTTP/2.0, got %q", saved.Proto)
+	}
+	if saved.Request.URL != "https://example.com/q?a=b%26c&d=1" {
+		t.Fatalf("expected url.raw preserved, got %q", saved.Request.URL)
+	}
+
+	listed, err := List(path, 0, "req-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].IsBinary || listed[0].Proto != "HTTP/2.0" || listed[0].Request.URL != "https://example.com/q?a=b%26c&d=1" {
+		t.Fatalf("unexpected listed item: %+v", listed)
+	}
+}
+
+func TestSavedRespSymlinkAndConcurrency(t *testing.T) {
+	colJSON := `{
+  "info": { "name": "Lock Symlink", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+  "item": [
+    { "id": "req-1", "name": "One", "request": { "method": "GET", "url": "https://example.com/1" } }
+  ]
+}`
+	dir := t.TempDir()
+	realPath := filepath.Join(dir, "real.postman_collection.json")
+	linkPath := filepath.Join(dir, "link.postman_collection.json")
+	if err := os.WriteFile(realPath, []byte(colJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realPath, linkPath); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, err := Save(linkPath, 0, "req-1", SaveInput{
+				Name:       strings.Repeat("R", idx+1),
+				StatusCode: 200,
+				Body:       "ok",
+			})
+			if err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Save error: %v", err)
+	}
+
+	// シンボリックリンクが通常ファイルに置換されず維持されていること
+	linfo, err := os.Lstat(linkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected symlink to remain intact, got mode %v", linfo.Mode())
+	}
+
+	listed, err := List(realPath, 0, "req-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 8 {
+		t.Fatalf("expected all 8 concurrent saves preserved, got %d", len(listed))
 	}
 }

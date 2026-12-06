@@ -1,6 +1,7 @@
 package httpexec
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -360,4 +361,311 @@ strict_ssl = false
 	if res.StatusCode != 200 || res.Body != "tls-ok" {
 		t.Fatalf("unexpected TLS response: %d %q", res.StatusCode, res.Body)
 	}
+}
+
+func TestProtocolProfileBehaviorRedirectSecurityAndResign(t *testing.T) {
+	t.Run("bounce A->evil->A and cross-port strip Authorization and Cookie", func(t *testing.T) {
+		var srvA *httptest.Server
+		var evilAuth, evilCookie, finalAuth, finalCookie string
+
+		evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			evilAuth = r.Header.Get("Authorization")
+			evilCookie = r.Header.Get("Cookie")
+			http.Redirect(w, r, srvA.URL+"/final", http.StatusTemporaryRedirect)
+		}))
+		defer evilSrv.Close()
+
+		srvA = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/start" {
+				http.Redirect(w, r, evilSrv.URL+"/bounce", http.StatusTemporaryRedirect)
+				return
+			}
+			finalAuth = r.Header.Get("Authorization")
+			finalCookie = r.Header.Get("Cookie")
+			_, _ = w.Write([]byte("done"))
+		}))
+		defer srvA.Close()
+
+		for _, origMethod := range []bool{false, true} {
+			evilAuth, evilCookie, finalAuth, finalCookie = "", "", "", ""
+			tomlText := `
+[[request]]
+method = "POST"
+url = "` + srvA.URL + `/start"
+
+[[request.headers]]
+key = "Authorization"
+value = "Bearer top-secret"
+
+[[request.headers]]
+key = "Cookie"
+value = "sid=secret-cookie"
+
+[request.protocol_profile_behavior]
+follow_authorization_header = false
+follow_original_http_method = ` + map[bool]string{true: "true", false: "false"}[origMethod] + `
+`
+			res, err := Execute(tomlText, Options{Index: 0})
+			if err != nil {
+				t.Fatalf("origMethod=%v Execute failed: %v", origMethod, err)
+			}
+			if res.Body != "done" {
+				t.Fatalf("expected done, got %q", res.Body)
+			}
+			if evilAuth != "" || evilCookie != "" {
+				t.Fatalf("origMethod=%v leaked creds to evil: auth=%q cookie=%q", origMethod, evilAuth, evilCookie)
+			}
+			if finalAuth != "" || finalCookie != "" {
+				t.Fatalf("origMethod=%v re-attached creds on bounce back to A: auth=%q cookie=%q", origMethod, finalAuth, finalCookie)
+			}
+		}
+	})
+
+	t.Run("HTTPS to HTTP downgrade strips Authorization even with follow_authorization_header=true", func(t *testing.T) {
+		var plainAuth string
+		plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			plainAuth = r.Header.Get("Authorization")
+			_, _ = w.Write([]byte("downgraded"))
+		}))
+		defer plainSrv.Close()
+
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, plainSrv.URL+"/land", http.StatusFound)
+		}))
+		defer tlsSrv.Close()
+
+		for _, origMethod := range []bool{false, true} {
+			plainAuth = ""
+			tomlText := `
+[[request]]
+method = "GET"
+url = "` + tlsSrv.URL + `/start"
+
+[[request.headers]]
+key = "Authorization"
+value = "Bearer tls-secret"
+
+[request.protocol_profile_behavior]
+strict_ssl = false
+follow_authorization_header = true
+follow_original_http_method = ` + map[bool]string{true: "true", false: "false"}[origMethod] + `
+`
+			res, err := Execute(tomlText, Options{Index: 0})
+			if err != nil {
+				t.Fatalf("origMethod=%v downgrade Execute failed: %v", origMethod, err)
+			}
+			if res.Body != "downgraded" {
+				t.Fatalf("expected downgraded, got %q", res.Body)
+			}
+			if plainAuth != "" {
+				t.Fatalf("origMethod=%v leaked Authorization on HTTPS->HTTP downgrade: %q", origMethod, plainAuth)
+			}
+		}
+	})
+
+	t.Run("follow_original_http_method resigns same-origin AWSv4 and strips on cross-origin", func(t *testing.T) {
+		var crossAuth, crossSecTok, sameAuth, sameMethod string
+		otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			crossAuth = r.Header.Get("Authorization")
+			crossSecTok = r.Header.Get("X-Amz-Security-Token")
+			_, _ = w.Write([]byte("other"))
+		}))
+		defer otherSrv.Close()
+
+		mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/start":
+				http.Redirect(w, r, "/signed-hop", http.StatusFound)
+			case "/signed-hop":
+				sameAuth = r.Header.Get("Authorization")
+				sameMethod = r.Method
+				http.Redirect(w, r, otherSrv.URL+"/ext", http.StatusTemporaryRedirect)
+			}
+		}))
+		defer mainSrv.Close()
+
+		tomlText := `
+[[request]]
+method = "POST"
+url = "` + mainSrv.URL + `/start"
+
+[request.protocol_profile_behavior]
+follow_original_http_method = true
+
+[request.auth]
+type = "awsv4"
+accessKey = "AKIAEXAMPLE"
+secretKey = "secretkeyexample"
+sessionToken = "sess-token"
+region = "us-east-1"
+service = "execute-api"
+
+[request.body]
+mode = "raw"
+raw = "{\"x\":1}"
+`
+		res, err := Execute(tomlText, Options{Index: 0})
+		if err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
+		if res.Body != "other" {
+			t.Fatalf("expected other, got %q", res.Body)
+		}
+		if sameMethod != "POST" || !strings.HasPrefix(sameAuth, "AWS4-HMAC-SHA256") {
+			t.Fatalf("expected POST and AWS4 auth on same-origin hop, got method=%q auth=%q", sameMethod, sameAuth)
+		}
+		if crossAuth != "" || crossSecTok != "" {
+			t.Fatalf("leaked AWS creds cross-origin: auth=%q sec=%q", crossAuth, crossSecTok)
+		}
+	})
+
+	t.Run("malformed Location with follow_original_http_method errors", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "http://[::1")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer srv.Close()
+
+		tomlText := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `"
+
+[request.protocol_profile_behavior]
+follow_original_http_method = true
+`
+		if _, err := Execute(tomlText, Options{Index: 0}); err == nil {
+			t.Fatal("expected error on malformed Location header")
+		}
+	})
+}
+
+func TestProtocolProfileBehaviorMaxRedirectsZero(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/next", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	for _, origMethod := range []bool{false, true} {
+		tomlText := `
+[[request]]
+method = "GET"
+url = "` + srv.URL + `/start"
+
+[request.protocol_profile_behavior]
+max_redirects = 0
+follow_original_http_method = ` + map[bool]string{true: "true", false: "false"}[origMethod] + `
+`
+		if _, err := Execute(tomlText, Options{Index: 0}); err == nil {
+			t.Fatalf("origMethod=%v expected max_redirects=0 to error on redirect", origMethod)
+		}
+	}
+}
+
+func TestProtocolProfileBehaviorDisabledCTAndWarningsAndStrictSSLOAuth2(t *testing.T) {
+	t.Run("disabled Content-Type suppressed in request and AWSv4 SignedHeaders", func(t *testing.T) {
+		var hasCT bool
+		var gotAuth string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, hasCT = r.Header["Content-Type"]
+			gotAuth = r.Header.Get("Authorization")
+			_, _ = w.Write([]byte("ok"))
+		}))
+		defer srv.Close()
+
+		tomlText := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `"
+
+[request.protocol_profile_behavior.disabled_system_headers]
+Content-Type = true
+
+[request.auth]
+type = "awsv4"
+accessKey = "AKIAEXAMPLE"
+secretKey = "secret"
+region = "us-east-1"
+service = "s3"
+
+[request.body]
+mode = "urlencoded"
+
+[request.body.fields]
+a = "1"
+`
+		if _, err := Execute(tomlText, Options{Index: 0}); err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
+		if hasCT {
+			t.Fatal("expected Content-Type suppressed on wire")
+		}
+		if strings.Contains(gotAuth, "content-type") {
+			t.Fatalf("expected content-type excluded from SignedHeaders when disabled, got %q", gotAuth)
+		}
+	})
+
+	t.Run("strict_ssl=false applies to OAuth2 token endpoint and prerequest method change keeps pruning warning", func(t *testing.T) {
+		oauthSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/token" {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token": "oauth-tok-1",
+					"token_type":   "Bearer",
+				})
+				return
+			}
+			bodyBytes, _ := io.ReadAll(r.Body)
+			if len(bodyBytes) != 0 {
+				t.Fatalf("expected body pruned after prerequest changed method to GET, got %q", string(bodyBytes))
+			}
+			if r.Header.Get("Authorization") != "Bearer oauth-tok-1" {
+				t.Fatalf("unexpected Authorization header: %q", r.Header.Get("Authorization"))
+			}
+			_, _ = w.Write([]byte("oauth-ok"))
+		}))
+		defer oauthSrv.Close()
+
+		tomlText := `
+[[request]]
+method = "POST"
+url = "` + oauthSrv.URL + `/resource"
+
+[request.protocol_profile_behavior]
+strict_ssl = false
+
+[request.auth]
+type = "oauth2"
+grant_type = "client_credentials"
+accessTokenUrl = "` + oauthSrv.URL + `/token"
+clientId = "cid"
+clientSecret = "csec"
+
+[request.body]
+mode = "raw"
+raw = "should-be-pruned"
+
+[request.scripts]
+prerequest = '''
+pm.request.method = " get ";
+'''
+`
+		res, err := Execute(tomlText, Options{Index: 0, Insecure: false})
+		if err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
+		if res.Body != "oauth-ok" {
+			t.Fatalf("expected oauth-ok, got %q", res.Body)
+		}
+		foundWarn := false
+		for _, w := range res.Warnings {
+			if strings.Contains(w, "disable_body_pruning") {
+				foundWarn = true
+				break
+			}
+		}
+		if !foundWarn {
+			t.Fatalf("expected body pruning warning preserved in RunResult.Warnings, got %v", res.Warnings)
+		}
+	})
 }

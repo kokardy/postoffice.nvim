@@ -21,6 +21,20 @@ function M.get_base_dir(bufnr)
   return vim.fn.getcwd()
 end
 
+---@param bufnr integer
+---@return string|nil
+function M.get_source_path(bufnr)
+  local source_json = vim.b[bufnr] and vim.b[bufnr].postoffice_source_json
+  if type(source_json) == "string" and source_json ~= "" then
+    return source_json
+  end
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name ~= "" and not vim.startswith(name, "postoffice://") then
+    return vim.fn.fnamemodify(name, ":p")
+  end
+  return nil
+end
+
 ---@param start_dir string
 ---@return string
 local function find_search_root(start_dir)

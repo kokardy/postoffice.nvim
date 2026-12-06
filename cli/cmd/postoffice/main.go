@@ -94,6 +94,8 @@ func runExec(args []string) {
 	index := fs.Int("index", -1, "request index (0-based)")
 	envPath := fs.String("env", "", "environment.json path")
 	globalsPath := fs.String("globals", "", "globals.json path")
+	sourcePath := fs.String("source", "", "source collection.json path")
+	stateDir := fs.String("state-dir", "", "local state persistence directory")
 	baseDir := fs.String("base-dir", "", "base directory for relative paths")
 	timeoutMS := fs.Int("timeout", 30000, "timeout in milliseconds")
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
@@ -113,6 +115,8 @@ func runExec(args []string) {
 		Index:       *index,
 		EnvPath:     *envPath,
 		GlobalsPath: *globalsPath,
+		SourcePath:  *sourcePath,
+		StateDir:    *stateDir,
 		BaseDir:     *baseDir,
 		TimeoutMS:   *timeoutMS,
 		Insecure:    *insecure,
@@ -134,6 +138,8 @@ func runCurl(args []string) {
 	index := fs.Int("index", -1, "request index (0-based)")
 	envPath := fs.String("env", "", "environment.json path")
 	globalsPath := fs.String("globals", "", "globals.json path")
+	sourcePath := fs.String("source", "", "source collection.json path")
+	stateDir := fs.String("state-dir", "", "local state persistence directory")
 	baseDir := fs.String("base-dir", "", "base directory for relative paths")
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
 	maskSecrets := fs.Bool("mask-secrets", false, "mask secret values")
@@ -153,6 +159,8 @@ func runCurl(args []string) {
 		Index:       *index,
 		EnvPath:     *envPath,
 		GlobalsPath: *globalsPath,
+		SourcePath:  *sourcePath,
+		StateDir:    *stateDir,
 		BaseDir:     *baseDir,
 		Insecure:    *insecure,
 	}, *maskSecrets)
@@ -168,6 +176,9 @@ func runResponses(args []string) {
 		exitErr("INVALID_ARGS", "responses のサブコマンド (list | save) を指定してください", 1)
 	}
 	mode := args[0]
+	if mode != "list" && mode != "save" {
+		exitErr("UNKNOWN_COMMAND", fmt.Sprintf("未知の responses モードです: %s", mode), 1)
+	}
 	fs := flag.NewFlagSet("responses "+mode, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	source := fs.String("source", "", "collection.json path")
@@ -180,9 +191,6 @@ func runResponses(args []string) {
 
 	if err := fs.Parse(args[1:]); err != nil {
 		exitErr("INVALID_ARGS", err.Error(), 1)
-	}
-	if mode != "list" && mode != "save" {
-		exitErr("UNKNOWN_COMMAND", fmt.Sprintf("未知の responses モードです: %s", mode), 1)
 	}
 	if *source == "" {
 		exitErr("INVALID_ARGS", "--source は必須です", 1)
@@ -207,14 +215,18 @@ func runResponses(args []string) {
 		if err != nil {
 			exitErr("READ_ERROR", err.Error(), 1)
 		}
-		var input savedresp.SaveInput
-		if err := json.Unmarshal(stdinBytes, &input); err != nil {
-			exitErr("INVALID_ARGS", fmt.Sprintf("保存データの JSON パースに失敗しました: %v", err), 1)
+		var input *savedresp.SaveInput
+		if err := json.Unmarshal(stdinBytes, &input); err != nil || input == nil {
+			msg := "保存データの JSON パースに失敗しました: null または不正な JSON オブジェクトです"
+			if err != nil {
+				msg = fmt.Sprintf("保存データの JSON パースに失敗しました: %v", err)
+			}
+			exitErr("INVALID_ARGS", msg, 1)
 		}
 		if name != nil && *name != "" {
 			input.Name = *name
 		}
-		saved, err := savedresp.Save(*source, *index, *id, input)
+		saved, err := savedresp.Save(*source, *index, *id, *input)
 		if err != nil {
 			exitErrFrom("RESPONSES_ERROR", err, 2)
 		}

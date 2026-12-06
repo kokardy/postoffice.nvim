@@ -79,102 +79,132 @@ func List(sourcePath string, index int, itemID string) ([]SavedResponse, error) 
 
 // Save は実行結果を Postman v2.1.0 形式の item.response に追記し、sourcePath へ原子的・非破壊で書き戻す。
 func Save(sourcePath string, index int, itemID string, input SaveInput) (*SavedResponse, error) {
-	root, err := postman.LoadCollectionRaw(sourcePath)
+	targetPath := sourcePath
+	if resolved, err := filepath.EvalSymlinks(sourcePath); err == nil {
+		targetPath = resolved
+	}
+
+	var saved SavedResponse
+	err := postman.WithFileLock(targetPath, func() error {
+		root, err := postman.LoadCollectionRaw(targetPath)
+		if err != nil {
+			return err
+		}
+		item, err := findTargetItem(root, index, itemID)
+		if err != nil {
+			return err
+		}
+
+		name := strings.TrimSpace(input.Name)
+		if name == "" {
+			if input.StatusText != "" {
+				name = input.StatusText
+			} else {
+				name = "Saved Response"
+			}
+		}
+
+		statusPhrase := extractStatusPhrase(input.StatusCode, input.StatusText)
+		respHeaders := make([]any, 0, len(input.Headers))
+		for _, h := range input.Headers {
+			respHeaders = append(respHeaders, map[string]any{
+				"key":   h.Key,
+				"value": h.Value,
+			})
+		}
+
+		reqMethod := strings.ToUpper(strings.TrimSpace(input.Request.Method))
+		if reqMethod == "" {
+			reqMethod = "GET"
+		}
+		origReq := map[string]any{
+			"method": reqMethod,
+		}
+		if input.Request.URL != "" {
+			normURL := postman.NormalizeURL(input.Request.URL)
+			urlObj := postman.BuildPostmanURLObject(normURL.BaseURL, normURL.Query, normURL.PathVar)
+			urlObj["raw"] = input.Request.URL
+			origReq["url"] = urlObj
+		}
+		reqHeaders := make([]any, 0, len(input.Request.Headers))
+		for _, h := range input.Request.Headers {
+			reqHeaders = append(reqHeaders, map[string]any{
+				"key":   h.Key,
+				"value": h.Value,
+			})
+		}
+		origReq["header"] = reqHeaders
+		if input.Request.Body != "" {
+			origReq["body"] = map[string]any{
+				"mode": "raw",
+				"raw":  input.Request.Body,
+			}
+		}
+
+		respMap := map[string]any{
+			"id":              newUUIDv4(),
+			"name":            name,
+			"originalRequest": origReq,
+			"status":          statusPhrase,
+			"code":            input.StatusCode,
+			"header":          respHeaders,
+			"body":            input.Body,
+			"responseTime":    input.DurationMS,
+		}
+		if input.Proto != "" {
+			respMap["proto"] = input.Proto
+		}
+		if input.Timings != nil {
+			respMap["timings"] = map[string]any{
+				"dns_ms":   input.Timings.DNSMS,
+				"tcp_ms":   input.Timings.TCPMS,
+				"tls_ms":   input.Timings.TLSMS,
+				"ttfb_ms":  input.Timings.TTFBMS,
+				"total_ms": input.Timings.TotalMS,
+			}
+		}
+		if lang := previewLanguageFromContentType(input.ContentType); lang != "" {
+			respMap["_postman_previewlanguage"] = lang
+		}
+
+		var existing []any
+		if cur, ok := postman.AsSlice(item["response"]); ok {
+			existing = cur
+		}
+		item["response"] = append(existing, respMap)
+
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(root); err != nil {
+			return fmt.Errorf("collection.json の JSON シリアライズに失敗しました: %w", err)
+		}
+
+		if err := writeFileAtomic(targetPath, buf.Bytes()); err != nil {
+			return fmt.Errorf("collection.json の保存に失敗しました: %w", err)
+		}
+
+		saved = normalizeSavedResponse(respMap)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	item, err := findTargetItem(root, index, itemID)
-	if err != nil {
-		return nil, err
-	}
-
-	name := strings.TrimSpace(input.Name)
-	if name == "" {
-		if input.StatusText != "" {
-			name = input.StatusText
-		} else {
-			name = "Saved Response"
-		}
-	}
-
-	statusPhrase := extractStatusPhrase(input.StatusCode, input.StatusText)
-	respHeaders := make([]any, 0, len(input.Headers))
-	for _, h := range input.Headers {
-		respHeaders = append(respHeaders, map[string]any{
-			"key":   h.Key,
-			"value": h.Value,
-		})
-	}
-
-	reqMethod := strings.ToUpper(strings.TrimSpace(input.Request.Method))
-	if reqMethod == "" {
-		reqMethod = "GET"
-	}
-	origReq := map[string]any{
-		"method": reqMethod,
-	}
-	if input.Request.URL != "" {
-		normURL := postman.NormalizeURL(input.Request.URL)
-		origReq["url"] = postman.BuildPostmanURLObject(normURL.BaseURL, normURL.Query, normURL.PathVar)
-	}
-	reqHeaders := make([]any, 0, len(input.Request.Headers))
-	for _, h := range input.Request.Headers {
-		reqHeaders = append(reqHeaders, map[string]any{
-			"key":   h.Key,
-			"value": h.Value,
-		})
-	}
-	origReq["header"] = reqHeaders
-	if input.Request.Body != "" {
-		origReq["body"] = map[string]any{
-			"mode": "raw",
-			"raw":  input.Request.Body,
-		}
-	}
-
-	respMap := map[string]any{
-		"id":              newUUIDv4(),
-		"name":            name,
-		"originalRequest": origReq,
-		"status":          statusPhrase,
-		"code":            input.StatusCode,
-		"header":          respHeaders,
-		"body":            input.Body,
-		"responseTime":    input.DurationMS,
-	}
-	if input.Timings != nil {
-		respMap["timings"] = map[string]any{
-			"dns_ms":   input.Timings.DNSMS,
-			"tcp_ms":   input.Timings.TCPMS,
-			"tls_ms":   input.Timings.TLSMS,
-			"ttfb_ms":  input.Timings.TTFBMS,
-			"total_ms": input.Timings.TotalMS,
-		}
-	}
-	if lang := previewLanguageFromContentType(input.ContentType); lang != "" {
-		respMap["_postman_previewlanguage"] = lang
-	}
-
-	var existing []any
-	if cur, ok := postman.AsSlice(item["response"]); ok {
-		existing = cur
-	}
-	item["response"] = append(existing, respMap)
-
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(root); err != nil {
-		return nil, fmt.Errorf("collection.json の JSON シリアライズに失敗しました: %w", err)
-	}
-
-	if err := writeFileAtomic(sourcePath, buf.Bytes()); err != nil {
-		return nil, fmt.Errorf("collection.json の保存に失敗しました: %w", err)
-	}
-
-	saved := normalizeSavedResponse(respMap)
 	return &saved, nil
+}
+
+type matchedLeaf struct {
+	item map[string]any
+	idx  int
+}
+
+func formatPlaceholderID(indices []int) string {
+	parts := make([]string, len(indices))
+	for i, idx := range indices {
+		parts[i] = strconv.Itoa(idx)
+	}
+	return "po-item-" + strings.Join(parts, "-")
 }
 
 func findTargetItem(root map[string]any, index int, itemID string) (map[string]any, error) {
@@ -184,35 +214,51 @@ func findTargetItem(root map[string]any, index int, itemID string) (map[string]a
 	}
 
 	var leaves []map[string]any
-	var matchedByID map[string]any
+	var idMatches []matchedLeaf
 
-	var walk func([]any)
-	walk = func(list []any) {
-		for _, elem := range list {
+	var walk func([]any, []int)
+	walk = func(list []any, indexPath []int) {
+		for i, elem := range list {
 			m, ok := postman.AsMap(elem)
 			if !ok {
 				continue
 			}
+			curIdx := append(append([]int(nil), indexPath...), i)
 			if sub, isGroup := postman.AsSlice(m["item"]); isGroup {
-				walk(sub)
+				walk(sub, curIdx)
 				continue
 			}
+			leafIdx := len(leaves)
 			leaves = append(leaves, m)
-			if itemID != "" && matchedByID == nil && postman.ExtractString(m["id"]) == itemID {
-				matchedByID = m
+			if itemID != "" {
+				explicitID := postman.ExtractString(m["id"])
+				effectiveID := explicitID
+				if effectiveID == "" {
+					effectiveID = formatPlaceholderID(curIdx)
+				}
+				if effectiveID == itemID || explicitID == itemID {
+					idMatches = append(idMatches, matchedLeaf{item: m, idx: leafIdx})
+				}
 			}
 		}
 	}
-	walk(items)
+	walk(items, nil)
 
-	if matchedByID != nil {
-		return matchedByID, nil
+	if itemID != "" {
+		if len(idMatches) == 0 {
+			return nil, fmt.Errorf("対象のリクエストが見つかりません (id=%q)", itemID)
+		}
+		if index >= 0 {
+			for _, match := range idMatches {
+				if match.idx == index {
+					return match.item, nil
+				}
+			}
+		}
+		return idMatches[0].item, nil
 	}
 	if index >= 0 && index < len(leaves) {
 		return leaves[index], nil
-	}
-	if itemID != "" && index < 0 {
-		return nil, fmt.Errorf("対象のリクエストが見つかりません (id=%q)", itemID)
 	}
 	return nil, fmt.Errorf("request index %d が範囲外です (リクエスト数: %d)", index, len(leaves))
 }
@@ -504,7 +550,16 @@ func isBinaryBody(ct string, data []byte) bool {
 	}
 	sample := data
 	if len(sample) > 512 {
-		sample = sample[:512]
+		cut := 512
+		if (data[cut] & 0xc0) == 0x80 {
+			for i := 0; i < 4 && cut > 0; i++ {
+				cut--
+				if utf8.RuneStart(data[cut]) {
+					break
+				}
+			}
+		}
+		sample = data[:cut]
 	}
 	if !utf8.Valid(sample) {
 		return true

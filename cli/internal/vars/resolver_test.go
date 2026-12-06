@@ -131,3 +131,123 @@ func TestCycleDetectionAndDynamicVarsAndPathVars(t *testing.T) {
 		t.Fatalf("unexpected path var expansion: %q", resolvedURL)
 	}
 }
+
+func TestScopesMutationDirtyAndCollectionState(t *testing.T) {
+	globals := &postman.Environment{
+		Values: []postman.EnvVar{
+			{Key: "g_var", Value: "g0", Enabled: true},
+			{Key: "shared", Value: "from_global", Enabled: true},
+		},
+	}
+	env := &postman.Environment{
+		Values: []postman.EnvVar{
+			{Key: "e_var", Value: "e0", Enabled: true},
+			{Key: "e_secret", Value: "init-sec", Type: "secret", Enabled: true},
+		},
+	}
+	r := NewResolver(globals, map[string]string{
+		"c_var":  "c0",
+		"c_drop": "bye",
+		"shared": "from_col",
+	}, []map[string]string{
+		{"shared": "from_folder"},
+	}, env)
+
+	// ApplyCollectionState does not mark dirtyCollection
+	r.ApplyCollectionState(map[string]postman.StateEntry{
+		"c_var":  {Value: "c_state"},
+		"c_drop": {Unset: true},
+	})
+	if dirty := r.DirtyCollection(); len(dirty) != 0 {
+		t.Fatalf("ApplyCollectionState should not mark dirty, got %+v", dirty)
+	}
+	if v, ok := r.GetScope("collection", "c_var"); !ok || v != "c_state" {
+		t.Fatalf("expected c_state, got %q (%v)", v, ok)
+	}
+	if _, ok := r.GetScope("collection", "c_drop"); ok {
+		t.Fatal("c_drop should be unset by collection state")
+	}
+
+	// Local scope overrides all
+	r.SetScope("local", "shared", "from_local")
+	if got, _ := r.Expand("{{shared}}"); got != "from_local" {
+		t.Fatalf("local scope should win, got %q", got)
+	}
+	r.UnsetScope("local", "shared")
+	if got, _ := r.Expand("{{shared}}"); got != "from_folder" {
+		t.Fatalf("folder scope should win after local unset, got %q", got)
+	}
+
+	// Environment & Global mutations reflect immediately in Expand and Dirty*
+	r.SetScope("environment", "e_var", "e1")
+	r.SetScope("environment", "e_secret", "new-sec")
+	if got, _ := r.Expand("{{e_var}}"); got != "e1" {
+		t.Fatalf("expected e1, got %q", got)
+	}
+	if masked := r.Mask("tok=new-sec"); masked != "tok=********" {
+		t.Fatalf("updated secret should be masked, got %q", masked)
+	}
+
+	r.UnsetScope("global", "g_var")
+	if r.Has("g_var") {
+		t.Fatal("g_var should be unset")
+	}
+
+	dirtyEnv := r.DirtyEnv()
+	if dirtyEnv["e_var"] == nil || *dirtyEnv["e_var"] != "e1" {
+		t.Fatalf("unexpected dirtyEnv: %+v", dirtyEnv)
+	}
+	dirtyGlobals := r.DirtyGlobals()
+	if val, exists := dirtyGlobals["g_var"]; !exists || val != nil {
+		t.Fatalf("expected nil entry for unset g_var, got %+v", dirtyGlobals)
+	}
+
+	// ClearScope marks all existing keys nil
+	r.ClearScope("collection")
+	dirtyCol := r.DirtyCollection()
+	if val, exists := dirtyCol["c_var"]; !exists || val != nil {
+		t.Fatalf("expected c_var cleared in dirtyCol: %+v", dirtyCol)
+	}
+	if m := r.ToMap("collection"); len(m) != 0 {
+		t.Fatalf("expected empty collection map after clear, got %+v", m)
+	}
+}
+
+func TestSecretMetadataPreservedAfterUnsetAndClear(t *testing.T) {
+	globals := &postman.Environment{
+		Values: []postman.EnvVar{
+			{Key: "g_sec", Value: "g-init-secret", Type: "secret", Enabled: true},
+		},
+	}
+	env := &postman.Environment{
+		Values: []postman.EnvVar{
+			{Key: "api_key", Value: "env-init-secret", Type: "secret", Enabled: true},
+		},
+	}
+	r := NewResolver(globals, nil, nil, env)
+
+	// Unset -> Set でも secret 属性とマスキングが維持されること
+	r.UnsetScope("environment", "api_key")
+	if r.Has("api_key") {
+		t.Fatal("api_key should be unset")
+	}
+	r.SetScope("environment", "api_key", "rotated-env-secret")
+	val, isSec := r.Expand("{{api_key}}")
+	if !isSec || val != "rotated-env-secret" {
+		t.Fatalf("expected rotated secret with Secret=true, got val=%q isSec=%v", val, isSec)
+	}
+	if masked := r.Mask("Authorization: Bearer rotated-env-secret"); masked != "Authorization: Bearer ********" {
+		t.Fatalf("re-set secret was not masked: %q", masked)
+	}
+
+	// Clear -> Set でも secret 属性とマスキングが維持されること
+	r.ClearScope("global")
+	r.SetScope("global", "g_sec", "rotated-global-secret")
+	gVal, gSec := r.Expand("{{g_sec}}")
+	if !gSec || gVal != "rotated-global-secret" {
+		t.Fatalf("expected rotated global secret with Secret=true, got val=%q isSec=%v", gVal, gSec)
+	}
+	if masked := r.Mask("X-Global: rotated-global-secret"); masked != "X-Global: ********" {
+		t.Fatalf("re-set global secret after clear was not masked: %q", masked)
+	}
+}

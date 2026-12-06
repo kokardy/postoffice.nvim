@@ -693,16 +693,6 @@ func NormalizeBody(v any) *NormalizedBody {
 	return b
 }
 
-var knownProtocolProfileBehaviorKeys = map[string]bool{
-	"followRedirects":           true,
-	"maxRedirects":              true,
-	"followOriginalHttpMethod":  true,
-	"followAuthorizationHeader": true,
-	"disableBodyPruning":        true,
-	"strictSSL":                 true,
-	"disabledSystemHeaders":     true,
-}
-
 // NormalizeProtocolProfileBehavior は protocolProfileBehavior オブジェクトを正規化して返す。
 func NormalizeProtocolProfileBehavior(v any) map[string]any {
 	m, ok := AsMap(v)
@@ -712,13 +702,27 @@ func NormalizeProtocolProfileBehavior(v any) map[string]any {
 	return DeepCopyMap(m)
 }
 
-// MergeProtocolProfileBehavior は元の protocolProfileBehavior から未知キーを非破壊保持しつつ、
-// ppb の内容で既知キーおよび追加キーを更新したマップを返す。結果が空の場合は nil を返す。
+func isTOMLUnrepresentable(v any) bool {
+	if v == nil {
+		return true
+	}
+	if arr, ok := AsSlice(v); ok {
+		for _, elem := range arr {
+			if isTOMLUnrepresentable(elem) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// MergeProtocolProfileBehavior は TOML で表現できない元プロパティ（null 値等）のみを非破壊保持しつつ、
+// ppb の内容で protocolProfileBehavior マップを構築して返す。結果が空の場合は nil を返す。
 func MergeProtocolProfileBehavior(orig any, ppb map[string]any) map[string]any {
 	out := make(map[string]any)
 	if origMap, ok := AsMap(orig); ok {
 		for k, v := range origMap {
-			if !knownProtocolProfileBehaviorKeys[k] {
+			if isTOMLUnrepresentable(v) {
 				out[k] = DeepCopyValue(v)
 			}
 		}
@@ -730,4 +734,168 @@ func MergeProtocolProfileBehavior(orig any, ppb map[string]any) map[string]any {
 		return nil
 	}
 	return out
+}
+
+// NormalizeEvents は Postman の event 配列から有効な prerequest / test スクリプト文字列を抽出する。
+func NormalizeEvents(v any) (prerequest string, test string) {
+	arr, ok := AsSlice(v)
+	if !ok {
+		return "", ""
+	}
+	var preParts []string
+	var testParts []string
+	for _, elem := range arr {
+		m, ok := AsMap(elem)
+		if !ok || ExtractBool(m["disabled"]) {
+			continue
+		}
+		listen := ExtractString(m["listen"])
+		if listen != "prerequest" && listen != "test" {
+			continue
+		}
+		script, ok := AsMap(m["script"])
+		if !ok {
+			continue
+		}
+		code := extractScriptExec(script["exec"])
+		if code == "" {
+			continue
+		}
+		if listen == "prerequest" {
+			preParts = append(preParts, code)
+		} else {
+			testParts = append(testParts, code)
+		}
+	}
+	return strings.Join(preParts, "\n"), strings.Join(testParts, "\n")
+}
+
+func extractScriptExec(v any) string {
+	switch ev := v.(type) {
+	case string:
+		return ev
+	case []any:
+		if len(ev) == 0 {
+			return ""
+		}
+		lines := make([]string, 0, len(ev))
+		for _, item := range ev {
+			lines = append(lines, ExtractString(item))
+		}
+		return strings.Join(lines, "\n")
+	default:
+		return ""
+	}
+}
+
+func isSrcOnlyScriptEvent(m map[string]any) bool {
+	script, ok := AsMap(m["script"])
+	if !ok {
+		return false
+	}
+	return ExtractString(script["src"]) != "" && extractScriptExec(script["exec"]) == ""
+}
+
+// MergeEvents は元の event 配列の disabled / 未知イベント・src のみイベントやメタデータを保持しつつ prerequest / test を非破壊マージする。
+func MergeEvents(origRaw any, prerequest, test string) []any {
+	origPre, origTest := NormalizeEvents(origRaw)
+	prerequest = normalizeScriptForMerge(prerequest)
+	test = normalizeScriptForMerge(test)
+	preUnchanged := normalizeScriptForMerge(origPre) == prerequest
+	testUnchanged := normalizeScriptForMerge(origTest) == test
+
+	var out []any
+	handledPre := false
+	handledTest := false
+
+	if origArr, ok := AsSlice(origRaw); ok {
+		for _, elem := range origArr {
+			m, ok := AsMap(elem)
+			if !ok {
+				out = append(out, DeepCopyValue(elem))
+				continue
+			}
+			disabled := ExtractBool(m["disabled"])
+			listen := ExtractString(m["listen"])
+			if disabled || (listen != "prerequest" && listen != "test") || isSrcOnlyScriptEvent(m) {
+				out = append(out, DeepCopyMap(m))
+				continue
+			}
+			if listen == "prerequest" {
+				if preUnchanged {
+					out = append(out, DeepCopyMap(m))
+					handledPre = true
+					continue
+				}
+				if handledPre {
+					continue
+				}
+				handledPre = true
+				if prerequest != "" {
+					out = append(out, updateEventMap(m, "prerequest", prerequest))
+				}
+				continue
+			}
+			// listen == "test"
+			if testUnchanged {
+				out = append(out, DeepCopyMap(m))
+				handledTest = true
+				continue
+			}
+			if handledTest {
+				continue
+			}
+			handledTest = true
+			if test != "" {
+				out = append(out, updateEventMap(m, "test", test))
+			}
+		}
+	}
+
+	if !handledPre && prerequest != "" {
+		out = append(out, newEventMap("prerequest", prerequest))
+	}
+	if !handledTest && test != "" {
+		out = append(out, newEventMap("test", test))
+	}
+	return out
+}
+
+func normalizeScriptForMerge(code string) string {
+	code = strings.ReplaceAll(code, "\r\n", "\n")
+	return strings.TrimSuffix(code, "\n")
+}
+
+func splitLinesToAny(code string) []any {
+	lines := strings.Split(code, "\n")
+	arr := make([]any, 0, len(lines))
+	for _, l := range lines {
+		arr = append(arr, l)
+	}
+	return arr
+}
+
+func updateEventMap(orig map[string]any, listen, code string) map[string]any {
+	cp := DeepCopyMap(orig)
+	cp["listen"] = listen
+	script, ok := AsMap(cp["script"])
+	if !ok {
+		script = map[string]any{}
+	}
+	if ExtractString(script["type"]) == "" {
+		script["type"] = "text/javascript"
+	}
+	script["exec"] = splitLinesToAny(code)
+	cp["script"] = script
+	return cp
+}
+
+func newEventMap(listen, code string) map[string]any {
+	return map[string]any{
+		"listen": listen,
+		"script": map[string]any{
+			"type": "text/javascript",
+			"exec": splitLinesToAny(code),
+		},
+	}
 }

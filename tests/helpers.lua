@@ -186,6 +186,9 @@ function M.reset_postoffice_state()
   env._buf_envs = {}
   env._default_env = nil
   saved_responses._last_context = nil
+  if package.loaded["postoffice"] then
+    package.loaded["postoffice"]._run_seq = 0
+  end
 
   response.close()
   if response._bufnr and vim.api.nvim_buf_is_valid(response._bufnr) then

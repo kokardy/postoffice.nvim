@@ -40,6 +40,7 @@ func CollectionRawToDocument(raw map[string]any) *Document {
 	if a := postman.NormalizeAuth(raw["auth"]); a != nil {
 		doc.Collection.Auth = &Auth{Type: a.Type, Params: a.Params}
 	}
+	doc.Collection.Scripts = scriptsFromEvents(raw["event"])
 	doc.Collection.ProtocolProfileBehavior = mapToProtocolProfileBehavior(postman.NormalizeProtocolProfileBehavior(raw["protocolProfileBehavior"]))
 
 	if items, ok := postman.AsSlice(raw["item"]); ok {
@@ -71,12 +72,14 @@ func walkCollectionItems(items []any, folderParts []string, indexPath []int, doc
 			fVars := postman.NormalizeVariables(m["variable"])
 			fAuth := postman.NormalizeAuth(m["auth"])
 			fPPB := mapToProtocolProfileBehavior(postman.NormalizeProtocolProfileBehavior(m["protocolProfileBehavior"]))
+			fScripts := scriptsFromEvents(m["event"])
 
-			if fID != "" || fDesc != "" || len(fVars) > 0 || fAuth != nil || fPPB != nil {
+			if fID != "" || fDesc != "" || len(fVars) > 0 || fAuth != nil || fScripts != nil || fPPB != nil {
 				folder := Folder{
 					Path:                    folderPath,
 					ID:                      fID,
 					Description:             fDesc,
+					Scripts:                 fScripts,
 					ProtocolProfileBehavior: fPPB,
 				}
 				for _, v := range fVars {
@@ -114,6 +117,7 @@ func convertRawItemToRequest(itemMap map[string]any, folderParts []string, curId
 		Folder:                  JoinFolderPath(folderParts),
 		Description:             postman.ExtractDescription(itemMap["description"]),
 		Method:                  "GET",
+		Scripts:                 scriptsFromEvents(itemMap["event"]),
 		ProtocolProfileBehavior: mapToProtocolProfileBehavior(postman.NormalizeProtocolProfileBehavior(itemMap["protocolProfileBehavior"])),
 	}
 
@@ -272,6 +276,9 @@ func MergeDocumentIntoCollection(doc *Document, baseRaw map[string]any) map[stri
 		delete(out, "protocolProfileBehavior")
 	}
 
+	// collection.event 更新
+	mergeEventField(out, doc.Collection.Scripts)
+
 	// [[folder]] メタデータマップ
 	folderMetaByPath := make(map[string]Folder)
 	for _, f := range doc.Folders {
@@ -356,6 +363,7 @@ func buildMergedItem(r Request, orig *indexedItem) map[string]any {
 
 	itemMap["name"] = r.Name
 	updateDescriptionField(itemMap, r.Description)
+	mergeEventField(itemMap, r.Scripts)
 
 	// request オブジェクトの取得と更新
 	var reqMap map[string]any
@@ -437,9 +445,15 @@ func buildMergedItem(r Request, orig *indexedItem) map[string]any {
 		delete(reqMap, "body")
 	}
 
+	origItemPPB := itemMap["protocolProfileBehavior"]
+	if origItemPPB == nil {
+		origItemPPB = reqMap["protocolProfileBehavior"]
+	}
+	delete(reqMap, "protocolProfileBehavior")
+
 	itemMap["request"] = reqMap
 
-	if mergedItemPPB := postman.MergeProtocolProfileBehavior(itemMap["protocolProfileBehavior"], ppbToPostmanMap(r.ProtocolProfileBehavior)); len(mergedItemPPB) > 0 {
+	if mergedItemPPB := postman.MergeProtocolProfileBehavior(origItemPPB, ppbToPostmanMap(r.ProtocolProfileBehavior)); len(mergedItemPPB) > 0 {
 		itemMap["protocolProfileBehavior"] = mergedItemPPB
 	} else {
 		delete(itemMap, "protocolProfileBehavior")
@@ -508,6 +522,36 @@ func buildPostmanBody(b *Body) map[string]any {
 		}
 	}
 	return out
+}
+
+func scriptsFromEvents(v any) *Scripts {
+	pre, test := postman.NormalizeEvents(v)
+	if pre == "" && test == "" {
+		return nil
+	}
+	return &Scripts{
+		PreRequest: pre,
+		Test:       test,
+	}
+}
+
+func mergeEventField(obj map[string]any, s *Scripts) {
+	var pre, test string
+	if s != nil {
+		pre = s.PreRequest
+		test = s.Test
+	}
+	if pre == "" && test == "" {
+		if _, hasOrig := obj["event"]; !hasOrig {
+			return
+		}
+	}
+	merged := postman.MergeEvents(obj["event"], pre, test)
+	if len(merged) > 0 {
+		obj["event"] = merged
+	} else {
+		delete(obj, "event")
+	}
 }
 
 func updateDescriptionField(obj map[string]any, desc string) {
@@ -718,6 +762,8 @@ func (n *folderTreeNode) toPostmanItems(prefixParts []string, metaByPath map[str
 			} else {
 				delete(origMap, "auth")
 			}
+
+			mergeEventField(origMap, fm.Scripts)
 		}
 
 		var fPPB *ProtocolProfileBehavior

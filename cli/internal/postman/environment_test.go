@@ -224,7 +224,7 @@ func TestLoadGlobals(t *testing.T) {
 		}
 	})
 
-	t.Run("globals wrapper format and no local override", func(t *testing.T) {
+	t.Run("globals wrapper format and local override", func(t *testing.T) {
 		dir := t.TempDir()
 		gPath := filepath.Join(dir, "g.postman_globals.json")
 		localPath := filepath.Join(dir, "g.postman_globals.local.json")
@@ -236,13 +236,14 @@ func TestLoadGlobals(t *testing.T) {
     "_postman_variable_scope": "globals",
     "values": [
       { "key": "ua", "value": "v1" },
+      { "key": "keep", "value": "base" },
       { "key": "off", "value": "no", "enabled": false }
     ]
   }
 }`), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(localPath, []byte(`{"values":[{"key":"ua","value":"should-not-load"}]}`), 0o644); err != nil {
+		if err := os.WriteFile(localPath, []byte(`{"values":[{"key":"ua","value":"local-override"}]}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -254,8 +255,11 @@ func TestLoadGlobals(t *testing.T) {
 			t.Fatalf("unexpected globals wrapper metadata: %+v", g)
 		}
 		eff := g.EffectiveVars()
-		if eff["ua"].Value != "v1" {
-			t.Fatalf("LoadGlobals should not apply .local.json, got %q", eff["ua"].Value)
+		if eff["ua"].Value != "local-override" {
+			t.Fatalf("LoadGlobals should apply .local.json override, got %q", eff["ua"].Value)
+		}
+		if eff["keep"].Value != "base" {
+			t.Fatalf("non-overridden global var should be preserved, got %q", eff["keep"].Value)
 		}
 		if _, exists := eff["off"]; exists {
 			t.Fatal("disabled global variable should not be in EffectiveVars")

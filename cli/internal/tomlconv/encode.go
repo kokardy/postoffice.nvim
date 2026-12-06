@@ -18,6 +18,7 @@ func EncodeTOML(doc *Document) string {
 		doc.Collection.Version != "" ||
 		len(doc.Collection.Variables) > 0 ||
 		(doc.Collection.Auth != nil && doc.Collection.Auth.Type != "") ||
+		hasScripts(doc.Collection.Scripts) ||
 		!isEmptyPPB(doc.Collection.ProtocolProfileBehavior)
 
 	if hasColMeta {
@@ -42,6 +43,7 @@ func EncodeTOML(doc *Document) string {
 		if !isEmptyPPB(doc.Collection.ProtocolProfileBehavior) {
 			writeProtocolProfileBehavior(&b, "collection.protocol_profile_behavior", doc.Collection.ProtocolProfileBehavior)
 		}
+		writeScriptsSection(&b, "collection.scripts", doc.Collection.Scripts)
 		needBlank = true
 	}
 
@@ -69,6 +71,7 @@ func EncodeTOML(doc *Document) string {
 		if !isEmptyPPB(f.ProtocolProfileBehavior) {
 			writeProtocolProfileBehavior(&b, "folder.protocol_profile_behavior", f.ProtocolProfileBehavior)
 		}
+		writeScriptsSection(&b, "folder.scripts", f.Scripts)
 		needBlank = true
 	}
 
@@ -124,6 +127,7 @@ func EncodeTOML(doc *Document) string {
 		if !isEmptyPPB(r.ProtocolProfileBehavior) {
 			writeProtocolProfileBehavior(&b, "request.protocol_profile_behavior", r.ProtocolProfileBehavior)
 		}
+		writeScriptsSection(&b, "request.scripts", r.Scripts)
 
 		// サブテーブル記法のボディ
 		if r.HasBody && r.Body != nil && r.Body.Mode != "raw" {
@@ -165,6 +169,23 @@ func EncodeTOML(doc *Document) string {
 	}
 
 	return b.String()
+}
+
+func hasScripts(s *Scripts) bool {
+	return s != nil && (s.PreRequest != "" || s.Test != "")
+}
+
+func writeScriptsSection(b *strings.Builder, section string, s *Scripts) {
+	if !hasScripts(s) {
+		return
+	}
+	b.WriteString("\n[" + section + "]\n")
+	if s.PreRequest != "" {
+		writeMultilineOrString(b, "prerequest", s.PreRequest)
+	}
+	if s.Test != "" {
+		writeMultilineOrString(b, "test", s.Test)
+	}
 }
 
 func writeAuthFields(b *strings.Builder, a *Auth) {
@@ -305,6 +326,31 @@ func formatTOMLValue(val any) (string, bool) {
 			elems = append(elems, s)
 		}
 		return "[" + strings.Join(elems, ", ") + "]", true
+	case []map[string]any:
+		elems := make([]string, 0, len(v))
+		for _, item := range v {
+			s, ok := formatTOMLValue(item)
+			if !ok {
+				return "", false
+			}
+			elems = append(elems, s)
+		}
+		return "[" + strings.Join(elems, ", ") + "]", true
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		pairs := make([]string, 0, len(keys))
+		for _, k := range keys {
+			s, ok := formatTOMLValue(v[k])
+			if !ok {
+				continue
+			}
+			pairs = append(pairs, formatTOMLKey(k)+" = "+s)
+		}
+		return "{ " + strings.Join(pairs, ", ") + " }", true
 	default:
 		return strconv.Quote(fmt.Sprintf("%v", v)), true
 	}

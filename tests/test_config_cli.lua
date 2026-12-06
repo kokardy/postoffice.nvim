@@ -28,6 +28,7 @@ return h.suite("config & cli", function(ctx)
       headers = "2",
       request = "3",
       verbose = "4",
+      tests = "5",
       next_view = "<Tab>",
       prev_view = "<S-Tab>",
       save = "s",

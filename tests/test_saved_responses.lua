@@ -283,4 +283,154 @@ printf '{"id":"saved-1","name":"My Snapshot"}\n'
     assert.is_not_nil(cmds.PostofficeSaveResponse)
     assert.equals("?", cmds.PostofficeSaveResponse.nargs)
   end)
+
+  ctx.it("get_request_id handles tricky single-line triple quotes, quoted headers, and unicode escapes without treesitter", function()
+    local orig_get_parser = vim.treesitter.get_parser
+    local buf = make_buf({
+      "[collection]",
+      'name = "Tricky"',
+      "",
+      "[[request]]",
+      'query = "SELECT \'\'\'foo"',
+      'tags = ["[[request]]"]',
+      'id = "req-\\u0031"',
+      "",
+      '[["request"]]',
+      "id = 'req-quoted-header'",
+    })
+
+    -- Both with active parser (if installed) and parserless CI fallback
+    assert.equals("req-1", saved_responses.get_request_id(buf, 0))
+    assert.equals("req-quoted-header", saved_responses.get_request_id(buf, 1))
+
+    vim.treesitter.get_parser = function()
+      error("no parser")
+    end
+    local ok, err = pcall(function()
+      assert.equals("req-1", saved_responses.get_request_id(buf, 0))
+      assert.equals("req-quoted-header", saved_responses.get_request_id(buf, 1))
+    end)
+    vim.treesitter.get_parser = orig_get_parser
+    if not ok then
+      error(err)
+    end
+  end)
+
+  ctx.it("postoffice.run drops stale async response and preserves context cleanly on races", function()
+    local cli = require("postoffice.cli")
+    local postoffice = require("postoffice")
+    local orig_run_async = cli.run_async
+    local orig_get_buf = vim.api.nvim_get_current_buf
+
+    local callbacks = {}
+    cli.run_async = function(_, _, cb)
+      table.insert(callbacks, cb)
+    end
+    treesitter.get_request_index = function()
+      return 0, nil
+    end
+
+    local col1 = tmp_dir .. "/one.postman_collection.json"
+    local col2 = tmp_dir .. "/two.postman_collection.json"
+    h.write_file(col1, "{}\n")
+    h.write_file(col2, "{}\n")
+
+    local buf1 = make_buf({ "[[request]]", 'id = "r1"', 'url = "https://example.com/1"' }, col1)
+    local buf2 = make_buf({ "[[request]]", 'id = "r2"', 'url = "https://example.com/2"' }, col2)
+
+    local results = {}
+    vim.api.nvim_get_current_buf = function()
+      return buf1
+    end
+    postoffice.run(function(data, err)
+      results[1] = { data = data, err = err }
+    end)
+
+    vim.api.nvim_get_current_buf = function()
+      return buf2
+    end
+    postoffice.run(function(data, err)
+      results[2] = { data = data, err = err }
+    end)
+
+    -- Finish req 2 first, then req 1 late
+    callbacks[2]('{"status_code":200,"body":"second","headers":[],"request":{"headers":[]}}', nil)
+    callbacks[1]('{"status_code":200,"body":"first","headers":[],"request":{"headers":[]}}', nil)
+
+    vim.api.nvim_get_current_buf = orig_get_buf
+    cli.run_async = orig_run_async
+
+    assert.is_not_nil(results[2].data)
+    assert.equals("second", response._last_data.body)
+    assert.equals(col2, saved_responses._last_context.source_path)
+    assert.equals("r2", saved_responses._last_context.req_id)
+    assert.is_nil(results[1].data)
+    assert.contains("上書き", results[1].err)
+  end)
+
+  ctx.it("save_latest uses snapshotted _last_context and payload across buffer moves and vim.ui.input mutation", function()
+    local cli = require("postoffice.cli")
+    local orig_run_sync = cli.run_sync
+    local notifications = {}
+    vim.notify = function(msg, level)
+      table.insert(notifications, { msg = msg, level = level })
+    end
+
+    local col_path = tmp_dir .. "/snap.postman_collection.json"
+    h.write_file(col_path, "{}\n")
+    local other_col_buf = make_buf({
+      "[[request]]",
+      'id = "other-req"',
+      'url = "https://example.com/other"',
+    }, col_path)
+    treesitter.get_request_index = function()
+      return 0, nil
+    end
+
+    -- Standalone response (_last_context = nil) must fail even if current buffer is collection
+    response.show({
+      status_code = 200,
+      status_text = "200 OK",
+      body = "standalone",
+      headers = {},
+      request = { headers = {} },
+    })
+    saved_responses.set_last_context(nil)
+    saved_responses.save_latest(other_col_buf, "ShouldFail")
+    assert.contains("collection.json", notifications[#notifications].msg)
+
+    -- Snapshot survives mutation during vim.ui.input and ignores current buffer cursor/request
+    local recorded = {}
+    cli.run_sync = function(args, stdin_text)
+      recorded.args = table.concat(args, " ")
+      recorded.stdin = stdin_text
+      return '{"id":"ok"}', nil
+    end
+
+    response.show({
+      status_code = 201,
+      status_text = "201 Created",
+      body = "orig-body",
+      headers = {},
+      request = { method = "POST", url = "https://example.com/orig", headers = {} },
+    })
+    saved_responses.set_last_context({
+      source_path = col_path,
+      req_idx = 3,
+      req_id = "orig-req-id",
+    })
+    vim.ui.input = function(_, on_confirm)
+      response._last_data = nil
+      saved_responses.set_last_context(nil)
+      on_confirm("Snap Name")
+    end
+
+    saved_responses.save_latest(other_col_buf, nil)
+    cli.run_sync = orig_run_sync
+
+    assert.contains("--index 3", recorded.args)
+    assert.contains("--id orig-req-id", recorded.args)
+    local decoded = vim.json.decode(recorded.stdin)
+    assert.equals("orig-body", decoded.body)
+  end)
 end)

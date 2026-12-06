@@ -289,7 +289,10 @@ func TestProtocolProfileBehaviorRoundTripAndPreservation(t *testing.T) {
     "disabledSystemHeaders": {
       "user-agent": true
     },
-    "customCollectionFlag": "keep-me"
+    "customCollectionFlag": "keep-me",
+    "customRules": [
+      { "host": "example.com", "enabled": true }
+    ]
   },
   "item": [
     {
@@ -332,13 +335,14 @@ func TestProtocolProfileBehaviorRoundTripAndPreservation(t *testing.T) {
 		t.Fatalf("JSONToTOML failed: %v", err)
 	}
 
-	// canonical snake_case キーで出力されていること
+	// canonical snake_case キーおよびオブジェクト配列インラインテーブルが出力されていること
 	for _, want := range []string{
 		"[collection.protocol_profile_behavior]",
 		"follow_redirects = false",
 		"max_redirects = 3",
 		"strict_ssl = false",
 		`customCollectionFlag = "keep-me"`,
+		`customRules = [{ enabled = true, host = "example.com" }]`,
 		"[collection.protocol_profile_behavior.disabled_system_headers]",
 		"user-agent = true",
 		"[[folder]]",
@@ -363,6 +367,7 @@ func TestProtocolProfileBehaviorRoundTripAndPreservation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TOMLToJSON failed: %v", err)
 	}
+
 	var merged map[string]any
 	if err := json.Unmarshal(mergedBytes, &merged); err != nil {
 		t.Fatal(err)
@@ -377,6 +382,14 @@ func TestProtocolProfileBehaviorRoundTripAndPreservation(t *testing.T) {
 	}
 	if colPPB["customCollectionFlag"] != "keep-me" {
 		t.Fatalf("lost unknown collection PPB field: %v", colPPB)
+	}
+	rules, ok := colPPB["customRules"].([]any)
+	if !ok || len(rules) != 1 {
+		t.Fatalf("expected customRules object array preserved, got %#v", colPPB["customRules"])
+	}
+	rule0, ok := rules[0].(map[string]any)
+	if !ok || rule0["host"] != "example.com" || rule0["enabled"] != true {
+		t.Fatalf("expected customRules[0] object preserved, got %#v", rules[0])
 	}
 
 	items := merged["item"].([]any)
@@ -397,7 +410,7 @@ func TestProtocolProfileBehaviorRoundTripAndPreservation(t *testing.T) {
 	}
 }
 
-func TestParseTOMLProtocolProfileBehaviorCamelCaseAndDelete(t *testing.T) {
+func TestParseTOMLProtocolProfileBehaviorCamelCaseDeleteAndStrictValidation(t *testing.T) {
 	camelTOML := `
 [collection]
 name = "Camel PPB"
@@ -420,7 +433,9 @@ method = "GET"
 url = "https://example.com"
 
 [request.protocol_profile_behavior]
+followRedirects = true
 follow_redirects = false
+max_redirects = 0
 `
 	doc, err := ParseTOML(camelTOML)
 	if err != nil {
@@ -455,7 +470,16 @@ follow_redirects = false
 		t.Fatalf("Extra = %v", ppb.Extra)
 	}
 
-	// 元 JSON に未知キーがない状態で TOML 側から protocol_profile_behavior を削除すると JSON からも削除される
+	// snake_case と camelCase 混在時は決定的に snake_case が優先され、max_redirects = 0 も許容される
+	reqPPB := doc.Requests[0].ProtocolProfileBehavior
+	if reqPPB == nil || reqPPB.FollowRedirects == nil || *reqPPB.FollowRedirects != false {
+		t.Fatalf("expected deterministic snake_case precedence (false), got %+v", reqPPB)
+	}
+	if reqPPB.MaxRedirects == nil || *reqPPB.MaxRedirects != 0 {
+		t.Fatalf("expected max_redirects = 0 preserved, got %+v", reqPPB.MaxRedirects)
+	}
+
+	// 未知キーや request.protocolProfileBehavior を含んでいても TOML 側で削除すれば JSON からも削除されること
 	baseRaw := map[string]any{
 		"info": map[string]any{"name": "Test"},
 		"item": []any{
@@ -463,8 +487,15 @@ follow_redirects = false
 				"id": "r1",
 				"protocolProfileBehavior": map[string]any{
 					"followRedirects": false,
+					"customFlag":      "remove-me",
 				},
-				"request": map[string]any{"method": "GET", "url": "https://example.com"},
+				"request": map[string]any{
+					"method": "GET",
+					"url":    "https://example.com",
+					"protocolProfileBehavior": map[string]any{
+						"disableBodyPruning": true,
+					},
+				},
 			},
 		},
 	}
@@ -480,6 +511,309 @@ url = "https://example.com"
 	merged := MergeDocumentIntoCollection(docNoPPB, baseRaw)
 	req0 := merged["item"].([]any)[0].(map[string]any)
 	if _, exists := req0["protocolProfileBehavior"]; exists {
-		t.Fatalf("expected protocolProfileBehavior to be deleted when removed in TOML, got %v", req0["protocolProfileBehavior"])
+		t.Fatalf("expected item.protocolProfileBehavior to be deleted when removed in TOML, got %v", req0["protocolProfileBehavior"])
+	}
+	req0Inner := req0["request"].(map[string]any)
+	if _, exists := req0Inner["protocolProfileBehavior"]; exists {
+		t.Fatalf("expected request.protocolProfileBehavior to be cleaned up, got %v", req0Inner["protocolProfileBehavior"])
+	}
+
+	// 型不正・小数・負数の max_redirects は明確にエラーになること
+	for _, badTOML := range []string{
+		"[collection.protocol_profile_behavior]\nfollow_redirects = \"false\"\n",
+		"[collection.protocol_profile_behavior]\nmax_redirects = 3.9\n",
+		"[collection.protocol_profile_behavior]\nmax_redirects = -1\n",
+		"[collection.protocol_profile_behavior]\ndisabled_system_headers = \"user-agent\"\n",
+	} {
+		if _, err := ParseTOML(badTOML); err == nil {
+			t.Fatalf("expected ParseTOML error for invalid PPB TOML:\n%s", badTOML)
+		}
+	}
+}
+
+func TestAdvancedAuthRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	colPath := filepath.Join(dir, "adv_auth.postman_collection.json")
+
+	origJSON := `{
+  "info": {
+    "name": "Advanced Auth",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "id": "r-awsv4",
+      "name": "AWSv4",
+      "request": {
+        "method": "GET",
+        "url": "https://s3.amazonaws.com/bucket",
+        "auth": {
+          "type": "awsv4",
+          "awsv4": [
+            { "key": "accessKey", "value": "AKIA123", "type": "string" },
+            { "key": "secretKey", "value": "{{aws_secret}}", "type": "string" },
+            { "key": "addAuthDataToQuery", "value": true, "type": "boolean" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-oauth2",
+      "name": "OAuth2",
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.com/oauth2",
+        "auth": {
+          "type": "oauth2",
+          "oauth2": [
+            { "key": "accessToken", "value": "{{oauth2_tok}}", "type": "string" },
+            { "key": "addTokenTo", "value": "header", "type": "string" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-oauth1",
+      "name": "OAuth1",
+      "request": {
+        "method": "POST",
+        "url": "https://api.example.com/oauth1",
+        "auth": {
+          "type": "oauth1",
+          "oauth1": [
+            { "key": "consumerKey", "value": "ck", "type": "string" },
+            { "key": "addParamsToHeader", "value": true, "type": "boolean" },
+            { "key": "encodeOAuthSign", "value": false, "type": "boolean" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-digest",
+      "name": "Digest",
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.com/digest",
+        "auth": {
+          "type": "digest",
+          "digest": [
+            { "key": "username", "value": "u", "type": "string" },
+            { "key": "algorithm", "value": "SHA-256", "type": "string" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-ntlm",
+      "name": "NTLM",
+      "request": {
+        "method": "GET",
+        "url": "https://intranet.example.com/ntlm",
+        "auth": {
+          "type": "ntlm",
+          "ntlm": [
+            { "key": "username", "value": "jdoe", "type": "string" },
+            { "key": "domain", "value": "CORP", "type": "string" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-hawk",
+      "name": "Hawk",
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.com/hawk",
+        "auth": {
+          "type": "hawk",
+          "hawk": [
+            { "key": "authId", "value": "id1", "type": "string" },
+            { "key": "includePayloadHash", "value": true, "type": "boolean" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-edgegrid",
+      "name": "EdgeGrid",
+      "request": {
+        "method": "POST",
+        "url": "https://akaa.example.com/edge",
+        "auth": {
+          "type": "edgegrid",
+          "edgegrid": [
+            { "key": "accessToken", "value": "at1", "type": "string" },
+            { "key": "maxBody", "value": 131072, "type": "number" }
+          ]
+        }
+      }
+    }
+  ]
+}`
+	if err := os.WriteFile(colPath, []byte(origJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlText, err := JSONToTOML(colPath)
+	if err != nil {
+		t.Fatalf("JSONToTOML failed: %v", err)
+	}
+	for _, want := range []string{
+		`type = "awsv4"`,
+		`addAuthDataToQuery = "true"`,
+		`type = "oauth2"`,
+		`type = "oauth1"`,
+		`addParamsToHeader = "true"`,
+		`encodeOAuthSign = "false"`,
+		`type = "digest"`,
+		`type = "ntlm"`,
+		`type = "hawk"`,
+		`includePayloadHash = "true"`,
+		`type = "edgegrid"`,
+		`maxBody = "131072"`,
+	} {
+		if !strings.Contains(tomlText, want) {
+			t.Fatalf("expected %q in TOML:\n%s", want, tomlText)
+		}
+	}
+
+	mergedBytes, err := TOMLToJSON(tomlText, colPath)
+	if err != nil {
+		t.Fatalf("TOMLToJSON failed: %v", err)
+	}
+
+	var merged map[string]any
+	if err := json.Unmarshal(mergedBytes, &merged); err != nil {
+		t.Fatalf("invalid merged JSON: %v", err)
+	}
+	items := merged["item"].([]any)
+	if len(items) != 7 {
+		t.Fatalf("expected 7 items, got %d", len(items))
+	}
+	// EdgeGrid maxBody と OAuth1 addParamsToHeader が保持されていること
+	oauth1Req := items[2].(map[string]any)["request"].(map[string]any)
+	oauth1Auth := oauth1Req["auth"].(map[string]any)
+	if oauth1Auth["type"] != "oauth1" {
+		t.Fatalf("unexpected oauth1 auth: %v", oauth1Auth)
+	}
+	edgeReq := items[6].(map[string]any)["request"].(map[string]any)
+	edgeAuth := edgeReq["auth"].(map[string]any)
+	edgeAttrs := edgeAuth["edgegrid"].([]any)
+	foundMaxBody := false
+	for _, elem := range edgeAttrs {
+		m := elem.(map[string]any)
+		if m["key"] == "maxBody" && m["value"] == "131072" {
+			foundMaxBody = true
+		}
+	}
+	if !foundMaxBody {
+		t.Fatalf("expected maxBody=131072 preserved in edgegrid attrs: %v", edgeAttrs)
+	}
+}
+
+func TestScriptsRoundTripAndNonDestructiveEvents(t *testing.T) {
+	dir := t.TempDir()
+	colPath := filepath.Join(dir, "scripts.postman_collection.json")
+
+	origJSON := `{
+  "info": {
+    "name": "Scripted API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "id": "col-pre-id",
+      "listen": "prerequest",
+      "script": {
+        "id": "col-sc-id",
+        "type": "text/javascript",
+        "exec": ["pm.collectionVariables.set('from_col', '1');", "console.log('col');"]
+      }
+    },
+    {
+      "listen": "test",
+      "disabled": true,
+      "script": { "exec": ["// disabled col test"] }
+    }
+  ],
+  "item": [
+    {
+      "name": "FolderOnlyScript",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": { "exec": ["pm.variables.set('from_folder', '2');"] }
+        }
+      ],
+      "item": [
+        {
+          "id": "r1",
+          "name": "Run",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('ok', function() {", "  pm.response.to.be.ok;", "});"] }
+            },
+            {
+              "listen": "custom_hook",
+              "script": { "exec": ["// keep me"] }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "https://example.com/ping"
+          }
+        }
+      ]
+    }
+  ]
+}`
+	if err := os.WriteFile(colPath, []byte(origJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlOut, err := JSONToTOML(colPath)
+	if err != nil {
+		t.Fatalf("JSONToTOML failed: %v", err)
+	}
+	for _, want := range []string{"[collection.scripts]", "[folder.scripts]", "[request.scripts]", "FolderOnlyScript"} {
+		if !strings.Contains(tomlOut, want) {
+			t.Fatalf("expected %q in TOML:\n%s", want, tomlOut)
+		}
+	}
+
+	// スクリプト編集 & 検証
+	edited := strings.Replace(tomlOut, "console.log('col');", "console.log('col-edited');", 1)
+	mergedBytes, err := TOMLToJSON(edited, colPath)
+	if err != nil {
+		t.Fatalf("TOMLToJSON failed: %v", err)
+	}
+
+	var merged map[string]any
+	if err := json.Unmarshal(mergedBytes, &merged); err != nil {
+		t.Fatal(err)
+	}
+
+	colEvents := merged["event"].([]any)
+	if len(colEvents) != 2 {
+		t.Fatalf("expected 2 col events (updated prerequest + disabled test), got %d", len(colEvents))
+	}
+	colPre := colEvents[0].(map[string]any)
+	if colPre["id"] != "col-pre-id" || colPre["script"].(map[string]any)["id"] != "col-sc-id" {
+		t.Fatalf("lost col event metadata: %+v", colPre)
+	}
+	colExec := colPre["script"].(map[string]any)["exec"].([]any)
+	if len(colExec) != 2 || colExec[1] != "console.log('col-edited');" {
+		t.Fatalf("unexpected col exec lines: %+v", colExec)
+	}
+
+	folder := merged["item"].([]any)[0].(map[string]any)
+	if len(folder["event"].([]any)) != 1 {
+		t.Fatalf("expected folder event preserved")
+	}
+	reqItem := folder["item"].([]any)[0].(map[string]any)
+	reqEvents := reqItem["event"].([]any)
+	if len(reqEvents) != 2 {
+		t.Fatalf("expected custom_hook + test preserved, got %d", len(reqEvents))
 	}
 }
