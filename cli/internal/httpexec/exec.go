@@ -22,6 +22,7 @@ import (
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/auth"
 	"github.com/kokardy/postoffice.nvim/cli/internal/postman"
+	"github.com/kokardy/postoffice.nvim/cli/internal/script"
 	"github.com/kokardy/postoffice.nvim/cli/internal/tomlconv"
 	"github.com/kokardy/postoffice.nvim/cli/internal/vars"
 )
@@ -33,6 +34,8 @@ type Options struct {
 	Index       int
 	EnvPath     string
 	GlobalsPath string
+	SourcePath  string
+	StateDir    string
 	BaseDir     string
 	TimeoutMS   int
 	Insecure    bool
@@ -86,23 +89,35 @@ type RequestSummary struct {
 
 // RunResult は `postoffice run` が stdout に返す JSON 構造。
 type RunResult struct {
-	StatusCode  int            `json:"status_code"`
-	StatusText  string         `json:"status_text"`
-	Proto       string         `json:"proto"`
-	DurationMS  int64          `json:"duration_ms"`
-	Timings     Timings        `json:"timings"`
-	SizeBytes   int            `json:"size_bytes"`
-	ContentType string         `json:"content_type"`
-	Headers     []KV           `json:"headers"`
-	Body        string         `json:"body"`
-	IsBinary    bool           `json:"is_binary"`
-	Request     RequestSummary `json:"request"`
-	Verbose     string         `json:"verbose"`
-	Warnings    []string       `json:"warnings"`
+	StatusCode   int                 `json:"status_code"`
+	StatusText   string              `json:"status_text"`
+	Proto        string              `json:"proto"`
+	DurationMS   int64               `json:"duration_ms"`
+	Timings      Timings             `json:"timings"`
+	SizeBytes    int                 `json:"size_bytes"`
+	ContentType  string              `json:"content_type"`
+	Headers      []KV                `json:"headers"`
+	Body         string              `json:"body"`
+	IsBinary     bool                `json:"is_binary"`
+	Request      RequestSummary      `json:"request"`
+	Verbose      string              `json:"verbose"`
+	Warnings     []string            `json:"warnings"`
+	Tests        []script.TestResult `json:"tests,omitempty"`
+	ConsoleLogs  []script.ConsoleLog `json:"console_logs,omitempty"`
+	ScriptErrors []string            `json:"script_errors,omitempty"`
 }
 
-// ResolveRequest は TOML テキストと指定インデックスから実行可能なリクエストを組み立てる。
-func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
+type executionContext struct {
+	doc           *tomlconv.Document
+	req           tomlconv.Request
+	folderAuths   []*auth.Config
+	folderScripts []*tomlconv.Scripts
+	resolver      *vars.Resolver
+	baseDir       string
+	stateKey      string
+}
+
+func loadExecutionContext(tomlText string, opts Options) (*executionContext, error) {
 	doc, err := tomlconv.ParseTOML(tomlText)
 	if err != nil {
 		return nil, err
@@ -126,9 +141,20 @@ func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
 		}
 	}
 
+	baseDir := opts.BaseDir
+	if baseDir == "" {
+		baseDir, _ = os.Getwd()
+	}
+
+	stateKey := postman.CollectionStateKey(opts.SourcePath, baseDir, doc.Collection.Name)
+	colState, err := postman.LoadCollectionState(opts.StateDir, stateKey)
+	if err != nil {
+		return nil, err
+	}
+
 	req := doc.Requests[opts.Index]
 
-	// フォルダ階層（外->内）の変数と認証を収集
+	// フォルダ階層（外->内）の変数・認証・スクリプトを収集
 	colVars := kvEntriesToMap(doc.Collection.Variables)
 	folderByPath := make(map[string]tomlconv.Folder, len(doc.Folders))
 	for _, f := range doc.Folders {
@@ -136,6 +162,7 @@ func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
 	}
 	var folderVars []map[string]string
 	var folderAuths []*auth.Config
+	var folderScripts []*tomlconv.Scripts
 	parts := tomlconv.SplitFolderPath(req.Folder)
 	for i := 1; i <= len(parts); i++ {
 		prefixPath := tomlconv.JoinFolderPath(parts[:i])
@@ -144,11 +171,34 @@ func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
 				folderVars = append(folderVars, kvEntriesToMap(f.Variables))
 			}
 			folderAuths = append(folderAuths, toAuthConfig(f.Auth))
+			folderScripts = append(folderScripts, f.Scripts)
 		}
 	}
 
 	resolver := vars.NewResolver(globals, colVars, folderVars, env)
+	resolver.ApplyCollectionState(colState)
 
+	return &executionContext{
+		doc:           doc,
+		req:           req,
+		folderAuths:   folderAuths,
+		folderScripts: folderScripts,
+		resolver:      resolver,
+		baseDir:       baseDir,
+		stateKey:      stateKey,
+	}, nil
+}
+
+// ResolveRequest は TOML テキストと指定インデックスから実行可能なリクエストを組み立てる。
+func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
+	ctx, err := loadExecutionContext(tomlText, opts)
+	if err != nil {
+		return nil, err
+	}
+	return resolveFromContext(ctx.doc, ctx.req, ctx.folderAuths, ctx.resolver, ctx.baseDir)
+}
+
+func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuths []*auth.Config, resolver *vars.Resolver, baseDir string) (*ResolvedRequest, error) {
 	// 認証の継承解決
 	effAuth := auth.ResolveEffective(toAuthConfig(req.Auth), folderAuths, toAuthConfig(doc.Collection.Auth))
 	appliedAuth, err := auth.Apply(effAuth, resolver)
@@ -201,11 +251,6 @@ func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
 	}
 	if appliedAuth != nil && appliedAuth.HeaderKey != "" && !hasHeader(appliedAuth.HeaderKey) {
 		headers = append(headers, KV{Key: appliedAuth.HeaderKey, Value: appliedAuth.HeaderValue})
-	}
-
-	baseDir := opts.BaseDir
-	if baseDir == "" {
-		baseDir, _ = os.Getwd()
 	}
 
 	out := &ResolvedRequest{
@@ -291,9 +336,39 @@ func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
 	return out, nil
 }
 
-// Execute は HTTP リクエストを実行し、レスポンスおよび curl -v 相当トレースを返す。
+// Execute は prerequest / HTTP リクエスト / test スクリプトを実行し、変数永続化と RunResult 構築を行う。
 func Execute(tomlText string, opts Options) (*RunResult, error) {
-	resolved, err := ResolveRequest(tomlText, opts)
+	execCtx, err := loadExecutionContext(tomlText, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	reqCopy := execCtx.req
+	preScripts := collectPhaseScripts(execCtx.doc.Collection.Scripts, execCtx.folderScripts, reqCopy.Scripts, true)
+
+	var allTests []script.TestResult
+	var allLogs []script.ConsoleLog
+	var allScriptErrs []string
+
+	if len(preScripts) > 0 {
+		reqState := buildScriptRequestState(reqCopy)
+		preRunner := script.NewRunner(script.RunOptions{
+			EventName:   "prerequest",
+			RequestName: reqCopy.Name,
+			RequestID:   reqCopy.ID,
+			Resolver:    execCtx.resolver,
+			Request:     reqState,
+		})
+		for _, code := range preScripts {
+			preRunner.Run(code)
+		}
+		applyScriptRequestMutations(&reqCopy, reqState)
+		allTests = append(allTests, preRunner.Tests...)
+		allLogs = append(allLogs, preRunner.MaskedConsoleLogs()...)
+		allScriptErrs = append(allScriptErrs, preRunner.MaskedScriptErrors()...)
+	}
+
+	resolved, err := resolveFromContext(execCtx.doc, reqCopy, execCtx.folderAuths, execCtx.resolver, execCtx.baseDir)
 	if err != nil {
 		return nil, err
 	}
@@ -481,6 +556,70 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		summaryBody = resolved.Resolver.Mask(summaryBody)
 	}
 
+	// test スクリプト実行 (Collection -> Folder -> Request)
+	testScripts := collectPhaseScripts(execCtx.doc.Collection.Scripts, execCtx.folderScripts, reqCopy.Scripts, false)
+	if len(testScripts) > 0 {
+		respStatus := strings.TrimSpace(strings.TrimPrefix(resp.Status, fmt.Sprintf("%d", resp.StatusCode)))
+		if respStatus == "" {
+			respStatus = http.StatusText(resp.StatusCode)
+		}
+		scriptRespHeaders := make([]script.Header, 0, len(respHeaders))
+		for _, h := range respHeaders {
+			scriptRespHeaders = append(scriptRespHeaders, script.Header{Key: h.Key, Value: h.Value})
+		}
+		scriptReqHeaders := make([]script.Header, 0, len(execHeaders))
+		for _, h := range execHeaders {
+			scriptReqHeaders = append(scriptReqHeaders, script.Header{Key: h.Key, Value: h.Value})
+		}
+		testReqState := &script.RequestState{
+			Method:   resolved.Method,
+			URL:      resolved.URL,
+			Headers:  scriptReqHeaders,
+			BodyMode: resolved.BodyMode,
+			BodyRaw:  resolved.RawBody,
+		}
+		testRunner := script.NewRunner(script.RunOptions{
+			EventName:   "test",
+			RequestName: reqCopy.Name,
+			RequestID:   reqCopy.ID,
+			Resolver:    execCtx.resolver,
+			Request:     testReqState,
+			Response: &script.ResponseInfo{
+				Code:         resp.StatusCode,
+				Status:       respStatus,
+				ResponseTime: timings.TotalMS,
+				ResponseSize: len(respBytes),
+				Headers:      scriptRespHeaders,
+				Body:         respBytes,
+			},
+		})
+		for _, code := range testScripts {
+			testRunner.Run(code)
+		}
+		allTests = append(allTests, testRunner.Tests...)
+		allLogs = append(allLogs, testRunner.MaskedConsoleLogs()...)
+		allScriptErrs = append(allScriptErrs, testRunner.MaskedScriptErrors()...)
+	}
+
+	// Current Value ローカル永続化
+	if err := postman.SaveLocalOverride(opts.EnvPath, execCtx.resolver.DirtyEnv()); err != nil {
+		return nil, err
+	}
+	if err := postman.SaveLocalOverride(opts.GlobalsPath, execCtx.resolver.DirtyGlobals()); err != nil {
+		return nil, err
+	}
+	if err := postman.SaveCollectionState(opts.StateDir, execCtx.stateKey, execCtx.resolver.DirtyCollection()); err != nil {
+		return nil, err
+	}
+
+	// prerequest 中に増えた secret 値も確実にマスクされるよう、ここで再度 Mask 適用
+	for i := range allLogs {
+		allLogs[i].Message = execCtx.resolver.Mask(allLogs[i].Message)
+	}
+	for i := range allScriptErrs {
+		allScriptErrs[i] = execCtx.resolver.Mask(allScriptErrs[i])
+	}
+
 	return &RunResult{
 		StatusCode:  resp.StatusCode,
 		StatusText:  resp.Status,
@@ -498,9 +637,93 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 			Headers: maskedHeaders,
 			Body:    summaryBody,
 		},
-		Verbose:  tl.String(),
-		Warnings: resolved.Warnings,
+		Verbose:      tl.String(),
+		Warnings:     execCtx.resolver.Warnings(),
+		Tests:        allTests,
+		ConsoleLogs:  allLogs,
+		ScriptErrors: allScriptErrs,
 	}, nil
+}
+
+func collectPhaseScripts(col *tomlconv.Scripts, folders []*tomlconv.Scripts, req *tomlconv.Scripts, isPre bool) []string {
+	var out []string
+	pick := func(s *tomlconv.Scripts) {
+		if s == nil {
+			return
+		}
+		code := s.Test
+		if isPre {
+			code = s.PreRequest
+		}
+		if strings.TrimSpace(code) != "" {
+			out = append(out, code)
+		}
+	}
+	pick(col)
+	for _, f := range folders {
+		pick(f)
+	}
+	pick(req)
+	return out
+}
+
+func buildScriptRequestState(req tomlconv.Request) *script.RequestState {
+	headers := make([]script.Header, 0, len(req.Headers))
+	for _, h := range req.Headers {
+		if h.Disabled {
+			continue
+		}
+		headers = append(headers, script.Header{Key: h.Key, Value: h.Value})
+	}
+	var bodyMode, bodyRaw string
+	if req.HasBody && req.Body != nil {
+		bodyMode = req.Body.Mode
+		bodyRaw = req.Body.Raw
+	}
+	return &script.RequestState{
+		Method:   req.Method,
+		URL:      req.URL,
+		Headers:  headers,
+		BodyMode: bodyMode,
+		BodyRaw:  bodyRaw,
+	}
+}
+
+func applyScriptRequestMutations(req *tomlconv.Request, state *script.RequestState) {
+	if state == nil {
+		return
+	}
+	if state.Method != "" {
+		req.Method = state.Method
+	}
+	req.URL = state.URL
+
+	newHeaders := make([]tomlconv.KVEntry, 0, len(state.Headers))
+	for _, h := range state.Headers {
+		newHeaders = append(newHeaders, tomlconv.KVEntry{Key: h.Key, Value: h.Value})
+	}
+	req.Headers = newHeaders
+
+	if req.HasBody && req.Body != nil {
+		if state.BodyMode != req.Body.Mode || state.BodyRaw != req.Body.Raw {
+			b := *req.Body
+			if state.BodyMode != "" {
+				b.Mode = state.BodyMode
+			}
+			b.Raw = state.BodyRaw
+			req.Body = &b
+		}
+	} else if state.BodyRaw != "" || state.BodyMode != "" {
+		mode := state.BodyMode
+		if mode == "" {
+			mode = "raw"
+		}
+		req.HasBody = true
+		req.Body = &tomlconv.Body{
+			Mode: mode,
+			Raw:  state.BodyRaw,
+		}
+	}
 }
 
 func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string, preview string, isBinary bool, err error) {

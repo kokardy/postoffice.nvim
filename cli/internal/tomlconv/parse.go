@@ -35,12 +35,18 @@ type rawDocument struct {
 	Request    []rawRequest   `toml:"request"`
 }
 
+type rawScripts struct {
+	PreRequest string `toml:"prerequest"`
+	Test       string `toml:"test"`
+}
+
 type rawCollection struct {
 	Name        string         `toml:"name"`
 	Description string         `toml:"description"`
 	Version     string         `toml:"version"`
 	Variables   map[string]any `toml:"variables"`
 	Auth        map[string]any `toml:"auth"`
+	Scripts     *rawScripts    `toml:"scripts"`
 }
 
 type rawFolder struct {
@@ -49,6 +55,7 @@ type rawFolder struct {
 	Description string         `toml:"description"`
 	Variables   map[string]any `toml:"variables"`
 	Auth        map[string]any `toml:"auth"`
+	Scripts     *rawScripts    `toml:"scripts"`
 }
 
 type rawRequest struct {
@@ -62,6 +69,7 @@ type rawRequest struct {
 	Query         map[string]any `toml:"query"`
 	PathVariables map[string]any `toml:"path_variables"`
 	Auth          map[string]any `toml:"auth"`
+	Scripts       *rawScripts    `toml:"scripts"`
 	BodyType      string         `toml:"body_type"`
 	Body          any            `toml:"body"`
 }
@@ -98,6 +106,7 @@ func ParseTOML(text string) (*Document, error) {
 			Version:     raw.Collection.Version,
 			Variables:   buildKVEntries(raw.Collection.Variables, orderedSubKeys(meta, "collection.variables"), disabledMap["collection.variables"]),
 			Auth:        parseAuthMap(raw.Collection.Auth),
+			Scripts:     parseScripts(raw.Collection.Scripts),
 		}
 	}
 
@@ -112,6 +121,7 @@ func ParseTOML(text string) (*Document, error) {
 			Description: rf.Description,
 			Variables:   buildKVEntries(rf.Variables, orderedArraySubKeys(meta, "folder", i, "variables"), disabledMap[secKey]),
 			Auth:        parseAuthMap(rf.Auth),
+			Scripts:     parseScripts(rf.Scripts),
 		})
 	}
 
@@ -139,6 +149,7 @@ func ParseTOML(text string) (*Document, error) {
 			Query:         buildKVEntries(rr.Query, orderedArraySubKeys(meta, "request", i, "query"), disabledMap[queryKey]),
 			PathVariables: buildKVEntries(rr.PathVariables, orderedArraySubKeys(meta, "request", i, "path_variables"), nil),
 			Auth:          parseAuthMap(rr.Auth),
+			Scripts:       parseScripts(rr.Scripts),
 		}
 
 		body, hasBody, err := parseRequestBody(i, rr.BodyType, rr.Body, disabledMap[bodyFieldsKey])
@@ -225,6 +236,16 @@ func parseFormField(m map[string]any) FormField {
 		File:        postman.ExtractString(m["file"]),
 		ContentType: postman.ExtractString(m["content_type"]),
 		Disabled:    postman.ExtractBool(m["disabled"]),
+	}
+}
+
+func parseScripts(rs *rawScripts) *Scripts {
+	if rs == nil || (rs.PreRequest == "" && rs.Test == "") {
+		return nil
+	}
+	return &Scripts{
+		PreRequest: rs.PreRequest,
+		Test:       rs.Test,
 	}
 }
 

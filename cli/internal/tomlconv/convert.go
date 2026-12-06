@@ -40,6 +40,7 @@ func CollectionRawToDocument(raw map[string]any) *Document {
 	if a := postman.NormalizeAuth(raw["auth"]); a != nil {
 		doc.Collection.Auth = &Auth{Type: a.Type, Params: a.Params}
 	}
+	doc.Collection.Scripts = scriptsFromEvents(raw["event"])
 
 	if items, ok := postman.AsSlice(raw["item"]); ok {
 		walkCollectionItems(items, nil, nil, doc)
@@ -69,12 +70,14 @@ func walkCollectionItems(items []any, folderParts []string, indexPath []int, doc
 			fDesc := postman.ExtractDescription(m["description"])
 			fVars := postman.NormalizeVariables(m["variable"])
 			fAuth := postman.NormalizeAuth(m["auth"])
+			fScripts := scriptsFromEvents(m["event"])
 
-			if fID != "" || fDesc != "" || len(fVars) > 0 || fAuth != nil {
+			if fID != "" || fDesc != "" || len(fVars) > 0 || fAuth != nil || fScripts != nil {
 				folder := Folder{
 					Path:        folderPath,
 					ID:          fID,
 					Description: fDesc,
+					Scripts:     fScripts,
 				}
 				for _, v := range fVars {
 					folder.Variables = append(folder.Variables, KVEntry{
@@ -111,6 +114,7 @@ func convertRawItemToRequest(itemMap map[string]any, folderParts []string, curId
 		Folder:      JoinFolderPath(folderParts),
 		Description: postman.ExtractDescription(itemMap["description"]),
 		Method:      "GET",
+		Scripts:     scriptsFromEvents(itemMap["event"]),
 	}
 
 	rawReqVal := itemMap["request"]
@@ -258,6 +262,9 @@ func MergeDocumentIntoCollection(doc *Document, baseRaw map[string]any) map[stri
 		delete(out, "auth")
 	}
 
+	// collection.event 更新
+	mergeEventField(out, doc.Collection.Scripts)
+
 	// [[folder]] メタデータマップ
 	folderMetaByPath := make(map[string]Folder)
 	for _, f := range doc.Folders {
@@ -342,6 +349,7 @@ func buildMergedItem(r Request, orig *indexedItem) map[string]any {
 
 	itemMap["name"] = r.Name
 	updateDescriptionField(itemMap, r.Description)
+	mergeEventField(itemMap, r.Scripts)
 
 	// request オブジェクトの取得と更新
 	var reqMap map[string]any
@@ -488,6 +496,36 @@ func buildPostmanBody(b *Body) map[string]any {
 		}
 	}
 	return out
+}
+
+func scriptsFromEvents(v any) *Scripts {
+	pre, test := postman.NormalizeEvents(v)
+	if pre == "" && test == "" {
+		return nil
+	}
+	return &Scripts{
+		PreRequest: pre,
+		Test:       test,
+	}
+}
+
+func mergeEventField(obj map[string]any, s *Scripts) {
+	var pre, test string
+	if s != nil {
+		pre = s.PreRequest
+		test = s.Test
+	}
+	if pre == "" && test == "" {
+		if _, hasOrig := obj["event"]; !hasOrig {
+			return
+		}
+	}
+	merged := postman.MergeEvents(obj["event"], pre, test)
+	if len(merged) > 0 {
+		obj["event"] = merged
+	} else {
+		delete(obj, "event")
+	}
 }
 
 func updateDescriptionField(obj map[string]any, desc string) {
@@ -659,6 +697,8 @@ func (n *folderTreeNode) toPostmanItems(prefixParts []string, metaByPath map[str
 			} else {
 				delete(origMap, "auth")
 			}
+
+			mergeEventField(origMap, fm.Scripts)
 		}
 
 		origMap["item"] = child.toPostmanItems(nextParts, metaByPath, origByPath, origByID)

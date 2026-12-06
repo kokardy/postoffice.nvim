@@ -190,3 +190,173 @@ url = "` + srv.URL + `/start"
 		t.Fatalf("expected TLS and redirect trace in verbose:\n%s", res.Verbose)
 	}
 }
+
+func TestExecuteScriptsOrderMutationPersistenceAndSecretMasking(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != "POST" {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.Path != "/mutated" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Trace", r.Header.Get("X-Order"))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"order":   r.Header.Get("X-Order"),
+			"dyn":     r.Header.Get("X-Dyn"),
+			"body":    string(body),
+			"nextVal": "persisted-from-test",
+		})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "dev.postman_environment.json")
+	globalsPath := filepath.Join(dir, "team.postman_globals.json")
+	sourcePath := filepath.Join(dir, "api.postman_collection.json")
+	stateDir := filepath.Join(dir, "state")
+
+	if err := os.WriteFile(envPath, []byte(`{
+  "name": "Dev",
+  "values": [
+    { "key": "base_url", "value": "`+srv.URL+`" },
+    { "key": "api_secret", "value": "top-secret-value-99", "type": "secret" },
+    { "key": "run_count", "value": "0" }
+  ]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalsPath, []byte(`{
+  "name": "Globals",
+  "values": [
+    { "key": "g_step", "value": "init" }
+  ]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlText := `
+[collection]
+name = "Scripted Collection"
+
+[collection.variables]
+col_counter = "0"
+
+[collection.scripts]
+prerequest = '''
+pm.variables.set("order", "C");
+pm.collectionVariables.set("col_counter", String(Number(pm.collectionVariables.get("col_counter")) + 1));
+'''
+test = '''
+pm.variables.set("test_order", "C");
+'''
+
+[[folder]]
+path = "Auth"
+
+[folder.scripts]
+prerequest = '''
+pm.variables.set("order", pm.variables.get("order") + ">F");
+'''
+test = '''
+pm.variables.set("test_order", pm.variables.get("test_order") + ">F");
+'''
+
+[[request]]
+name = "Mutate and Persist"
+folder = "Auth"
+method = "GET"
+url = "{{base_url}}/initial"
+
+[request.scripts]
+prerequest = '''
+var ord = pm.variables.get("order") + ">R";
+pm.request.method = "POST";
+pm.request.url = "{{base_url}}/mutated";
+pm.request.headers.upsert({ key: "X-Order", value: ord });
+pm.request.headers.upsert({ key: "X-Dyn", value: "{{dyn_var}}" });
+pm.request.body.raw = "hello-script-body";
+pm.environment.set("dyn_var", "from-pre");
+console.log("pre secret:", pm.environment.get("api_secret"));
+'''
+test = '''
+var testOrder = pm.variables.get("test_order") + ">R";
+pm.test("status and order", function() {
+  pm.response.to.be.ok;
+  pm.response.to.have.status(200);
+  pm.response.to.have.jsonBody("order", "C>F>R");
+  pm.response.to.have.jsonBody("dyn", "from-pre");
+  pm.response.to.have.jsonBody("body", "hello-script-body");
+  pm.expect(testOrder).to.equal("C>F>R");
+});
+pm.environment.set("run_count", pm.response.json().nextVal);
+pm.globals.set("g_step", "after-run-1");
+pm.collectionVariables.set("col_persisted", "yes");
+console.log("test secret:", pm.environment.get("api_secret"));
+'''
+
+[[request]]
+name = "Verify Persisted"
+method = "POST"
+url = "{{base_url}}/mutated"
+
+[request.scripts]
+test = '''
+pm.test("persisted values available on second run", function() {
+  pm.expect(pm.environment.get("run_count")).to.equal("persisted-from-test");
+  pm.expect(pm.globals.get("g_step")).to.equal("after-run-1");
+  pm.expect(pm.collectionVariables.get("col_persisted")).to.equal("yes");
+  pm.expect(pm.collectionVariables.get("col_counter")).to.equal("2");
+});
+'''
+`
+
+	opts0 := Options{
+		Index:       0,
+		EnvPath:     envPath,
+		GlobalsPath: globalsPath,
+		SourcePath:  sourcePath,
+		StateDir:    stateDir,
+	}
+	res1, err := Execute(tomlText, opts0)
+	if err != nil {
+		t.Fatalf("Execute #1 failed: %v", err)
+	}
+	if res1.StatusCode != 200 {
+		t.Fatalf("expected 200, got %d: %s", res1.StatusCode, res1.Body)
+	}
+	if len(res1.ScriptErrors) != 0 {
+		t.Fatalf("unexpected script errors: %v", res1.ScriptErrors)
+	}
+	if len(res1.Tests) != 1 || !res1.Tests[0].Passed {
+		t.Fatalf("expected 1 passing test, got %+v", res1.Tests)
+	}
+	if len(res1.ConsoleLogs) != 2 {
+		t.Fatalf("expected 2 console logs, got %+v", res1.ConsoleLogs)
+	}
+	for _, l := range res1.ConsoleLogs {
+		if strings.Contains(l.Message, "top-secret-value-99") {
+			t.Fatalf("secret leaked in console logs: %+v", l)
+		}
+		if !strings.Contains(l.Message, "********") {
+			t.Fatalf("expected masked secret in console logs: %+v", l)
+		}
+	}
+
+	// 2回目の実行で env/globals/collection state が永続化され読み込まれること
+	opts1 := opts0
+	opts1.Index = 1
+	res2, err := Execute(tomlText, opts1)
+	if err != nil {
+		t.Fatalf("Execute #2 failed: %v", err)
+	}
+	if len(res2.ScriptErrors) != 0 {
+		t.Fatalf("unexpected script errors on #2: %v", res2.ScriptErrors)
+	}
+	if len(res2.Tests) != 1 || !res2.Tests[0].Passed {
+		t.Fatalf("expected persisted values test to pass, got %+v", res2.Tests)
+	}
+}
