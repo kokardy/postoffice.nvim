@@ -275,3 +275,184 @@ func TestParseTOMLSyntaxErrorLine(t *testing.T) {
 		})
 	}
 }
+
+func TestAdvancedAuthRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	colPath := filepath.Join(dir, "adv_auth.postman_collection.json")
+
+	origJSON := `{
+  "info": {
+    "name": "Advanced Auth",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "id": "r-awsv4",
+      "name": "AWSv4",
+      "request": {
+        "method": "GET",
+        "url": "https://s3.amazonaws.com/bucket",
+        "auth": {
+          "type": "awsv4",
+          "awsv4": [
+            { "key": "accessKey", "value": "AKIA123", "type": "string" },
+            { "key": "secretKey", "value": "{{aws_secret}}", "type": "string" },
+            { "key": "addAuthDataToQuery", "value": true, "type": "boolean" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-oauth2",
+      "name": "OAuth2",
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.com/oauth2",
+        "auth": {
+          "type": "oauth2",
+          "oauth2": [
+            { "key": "accessToken", "value": "{{oauth2_tok}}", "type": "string" },
+            { "key": "addTokenTo", "value": "header", "type": "string" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-oauth1",
+      "name": "OAuth1",
+      "request": {
+        "method": "POST",
+        "url": "https://api.example.com/oauth1",
+        "auth": {
+          "type": "oauth1",
+          "oauth1": [
+            { "key": "consumerKey", "value": "ck", "type": "string" },
+            { "key": "addParamsToHeader", "value": true, "type": "boolean" },
+            { "key": "encodeOAuthSign", "value": false, "type": "boolean" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-digest",
+      "name": "Digest",
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.com/digest",
+        "auth": {
+          "type": "digest",
+          "digest": [
+            { "key": "username", "value": "u", "type": "string" },
+            { "key": "algorithm", "value": "SHA-256", "type": "string" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-ntlm",
+      "name": "NTLM",
+      "request": {
+        "method": "GET",
+        "url": "https://intranet.example.com/ntlm",
+        "auth": {
+          "type": "ntlm",
+          "ntlm": [
+            { "key": "username", "value": "jdoe", "type": "string" },
+            { "key": "domain", "value": "CORP", "type": "string" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-hawk",
+      "name": "Hawk",
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.com/hawk",
+        "auth": {
+          "type": "hawk",
+          "hawk": [
+            { "key": "authId", "value": "id1", "type": "string" },
+            { "key": "includePayloadHash", "value": true, "type": "boolean" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "r-edgegrid",
+      "name": "EdgeGrid",
+      "request": {
+        "method": "POST",
+        "url": "https://akaa.example.com/edge",
+        "auth": {
+          "type": "edgegrid",
+          "edgegrid": [
+            { "key": "accessToken", "value": "at1", "type": "string" },
+            { "key": "maxBody", "value": 131072, "type": "number" }
+          ]
+        }
+      }
+    }
+  ]
+}`
+
+	if err := os.WriteFile(colPath, []byte(origJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlText, err := JSONToTOML(colPath)
+	if err != nil {
+		t.Fatalf("JSONToTOML failed: %v", err)
+	}
+	for _, want := range []string{
+		`type = "awsv4"`,
+		`addAuthDataToQuery = "true"`,
+		`type = "oauth2"`,
+		`type = "oauth1"`,
+		`addParamsToHeader = "true"`,
+		`encodeOAuthSign = "false"`,
+		`type = "digest"`,
+		`type = "ntlm"`,
+		`type = "hawk"`,
+		`includePayloadHash = "true"`,
+		`type = "edgegrid"`,
+		`maxBody = "131072"`,
+	} {
+		if !strings.Contains(tomlText, want) {
+			t.Fatalf("expected %q in TOML:\n%s", want, tomlText)
+		}
+	}
+
+	mergedBytes, err := TOMLToJSON(tomlText, colPath)
+	if err != nil {
+		t.Fatalf("TOMLToJSON failed: %v", err)
+	}
+
+	var merged map[string]any
+	if err := json.Unmarshal(mergedBytes, &merged); err != nil {
+		t.Fatalf("invalid merged JSON: %v", err)
+	}
+	items := merged["item"].([]any)
+	if len(items) != 7 {
+		t.Fatalf("expected 7 items, got %d", len(items))
+	}
+	// EdgeGrid maxBody と OAuth1 addParamsToHeader が保持されていること
+	oauth1Req := items[2].(map[string]any)["request"].(map[string]any)
+	oauth1Auth := oauth1Req["auth"].(map[string]any)
+	if oauth1Auth["type"] != "oauth1" {
+		t.Fatalf("unexpected oauth1 auth: %v", oauth1Auth)
+	}
+	edgeReq := items[6].(map[string]any)["request"].(map[string]any)
+	edgeAuth := edgeReq["auth"].(map[string]any)
+	edgeAttrs := edgeAuth["edgegrid"].([]any)
+	foundMaxBody := false
+	for _, elem := range edgeAttrs {
+		m := elem.(map[string]any)
+		if m["key"] == "maxBody" && m["value"] == "131072" {
+			foundMaxBody = true
+		}
+	}
+	if !foundMaxBody {
+		t.Fatalf("expected maxBody=131072 preserved in edgegrid attrs: %v", edgeAttrs)
+	}
+}

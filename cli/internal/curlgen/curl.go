@@ -20,6 +20,13 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 		}
 		return resolved.Resolver.Mask(s)
 	}
+	expand := func(s string) string {
+		if resolved.Resolver == nil {
+			return s
+		}
+		v, _ := resolved.Resolver.Expand(s)
+		return v
+	}
 
 	var parts []string
 	parts = append(parts, "curl")
@@ -34,6 +41,44 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 	}
 	if method != "GET" || resolved.BodyMode != "" {
 		parts = append(parts, "-X "+shellQuote(method))
+	}
+
+	if resolved.EffectiveAuth != nil {
+		switch strings.ToLower(strings.TrimSpace(resolved.EffectiveAuth.Type)) {
+		case "digest":
+			if resolved.AppliedAuth == nil {
+				user := expand(resolved.EffectiveAuth.Params["username"])
+				pass := expand(resolved.EffectiveAuth.Params["password"])
+				if user != "" || pass != "" {
+					passOut := pass
+					if maskSecrets && passOut != "" {
+						passOut = "********"
+					}
+					parts = append(parts, "--digest", "-u "+shellQuote(mask(user)+":"+passOut))
+				}
+			}
+		case "ntlm":
+			user := expand(resolved.EffectiveAuth.Params["username"])
+			pass := expand(resolved.EffectiveAuth.Params["password"])
+			domain := expand(resolved.EffectiveAuth.Params["domain"])
+			if domain == "" {
+				if idx := strings.Index(user, `\`); idx > 0 {
+					domain = user[:idx]
+					user = user[idx+1:]
+				}
+			}
+			if user != "" || pass != "" || domain != "" {
+				userOut := mask(user)
+				if domain != "" {
+					userOut = mask(domain) + `\` + userOut
+				}
+				passOut := pass
+				if maskSecrets && passOut != "" {
+					passOut = "********"
+				}
+				parts = append(parts, "--ntlm", "-u "+shellQuote(userOut+":"+passOut))
+			}
+		}
 	}
 
 	for _, h := range resolved.Headers {

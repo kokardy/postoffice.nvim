@@ -1,8 +1,12 @@
 package auth
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/vars"
 )
@@ -11,6 +15,55 @@ import (
 type Config struct {
 	Type   string
 	Params map[string]string
+}
+
+// HeaderKV は認証処理によって生成される HTTP ヘッダのキー・値ペアを表す。
+type HeaderKV struct {
+	Key   string
+	Value string
+}
+
+// QueryKV は認証処理によって生成される URL クエリパラメータのキー・値ペアを表す。
+type QueryKV struct {
+	Key   string
+	Value string
+}
+
+// RequestContext は署名・トークン生成時に参照するリクエストコンテキストを表す。
+type RequestContext struct {
+	Method  string
+	URL     string
+	Headers []HeaderKV
+	Body    []byte
+	Now     func() time.Time
+	Nonce   func() string
+}
+
+func (c RequestContext) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now().UTC()
+}
+
+func (c RequestContext) nonce(byteLen int) string {
+	if c.Nonce != nil {
+		if n := c.Nonce(); n != "" {
+			return n
+		}
+	}
+	return randomHex(byteLen)
+}
+
+func randomHex(byteLen int) string {
+	if byteLen <= 0 {
+		byteLen = 16
+	}
+	b := make([]byte, byteLen)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
 }
 
 // ResolveEffective は request -> 最も近い親 folder -> 上位 folder -> collection の順で有効な認証を解決する。
@@ -47,24 +100,73 @@ type Applied struct {
 	HeaderValue string
 	QueryKey    string
 	QueryValue  string
+	Headers     []HeaderKV
+	QueryParams []QueryKV
+}
+
+// AllHeaders は単一ヘッダ (HeaderKey/HeaderValue) と複数ヘッダ (Headers) を統合して返す。
+func (a *Applied) AllHeaders() []HeaderKV {
+	if a == nil {
+		return nil
+	}
+	var out []HeaderKV
+	if a.HeaderKey != "" {
+		out = append(out, HeaderKV{Key: a.HeaderKey, Value: a.HeaderValue})
+	}
+	for _, h := range a.Headers {
+		if h.Key == "" {
+			continue
+		}
+		if a.HeaderKey != "" && strings.EqualFold(h.Key, a.HeaderKey) && h.Value == a.HeaderValue {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+// AllQueryParams は単一クエリ (QueryKey/QueryValue) と複数クエリ (QueryParams) を統合して返す。
+func (a *Applied) AllQueryParams() []QueryKV {
+	if a == nil {
+		return nil
+	}
+	var out []QueryKV
+	if a.QueryKey != "" {
+		out = append(out, QueryKV{Key: a.QueryKey, Value: a.QueryValue})
+	}
+	for _, q := range a.QueryParams {
+		if q.Key == "" {
+			continue
+		}
+		if a.QueryKey != "" && q.Key == a.QueryKey && q.Value == a.QueryValue {
+			continue
+		}
+		out = append(out, q)
+	}
+	return out
 }
 
 // Apply は認証設定の変数を展開し、ヘッダまたはクエリパラメータとして返す。
 // 機密変数が含まれていた場合は派生値も resolver のマスク対象へ登録する。
 func Apply(cfg *Config, r *vars.Resolver) (*Applied, error) {
+	return ApplyWithContext(cfg, r, RequestContext{})
+}
+
+// ApplyWithContext はリクエストコンテキストを考慮して認証設定を適用する。
+func ApplyWithContext(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, error) {
 	if cfg == nil || cfg.Type == "" || cfg.Type == "noauth" {
 		return nil, nil
 	}
 
-	switch cfg.Type {
+	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
 	case "bearer":
-		token, usedSecret := r.Expand(cfg.Params["token"])
+		token, usedSecret := expandParam(r, cfg.Params["token"])
 		if token == "" {
 			return nil, nil
 		}
 		headerVal := "Bearer " + token
 		if usedSecret {
-			r.AddSecret(token)
+			addSecret(r, token)
 		}
 		return &Applied{
 			HeaderKey:   "Authorization",
@@ -72,15 +174,15 @@ func Apply(cfg *Config, r *vars.Resolver) (*Applied, error) {
 		}, nil
 
 	case "basic":
-		user, uSec := r.Expand(cfg.Params["username"])
-		pass, pSec := r.Expand(cfg.Params["password"])
+		user, uSec := expandParam(r, cfg.Params["username"])
+		pass, pSec := expandParam(r, cfg.Params["password"])
 		if user == "" && pass == "" {
 			return nil, nil
 		}
 		encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
 		headerVal := "Basic " + encoded
 		if uSec || pSec {
-			r.AddSecret(encoded)
+			addSecret(r, encoded)
 		}
 		return &Applied{
 			HeaderKey:   "Authorization",
@@ -88,8 +190,8 @@ func Apply(cfg *Config, r *vars.Resolver) (*Applied, error) {
 		}, nil
 
 	case "apikey":
-		k, kSec := r.Expand(cfg.Params["key"])
-		v, vSec := r.Expand(cfg.Params["value"])
+		k, kSec := expandParam(r, cfg.Params["key"])
+		v, vSec := expandParam(r, cfg.Params["value"])
 		if k == "" {
 			return nil, nil
 		}
@@ -98,7 +200,7 @@ func Apply(cfg *Config, r *vars.Resolver) (*Applied, error) {
 			in = "header"
 		}
 		if kSec || vSec {
-			r.AddSecret(v)
+			addSecret(r, v)
 		}
 		if in == "query" {
 			return &Applied{
@@ -111,8 +213,66 @@ func Apply(cfg *Config, r *vars.Resolver) (*Applied, error) {
 			HeaderValue: v,
 		}, nil
 
+	case "oauth2":
+		return applyOAuth2(cfg, r, ctx)
+
+	case "awsv4":
+		return applyAWSv4(cfg, r, ctx)
+
+	case "oauth1":
+		return applyOAuth1(cfg, r, ctx)
+
+	case "digest":
+		return applyDigest(cfg, r, ctx)
+
+	case "ntlm":
+		return applyNTLM(cfg, r, ctx)
+
+	case "hawk":
+		return applyHawk(cfg, r, ctx)
+
+	case "edgegrid":
+		return applyEdgeGrid(cfg, r, ctx)
+
 	default:
-		// 初期フェーズ未対応の認証方式はエラーにせずスキップ（将来の拡張フェーズ向け）
+		// 未対応の認証方式はエラーにせずスキップ
 		return nil, nil
 	}
+}
+
+func expandParam(r *vars.Resolver, raw string) (string, bool) {
+	if r == nil {
+		return raw, false
+	}
+	return r.Expand(raw)
+}
+
+func addSecret(r *vars.Resolver, val string) {
+	if r != nil && val != "" {
+		r.AddSecret(val)
+	}
+}
+
+func parseBoolParam(val string, defaultVal bool) bool {
+	s := strings.ToLower(strings.TrimSpace(val))
+	if s == "" {
+		return defaultVal
+	}
+	switch s {
+	case "true", "1", "yes", "on":
+		return true
+	case "false", "0", "no", "off":
+		return false
+	default:
+		return defaultVal
+	}
+}
+
+func findHeader(headers []HeaderKV, name string) (string, bool) {
+	for _, h := range headers {
+		if strings.EqualFold(h.Key, name) {
+			return h.Value, true
+		}
+	}
+	return "", false
 }
