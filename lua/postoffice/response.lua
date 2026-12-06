@@ -146,6 +146,11 @@ local function bind_keymaps(bufnr)
       M.cycle_view(-1)
     end, opts)
   end
+  if km.save and km.save ~= "" then
+    vim.keymap.set("n", km.save, function()
+      require("postoffice.saved_responses").save_latest()
+    end, opts)
+  end
   if km.close and km.close ~= "" then
     vim.keymap.set("n", km.close, function()
       M.close()

@@ -36,34 +36,40 @@ type rawDocument struct {
 }
 
 type rawCollection struct {
-	Name        string         `toml:"name"`
-	Description string         `toml:"description"`
-	Version     string         `toml:"version"`
-	Variables   map[string]any `toml:"variables"`
-	Auth        map[string]any `toml:"auth"`
+	Name                         string         `toml:"name"`
+	Description                  string         `toml:"description"`
+	Version                      string         `toml:"version"`
+	Variables                    map[string]any `toml:"variables"`
+	Auth                         map[string]any `toml:"auth"`
+	ProtocolProfileBehavior      map[string]any `toml:"protocol_profile_behavior"`
+	ProtocolProfileBehaviorCamel map[string]any `toml:"protocolProfileBehavior"`
 }
 
 type rawFolder struct {
-	Path        string         `toml:"path"`
-	ID          string         `toml:"id"`
-	Description string         `toml:"description"`
-	Variables   map[string]any `toml:"variables"`
-	Auth        map[string]any `toml:"auth"`
+	Path                         string         `toml:"path"`
+	ID                           string         `toml:"id"`
+	Description                  string         `toml:"description"`
+	Variables                    map[string]any `toml:"variables"`
+	Auth                         map[string]any `toml:"auth"`
+	ProtocolProfileBehavior      map[string]any `toml:"protocol_profile_behavior"`
+	ProtocolProfileBehaviorCamel map[string]any `toml:"protocolProfileBehavior"`
 }
 
 type rawRequest struct {
-	ID            string         `toml:"id"`
-	Name          string         `toml:"name"`
-	Folder        string         `toml:"folder"`
-	Description   string         `toml:"description"`
-	Method        string         `toml:"method"`
-	URL           string         `toml:"url"`
-	Headers       map[string]any `toml:"headers"`
-	Query         map[string]any `toml:"query"`
-	PathVariables map[string]any `toml:"path_variables"`
-	Auth          map[string]any `toml:"auth"`
-	BodyType      string         `toml:"body_type"`
-	Body          any            `toml:"body"`
+	ID                           string         `toml:"id"`
+	Name                         string         `toml:"name"`
+	Folder                       string         `toml:"folder"`
+	Description                  string         `toml:"description"`
+	Method                       string         `toml:"method"`
+	URL                          string         `toml:"url"`
+	Headers                      map[string]any `toml:"headers"`
+	Query                        map[string]any `toml:"query"`
+	PathVariables                map[string]any `toml:"path_variables"`
+	Auth                         map[string]any `toml:"auth"`
+	BodyType                     string         `toml:"body_type"`
+	Body                         any            `toml:"body"`
+	ProtocolProfileBehavior      map[string]any `toml:"protocol_profile_behavior"`
+	ProtocolProfileBehaviorCamel map[string]any `toml:"protocolProfileBehavior"`
 }
 
 // ParseTOML は TOML テキストをパースし、バリデーションおよびコメント disabled 復元を行って Document を返す。
@@ -93,11 +99,12 @@ func ParseTOML(text string) (*Document, error) {
 	doc := &Document{}
 	if raw.Collection != nil {
 		doc.Collection = CollectionMeta{
-			Name:        raw.Collection.Name,
-			Description: raw.Collection.Description,
-			Version:     raw.Collection.Version,
-			Variables:   buildKVEntries(raw.Collection.Variables, orderedSubKeys(meta, "collection.variables"), disabledMap["collection.variables"]),
-			Auth:        parseAuthMap(raw.Collection.Auth),
+			Name:                    raw.Collection.Name,
+			Description:             raw.Collection.Description,
+			Version:                 raw.Collection.Version,
+			Variables:               buildKVEntries(raw.Collection.Variables, orderedSubKeys(meta, "collection.variables"), disabledMap["collection.variables"]),
+			Auth:                    parseAuthMap(raw.Collection.Auth),
+			ProtocolProfileBehavior: mapToProtocolProfileBehavior(mergePPBMaps(raw.Collection.ProtocolProfileBehavior, raw.Collection.ProtocolProfileBehaviorCamel)),
 		}
 	}
 
@@ -107,11 +114,12 @@ func ParseTOML(text string) (*Document, error) {
 		}
 		secKey := fmt.Sprintf("folder#%d.variables", i)
 		doc.Folders = append(doc.Folders, Folder{
-			Path:        rf.Path,
-			ID:          rf.ID,
-			Description: rf.Description,
-			Variables:   buildKVEntries(rf.Variables, orderedArraySubKeys(meta, "folder", i, "variables"), disabledMap[secKey]),
-			Auth:        parseAuthMap(rf.Auth),
+			Path:                    rf.Path,
+			ID:                      rf.ID,
+			Description:             rf.Description,
+			Variables:               buildKVEntries(rf.Variables, orderedArraySubKeys(meta, "folder", i, "variables"), disabledMap[secKey]),
+			Auth:                    parseAuthMap(rf.Auth),
+			ProtocolProfileBehavior: mapToProtocolProfileBehavior(mergePPBMaps(rf.ProtocolProfileBehavior, rf.ProtocolProfileBehaviorCamel)),
 		})
 	}
 
@@ -129,16 +137,17 @@ func ParseTOML(text string) (*Document, error) {
 		bodyFieldsKey := fmt.Sprintf("request#%d.body.fields", i)
 
 		req := Request{
-			ID:            rr.ID,
-			Name:          rr.Name,
-			Folder:        rr.Folder,
-			Description:   rr.Description,
-			Method:        method,
-			URL:           rr.URL,
-			Headers:       buildKVEntries(rr.Headers, orderedArraySubKeys(meta, "request", i, "headers"), disabledMap[headersKey]),
-			Query:         buildKVEntries(rr.Query, orderedArraySubKeys(meta, "request", i, "query"), disabledMap[queryKey]),
-			PathVariables: buildKVEntries(rr.PathVariables, orderedArraySubKeys(meta, "request", i, "path_variables"), nil),
-			Auth:          parseAuthMap(rr.Auth),
+			ID:                      rr.ID,
+			Name:                    rr.Name,
+			Folder:                  rr.Folder,
+			Description:             rr.Description,
+			Method:                  method,
+			URL:                     rr.URL,
+			Headers:                 buildKVEntries(rr.Headers, orderedArraySubKeys(meta, "request", i, "headers"), disabledMap[headersKey]),
+			Query:                   buildKVEntries(rr.Query, orderedArraySubKeys(meta, "request", i, "query"), disabledMap[queryKey]),
+			PathVariables:           buildKVEntries(rr.PathVariables, orderedArraySubKeys(meta, "request", i, "path_variables"), nil),
+			Auth:                    parseAuthMap(rr.Auth),
+			ProtocolProfileBehavior: mapToProtocolProfileBehavior(mergePPBMaps(rr.ProtocolProfileBehavior, rr.ProtocolProfileBehaviorCamel)),
 		}
 
 		body, hasBody, err := parseRequestBody(i, rr.BodyType, rr.Body, disabledMap[bodyFieldsKey])
@@ -246,6 +255,111 @@ func parseAuthMap(m map[string]any) *Auth {
 	return &Auth{
 		Type:   t,
 		Params: params,
+	}
+}
+
+func mergePPBMaps(snake, camel map[string]any) map[string]any {
+	if len(snake) == 0 && len(camel) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(snake)+len(camel))
+	for k, v := range camel {
+		out[k] = v
+	}
+	for k, v := range snake {
+		out[k] = v
+	}
+	return out
+}
+
+func mapToProtocolProfileBehavior(m map[string]any) *ProtocolProfileBehavior {
+	if len(m) == 0 {
+		return nil
+	}
+	ppb := &ProtocolProfileBehavior{}
+	for k, v := range m {
+		switch k {
+		case "follow_redirects", "followRedirects":
+			if b, ok := toBoolValue(v); ok {
+				ppb.FollowRedirects = &b
+			}
+		case "max_redirects", "maxRedirects":
+			if n, ok := toIntValue(v); ok {
+				ppb.MaxRedirects = &n
+			}
+		case "follow_original_http_method", "followOriginalHttpMethod":
+			if b, ok := toBoolValue(v); ok {
+				ppb.FollowOriginalHttpMethod = &b
+			}
+		case "follow_authorization_header", "followAuthorizationHeader":
+			if b, ok := toBoolValue(v); ok {
+				ppb.FollowAuthorizationHeader = &b
+			}
+		case "disable_body_pruning", "disableBodyPruning":
+			if b, ok := toBoolValue(v); ok {
+				ppb.DisableBodyPruning = &b
+			}
+		case "strict_ssl", "strictSSL":
+			if b, ok := toBoolValue(v); ok {
+				ppb.StrictSSL = &b
+			}
+		case "disabled_system_headers", "disabledSystemHeaders":
+			if dm, ok := v.(map[string]any); ok && len(dm) > 0 {
+				if ppb.DisabledSystemHeaders == nil {
+					ppb.DisabledSystemHeaders = make(map[string]bool, len(dm))
+				}
+				for hk, hv := range dm {
+					if b, ok := toBoolValue(hv); ok {
+						ppb.DisabledSystemHeaders[hk] = b
+					}
+				}
+			}
+		default:
+			if ppb.Extra == nil {
+				ppb.Extra = make(map[string]any)
+			}
+			ppb.Extra[k] = postman.DeepCopyValue(v)
+		}
+	}
+	if isEmptyPPB(ppb) {
+		return nil
+	}
+	return ppb
+}
+
+func isEmptyPPB(ppb *ProtocolProfileBehavior) bool {
+	if ppb == nil {
+		return true
+	}
+	return ppb.FollowRedirects == nil &&
+		ppb.MaxRedirects == nil &&
+		ppb.FollowOriginalHttpMethod == nil &&
+		ppb.FollowAuthorizationHeader == nil &&
+		ppb.DisableBodyPruning == nil &&
+		ppb.StrictSSL == nil &&
+		len(ppb.DisabledSystemHeaders) == 0 &&
+		len(ppb.Extra) == 0
+}
+
+func toBoolValue(v any) (bool, bool) {
+	b, ok := v.(bool)
+	return b, ok
+}
+
+func toIntValue(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case int32:
+		return int(n), true
+	case float64:
+		return int(n), true
+	case float32:
+		return int(n), true
+	default:
+		return 0, false
 	}
 }
 

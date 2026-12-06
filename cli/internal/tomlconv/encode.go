@@ -17,7 +17,8 @@ func EncodeTOML(doc *Document) string {
 		doc.Collection.Description != "" ||
 		doc.Collection.Version != "" ||
 		len(doc.Collection.Variables) > 0 ||
-		(doc.Collection.Auth != nil && doc.Collection.Auth.Type != "")
+		(doc.Collection.Auth != nil && doc.Collection.Auth.Type != "") ||
+		!isEmptyPPB(doc.Collection.ProtocolProfileBehavior)
 
 	if hasColMeta {
 		b.WriteString("[collection]\n")
@@ -37,6 +38,9 @@ func EncodeTOML(doc *Document) string {
 		if doc.Collection.Auth != nil && doc.Collection.Auth.Type != "" {
 			b.WriteString("\n[collection.auth]\n")
 			writeAuthFields(&b, doc.Collection.Auth)
+		}
+		if !isEmptyPPB(doc.Collection.ProtocolProfileBehavior) {
+			writeProtocolProfileBehavior(&b, "collection.protocol_profile_behavior", doc.Collection.ProtocolProfileBehavior)
 		}
 		needBlank = true
 	}
@@ -61,6 +65,9 @@ func EncodeTOML(doc *Document) string {
 		if f.Auth != nil && f.Auth.Type != "" {
 			b.WriteString("\n[folder.auth]\n")
 			writeAuthFields(&b, f.Auth)
+		}
+		if !isEmptyPPB(f.ProtocolProfileBehavior) {
+			writeProtocolProfileBehavior(&b, "folder.protocol_profile_behavior", f.ProtocolProfileBehavior)
 		}
 		needBlank = true
 	}
@@ -113,6 +120,9 @@ func EncodeTOML(doc *Document) string {
 		if r.Auth != nil && r.Auth.Type != "" {
 			b.WriteString("\n[request.auth]\n")
 			writeAuthFields(&b, r.Auth)
+		}
+		if !isEmptyPPB(r.ProtocolProfileBehavior) {
+			writeProtocolProfileBehavior(&b, "request.protocol_profile_behavior", r.ProtocolProfileBehavior)
 		}
 
 		// サブテーブル記法のボディ
@@ -169,6 +179,160 @@ func writeAuthFields(b *strings.Builder, a *Auth) {
 	sort.Strings(keys)
 	for _, k := range keys {
 		writeKV(b, k, a.Params[k])
+	}
+}
+
+func writeProtocolProfileBehavior(b *strings.Builder, prefix string, ppb *ProtocolProfileBehavior) {
+	if isEmptyPPB(ppb) {
+		return
+	}
+
+	var scalarExtraKeys []string
+	var mapExtraKeys []string
+	for k, v := range ppb.Extra {
+		if _, isMap := v.(map[string]any); isMap {
+			mapExtraKeys = append(mapExtraKeys, k)
+		} else {
+			scalarExtraKeys = append(scalarExtraKeys, k)
+		}
+	}
+	sort.Strings(scalarExtraKeys)
+	sort.Strings(mapExtraKeys)
+
+	hasDirectKeys := ppb.FollowRedirects != nil ||
+		ppb.MaxRedirects != nil ||
+		ppb.FollowOriginalHttpMethod != nil ||
+		ppb.FollowAuthorizationHeader != nil ||
+		ppb.DisableBodyPruning != nil ||
+		ppb.StrictSSL != nil ||
+		len(scalarExtraKeys) > 0
+
+	if hasDirectKeys {
+		b.WriteString("\n[" + prefix + "]\n")
+		if ppb.FollowRedirects != nil {
+			writeBoolKV(b, "follow_redirects", *ppb.FollowRedirects)
+		}
+		if ppb.MaxRedirects != nil {
+			writeIntKV(b, "max_redirects", *ppb.MaxRedirects)
+		}
+		if ppb.FollowOriginalHttpMethod != nil {
+			writeBoolKV(b, "follow_original_http_method", *ppb.FollowOriginalHttpMethod)
+		}
+		if ppb.FollowAuthorizationHeader != nil {
+			writeBoolKV(b, "follow_authorization_header", *ppb.FollowAuthorizationHeader)
+		}
+		if ppb.DisableBodyPruning != nil {
+			writeBoolKV(b, "disable_body_pruning", *ppb.DisableBodyPruning)
+		}
+		if ppb.StrictSSL != nil {
+			writeBoolKV(b, "strict_ssl", *ppb.StrictSSL)
+		}
+		for _, k := range scalarExtraKeys {
+			writeAnyKV(b, k, ppb.Extra[k])
+		}
+	}
+
+	if len(ppb.DisabledSystemHeaders) > 0 {
+		b.WriteString("\n[" + prefix + ".disabled_system_headers]\n")
+		keys := make([]string, 0, len(ppb.DisabledSystemHeaders))
+		for k := range ppb.DisabledSystemHeaders {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			writeBoolKV(b, k, ppb.DisabledSystemHeaders[k])
+		}
+	}
+
+	for _, k := range mapExtraKeys {
+		if subMap, ok := ppb.Extra[k].(map[string]any); ok {
+			writeAnySubtable(b, prefix+"."+formatTOMLKey(k), subMap)
+		}
+	}
+}
+
+func writeBoolKV(b *strings.Builder, key string, val bool) {
+	b.WriteString(formatTOMLKey(key))
+	b.WriteString(" = ")
+	b.WriteString(strconv.FormatBool(val))
+	b.WriteString("\n")
+}
+
+func writeIntKV(b *strings.Builder, key string, val int) {
+	b.WriteString(formatTOMLKey(key))
+	b.WriteString(" = ")
+	b.WriteString(strconv.Itoa(val))
+	b.WriteString("\n")
+}
+
+func writeAnyKV(b *strings.Builder, key string, val any) {
+	formatted, ok := formatTOMLValue(val)
+	if !ok {
+		return
+	}
+	b.WriteString(formatTOMLKey(key))
+	b.WriteString(" = ")
+	b.WriteString(formatted)
+	b.WriteString("\n")
+}
+
+func formatTOMLValue(val any) (string, bool) {
+	switch v := val.(type) {
+	case nil:
+		return "", false
+	case string:
+		return strconv.Quote(v), true
+	case bool:
+		return strconv.FormatBool(v), true
+	case int:
+		return strconv.Itoa(v), true
+	case int64:
+		return strconv.FormatInt(v, 10), true
+	case int32:
+		return strconv.FormatInt(int64(v), 10), true
+	case float64:
+		if v == float64(int64(v)) {
+			return strconv.FormatInt(int64(v), 10), true
+		}
+		return strconv.FormatFloat(v, 'g', -1, 64), true
+	case []any:
+		elems := make([]string, 0, len(v))
+		for _, item := range v {
+			s, ok := formatTOMLValue(item)
+			if !ok {
+				return "", false
+			}
+			elems = append(elems, s)
+		}
+		return "[" + strings.Join(elems, ", ") + "]", true
+	default:
+		return strconv.Quote(fmt.Sprintf("%v", v)), true
+	}
+}
+
+func writeAnySubtable(b *strings.Builder, header string, m map[string]any) {
+	var scalarKeys []string
+	var subKeys []string
+	for k, v := range m {
+		if _, isMap := v.(map[string]any); isMap {
+			subKeys = append(subKeys, k)
+		} else {
+			scalarKeys = append(scalarKeys, k)
+		}
+	}
+	sort.Strings(scalarKeys)
+	sort.Strings(subKeys)
+
+	if len(scalarKeys) > 0 || len(subKeys) == 0 {
+		b.WriteString("\n[" + header + "]\n")
+		for _, k := range scalarKeys {
+			writeAnyKV(b, k, m[k])
+		}
+	}
+	for _, k := range subKeys {
+		if subMap, ok := m[k].(map[string]any); ok {
+			writeAnySubtable(b, header+"."+formatTOMLKey(k), subMap)
+		}
 	}
 }
 

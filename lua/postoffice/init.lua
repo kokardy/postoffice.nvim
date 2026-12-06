@@ -4,6 +4,7 @@ local config = require("postoffice.config")
 local curl = require("postoffice.curl")
 local env = require("postoffice.env")
 local response = require("postoffice.response")
+local saved_responses = require("postoffice.saved_responses")
 local treesitter = require("postoffice.treesitter")
 
 local M = {}
@@ -59,6 +60,17 @@ function M.run(on_done)
     table.insert(args, "--insecure")
   end
 
+  local source_path = saved_responses.get_source_path(bufnr)
+  if source_path and source_path ~= "" then
+    saved_responses.set_last_context({
+      source_path = source_path,
+      req_idx = req_idx,
+      req_id = saved_responses.get_request_id(bufnr, req_idx),
+    })
+  else
+    saved_responses.set_last_context(nil)
+  end
+
   response.show_loading()
 
   cli.run_async(args, toml_text, function(stdout, err)
@@ -106,6 +118,17 @@ end
 
 function M.toggle_response()
   response.toggle()
+end
+
+function M.saved_responses()
+  local bufnr = vim.api.nvim_get_current_buf()
+  saved_responses.browse(bufnr)
+end
+
+---@param name? string
+function M.save_response(name)
+  local bufnr = vim.api.nvim_get_current_buf()
+  saved_responses.save_latest(bufnr, name)
 end
 
 return M

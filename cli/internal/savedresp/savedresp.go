@@ -1,0 +1,564 @@
+package savedresp
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/kokardy/postoffice.nvim/cli/internal/httpexec"
+	"github.com/kokardy/postoffice.nvim/cli/internal/postman"
+)
+
+// SavedResponse は Postman item.response の 1 要素を Neovim の response.show() 互換形式で表現する。
+type SavedResponse struct {
+	ID              string                  `json:"id"`
+	Name            string                  `json:"name"`
+	StatusCode      int                     `json:"status_code"`
+	StatusText      string                  `json:"status_text"`
+	Proto           string                  `json:"proto"`
+	DurationMS      int64                   `json:"duration_ms"`
+	SizeBytes       int                     `json:"size_bytes"`
+	ContentType     string                  `json:"content_type"`
+	Headers         []httpexec.KV           `json:"headers"`
+	Body            string                  `json:"body"`
+	IsBinary        bool                    `json:"is_binary"`
+	Request         httpexec.RequestSummary `json:"request"`
+	Timings         *httpexec.Timings       `json:"timings,omitempty"`
+	PreviewLanguage string                  `json:"preview_language,omitempty"`
+}
+
+// SaveInput は実行結果を保存済みレスポンスとして書き込む際の入力構造。
+type SaveInput struct {
+	Name        string                  `json:"name"`
+	StatusCode  int                     `json:"status_code"`
+	StatusText  string                  `json:"status_text"`
+	Proto       string                  `json:"proto"`
+	DurationMS  int64                   `json:"duration_ms"`
+	Timings     *httpexec.Timings       `json:"timings,omitempty"`
+	SizeBytes   int                     `json:"size_bytes"`
+	ContentType string                  `json:"content_type"`
+	Headers     []httpexec.KV           `json:"headers"`
+	Body        string                  `json:"body"`
+	IsBinary    bool                    `json:"is_binary"`
+	Request     httpexec.RequestSummary `json:"request"`
+}
+
+// List は collection.json 内の対象リクエストに紐づく保存済みレスポンス一覧を返す。
+func List(sourcePath string, index int, itemID string) ([]SavedResponse, error) {
+	root, err := postman.LoadCollectionRaw(sourcePath)
+	if err != nil {
+		return nil, err
+	}
+	item, err := findTargetItem(root, index, itemID)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]SavedResponse, 0)
+	rawResponses, ok := postman.AsSlice(item["response"])
+	if !ok {
+		return out, nil
+	}
+	for _, elem := range rawResponses {
+		rm, ok := postman.AsMap(elem)
+		if !ok {
+			continue
+		}
+		out = append(out, normalizeSavedResponse(rm))
+	}
+	return out, nil
+}
+
+// Save は実行結果を Postman v2.1.0 形式の item.response に追記し、sourcePath へ原子的・非破壊で書き戻す。
+func Save(sourcePath string, index int, itemID string, input SaveInput) (*SavedResponse, error) {
+	root, err := postman.LoadCollectionRaw(sourcePath)
+	if err != nil {
+		return nil, err
+	}
+	item, err := findTargetItem(root, index, itemID)
+	if err != nil {
+		return nil, err
+	}
+
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		if input.StatusText != "" {
+			name = input.StatusText
+		} else {
+			name = "Saved Response"
+		}
+	}
+
+	statusPhrase := extractStatusPhrase(input.StatusCode, input.StatusText)
+	respHeaders := make([]any, 0, len(input.Headers))
+	for _, h := range input.Headers {
+		respHeaders = append(respHeaders, map[string]any{
+			"key":   h.Key,
+			"value": h.Value,
+		})
+	}
+
+	reqMethod := strings.ToUpper(strings.TrimSpace(input.Request.Method))
+	if reqMethod == "" {
+		reqMethod = "GET"
+	}
+	origReq := map[string]any{
+		"method": reqMethod,
+	}
+	if input.Request.URL != "" {
+		normURL := postman.NormalizeURL(input.Request.URL)
+		origReq["url"] = postman.BuildPostmanURLObject(normURL.BaseURL, normURL.Query, normURL.PathVar)
+	}
+	reqHeaders := make([]any, 0, len(input.Request.Headers))
+	for _, h := range input.Request.Headers {
+		reqHeaders = append(reqHeaders, map[string]any{
+			"key":   h.Key,
+			"value": h.Value,
+		})
+	}
+	origReq["header"] = reqHeaders
+	if input.Request.Body != "" {
+		origReq["body"] = map[string]any{
+			"mode": "raw",
+			"raw":  input.Request.Body,
+		}
+	}
+
+	respMap := map[string]any{
+		"id":              newUUIDv4(),
+		"name":            name,
+		"originalRequest": origReq,
+		"status":          statusPhrase,
+		"code":            input.StatusCode,
+		"header":          respHeaders,
+		"body":            input.Body,
+		"responseTime":    input.DurationMS,
+	}
+	if input.Timings != nil {
+		respMap["timings"] = map[string]any{
+			"dns_ms":   input.Timings.DNSMS,
+			"tcp_ms":   input.Timings.TCPMS,
+			"tls_ms":   input.Timings.TLSMS,
+			"ttfb_ms":  input.Timings.TTFBMS,
+			"total_ms": input.Timings.TotalMS,
+		}
+	}
+	if lang := previewLanguageFromContentType(input.ContentType); lang != "" {
+		respMap["_postman_previewlanguage"] = lang
+	}
+
+	var existing []any
+	if cur, ok := postman.AsSlice(item["response"]); ok {
+		existing = cur
+	}
+	item["response"] = append(existing, respMap)
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(root); err != nil {
+		return nil, fmt.Errorf("collection.json の JSON シリアライズに失敗しました: %w", err)
+	}
+
+	if err := writeFileAtomic(sourcePath, buf.Bytes()); err != nil {
+		return nil, fmt.Errorf("collection.json の保存に失敗しました: %w", err)
+	}
+
+	saved := normalizeSavedResponse(respMap)
+	return &saved, nil
+}
+
+func findTargetItem(root map[string]any, index int, itemID string) (map[string]any, error) {
+	items, ok := postman.AsSlice(root["item"])
+	if !ok {
+		return nil, fmt.Errorf("collection.json に item 配列が存在しません")
+	}
+
+	var leaves []map[string]any
+	var matchedByID map[string]any
+
+	var walk func([]any)
+	walk = func(list []any) {
+		for _, elem := range list {
+			m, ok := postman.AsMap(elem)
+			if !ok {
+				continue
+			}
+			if sub, isGroup := postman.AsSlice(m["item"]); isGroup {
+				walk(sub)
+				continue
+			}
+			leaves = append(leaves, m)
+			if itemID != "" && matchedByID == nil && postman.ExtractString(m["id"]) == itemID {
+				matchedByID = m
+			}
+		}
+	}
+	walk(items)
+
+	if matchedByID != nil {
+		return matchedByID, nil
+	}
+	if index >= 0 && index < len(leaves) {
+		return leaves[index], nil
+	}
+	if itemID != "" && index < 0 {
+		return nil, fmt.Errorf("対象のリクエストが見つかりません (id=%q)", itemID)
+	}
+	return nil, fmt.Errorf("request index %d が範囲外です (リクエスト数: %d)", index, len(leaves))
+}
+
+func normalizeSavedResponse(m map[string]any) SavedResponse {
+	code := extractInt(m["code"])
+	rawStatus := postman.ExtractString(m["status"])
+	statusText := formatStatusText(code, rawStatus)
+
+	proto := postman.ExtractString(m["proto"])
+	if proto == "" {
+		proto = "HTTP/1.1"
+	}
+
+	durationMS := extractInt64(m["responseTime"])
+	timings := extractTimings(m["timings"])
+	if durationMS == 0 && timings != nil && timings.TotalMS > 0 {
+		durationMS = timings.TotalMS
+	}
+
+	headers := make([]httpexec.KV, 0)
+	contentType := ""
+	for _, h := range postman.NormalizeHeaders(m["header"]) {
+		if h.Disabled {
+			continue
+		}
+		headers = append(headers, httpexec.KV{Key: h.Key, Value: h.Value})
+		if contentType == "" && strings.EqualFold(h.Key, "Content-Type") {
+			contentType = h.Value
+		}
+	}
+
+	previewLang := postman.ExtractString(m["_postman_previewlanguage"])
+	if contentType == "" && previewLang != "" {
+		contentType = contentTypeFromPreviewLang(previewLang)
+	}
+
+	body := postman.ExtractString(m["body"])
+	sizeBytes := len(body)
+	isBinary := isBinaryBody(contentType, []byte(body))
+
+	return SavedResponse{
+		ID:              postman.ExtractString(m["id"]),
+		Name:            postman.ExtractString(m["name"]),
+		StatusCode:      code,
+		StatusText:      statusText,
+		Proto:           proto,
+		DurationMS:      durationMS,
+		SizeBytes:       sizeBytes,
+		ContentType:     contentType,
+		Headers:         headers,
+		Body:            body,
+		IsBinary:        isBinary,
+		Request:         extractRequestSummary(m["originalRequest"]),
+		Timings:         timings,
+		PreviewLanguage: previewLang,
+	}
+}
+
+func extractRequestSummary(v any) httpexec.RequestSummary {
+	if v == nil {
+		return httpexec.RequestSummary{Headers: []httpexec.KV{}}
+	}
+	if s, ok := v.(string); ok {
+		return httpexec.RequestSummary{
+			Method:  "GET",
+			URL:     s,
+			Headers: []httpexec.KV{},
+		}
+	}
+	rm, ok := postman.AsMap(v)
+	if !ok {
+		return httpexec.RequestSummary{Headers: []httpexec.KV{}}
+	}
+
+	method := strings.ToUpper(postman.ExtractString(rm["method"]))
+	if method == "" {
+		method = "GET"
+	}
+
+	urlStr := ""
+	if uMap, ok := postman.AsMap(rm["url"]); ok {
+		urlStr = postman.ExtractString(uMap["raw"])
+	}
+	if urlStr == "" {
+		norm := postman.NormalizeURL(rm["url"])
+		urlStr = norm.BaseURL
+		var qs []string
+		for _, q := range norm.Query {
+			if q.Disabled {
+				continue
+			}
+			qs = append(qs, url.QueryEscape(q.Key)+"="+url.QueryEscape(q.Value))
+		}
+		if len(qs) > 0 {
+			sep := "?"
+			if strings.Contains(urlStr, "?") {
+				sep = "&"
+			}
+			urlStr += sep + strings.Join(qs, "&")
+		}
+	}
+
+	headers := make([]httpexec.KV, 0)
+	for _, h := range postman.NormalizeHeaders(rm["header"]) {
+		if h.Disabled {
+			continue
+		}
+		headers = append(headers, httpexec.KV{Key: h.Key, Value: h.Value})
+	}
+
+	bodyStr := ""
+	if nb := postman.NormalizeBody(rm["body"]); nb != nil && !nb.Disabled {
+		switch nb.Mode {
+		case "raw":
+			bodyStr = nb.Raw
+		case "graphql":
+			if nb.GraphQL.Variables != "" {
+				bodyStr = nb.GraphQL.Query + "\n\n" + nb.GraphQL.Variables
+			} else {
+				bodyStr = nb.GraphQL.Query
+			}
+		case "urlencoded":
+			vals := url.Values{}
+			for _, q := range nb.URLEncoded {
+				if !q.Disabled {
+					vals.Add(q.Key, q.Value)
+				}
+			}
+			bodyStr = vals.Encode()
+		case "formdata":
+			var lines []string
+			for _, fp := range nb.FormData {
+				if fp.Disabled {
+					continue
+				}
+				if fp.Type == "file" {
+					lines = append(lines, fmt.Sprintf("%s=@%s", fp.Key, fp.Src))
+				} else {
+					lines = append(lines, fmt.Sprintf("%s=%s", fp.Key, fp.Value))
+				}
+			}
+			bodyStr = strings.Join(lines, "\n")
+		case "file":
+			bodyStr = nb.FileSrc
+		}
+	}
+
+	return httpexec.RequestSummary{
+		Method:  method,
+		URL:     urlStr,
+		Headers: headers,
+		Body:    bodyStr,
+	}
+}
+
+func extractTimings(v any) *httpexec.Timings {
+	m, ok := postman.AsMap(v)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	t := &httpexec.Timings{
+		DNSMS:   extractInt64(m["dns_ms"]),
+		TCPMS:   extractInt64(m["tcp_ms"]),
+		TLSMS:   extractInt64(m["tls_ms"]),
+		TTFBMS:  extractInt64(m["ttfb_ms"]),
+		TotalMS: extractInt64(m["total_ms"]),
+	}
+	if t.TotalMS == 0 {
+		if respMap, ok := postman.AsMap(m["response"]); ok {
+			t.TotalMS = extractInt64(respMap["total"])
+		}
+	}
+	return t
+}
+
+func formatStatusText(code int, rawStatus string) string {
+	if code > 0 && rawStatus != "" {
+		codePrefix := strconv.Itoa(code)
+		if strings.HasPrefix(rawStatus, codePrefix) {
+			return rawStatus
+		}
+		return fmt.Sprintf("%d %s", code, rawStatus)
+	}
+	if code > 0 {
+		if st := http.StatusText(code); st != "" {
+			return fmt.Sprintf("%d %s", code, st)
+		}
+		return strconv.Itoa(code)
+	}
+	return rawStatus
+}
+
+func extractStatusPhrase(code int, statusText string) string {
+	s := strings.TrimSpace(statusText)
+	if code > 0 {
+		prefix := strconv.Itoa(code)
+		if s == prefix {
+			s = ""
+		} else if strings.HasPrefix(s, prefix+" ") {
+			s = strings.TrimSpace(strings.TrimPrefix(s, prefix))
+		}
+	}
+	if s == "" && code > 0 {
+		s = http.StatusText(code)
+	}
+	return s
+}
+
+func extractInt(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case string:
+		i, _ := strconv.Atoi(strings.TrimSpace(n))
+		return i
+	default:
+		return 0
+	}
+}
+
+func extractInt64(v any) int64 {
+	switch n := v.(type) {
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case float64:
+		return int64(n)
+	case string:
+		i, _ := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		return i
+	default:
+		return 0
+	}
+}
+
+func previewLanguageFromContentType(ct string) string {
+	lower := strings.ToLower(ct)
+	switch {
+	case strings.Contains(lower, "json"):
+		return "json"
+	case strings.Contains(lower, "xml"):
+		return "xml"
+	case strings.Contains(lower, "html"):
+		return "html"
+	case strings.Contains(lower, "javascript"):
+		return "javascript"
+	case strings.Contains(lower, "text/plain"):
+		return "text"
+	default:
+		return ""
+	}
+}
+
+func contentTypeFromPreviewLang(lang string) string {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "json":
+		return "application/json"
+	case "xml":
+		return "application/xml"
+	case "html":
+		return "text/html"
+	case "javascript", "js":
+		return "application/javascript"
+	case "text", "plain":
+		return "text/plain"
+	default:
+		return ""
+	}
+}
+
+func isBinaryBody(ct string, data []byte) bool {
+	lowerCT := strings.ToLower(ct)
+	if strings.HasPrefix(lowerCT, "image/") ||
+		strings.HasPrefix(lowerCT, "audio/") ||
+		strings.HasPrefix(lowerCT, "video/") ||
+		strings.Contains(lowerCT, "application/octet-stream") ||
+		strings.Contains(lowerCT, "application/pdf") ||
+		strings.Contains(lowerCT, "application/zip") {
+		return true
+	}
+	if len(data) == 0 {
+		return false
+	}
+	sample := data
+	if len(sample) > 512 {
+		sample = sample[:512]
+	}
+	if !utf8.Valid(sample) {
+		return true
+	}
+	for _, b := range sample {
+		if b == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+
+	dir := filepath.Dir(path)
+	tmpFile, err := os.CreateTemp(dir, ".postoffice-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Chmod(mode); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func newUUIDv4() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}

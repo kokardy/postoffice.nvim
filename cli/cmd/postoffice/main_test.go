@@ -361,3 +361,78 @@ body = '{"name":"alice"}'
 		assertErrorJSON(t, stderr, "CURL_ERROR")
 	})
 }
+
+func TestCLIResponses(t *testing.T) {
+	testdataCol := filepath.Join("..", "..", "..", "testdata", "httpbin.postman_collection.json")
+
+	t.Run("argument errors", func(t *testing.T) {
+		cases := []struct {
+			args     []string
+			wantCode string
+		}{
+			{[]string{"responses"}, "INVALID_ARGS"},
+			{[]string{"responses", "unknown", "--source", testdataCol, "--index", "0"}, "UNKNOWN_COMMAND"},
+			{[]string{"responses", "list"}, "INVALID_ARGS"},
+			{[]string{"responses", "list", "--source", testdataCol}, "INVALID_ARGS"},
+			{[]string{"responses", "save", "--source", testdataCol, "--index", "-1"}, "INVALID_ARGS"},
+		}
+		for _, tc := range cases {
+			_, stderr, code := runCLI(t, "", tc.args...)
+			if code != 1 {
+				t.Fatalf("args %v: exit code = %d, want 1", tc.args, code)
+			}
+			assertErrorJSON(t, stderr, tc.wantCode)
+		}
+	})
+
+	t.Run("list and save round trip", func(t *testing.T) {
+		tmpCol := filepath.Join(t.TempDir(), "col.postman_collection.json")
+		srcBytes, err := os.ReadFile(testdataCol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(tmpCol, srcBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// list
+		stdout, stderr, code := runCLI(t, "", "responses", "list", "--source", tmpCol, "--id", "req-basics-get")
+		if code != 0 {
+			t.Fatalf("responses list failed (code=%d): %s", code, stderr)
+		}
+		var initial []map[string]any
+		if err := json.Unmarshal([]byte(stdout), &initial); err != nil {
+			t.Fatalf("invalid list JSON: %v\n%s", err, stdout)
+		}
+		if len(initial) != 1 || initial[0]["name"] != "200 OK Sample" {
+			t.Fatalf("unexpected list result: %v", initial)
+		}
+
+		// save
+		saveStdin := `{"status_code":200,"status_text":"200 OK","proto":"HTTP/1.1","duration_ms":33,"size_bytes":11,"content_type":"application/json","headers":[{"key":"Content-Type","value":"application/json"}],"body":"{\"ok\":true}","is_binary":false,"request":{"method":"GET","url":"https://httpbin.org/get","headers":[]}}`
+		saveOut, stderr, code := runCLI(t, saveStdin, "responses", "save", "--source", tmpCol, "--id", "req-basics-get", "--name", "CLI Saved")
+		if code != 0 {
+			t.Fatalf("responses save failed (code=%d): %s", code, stderr)
+		}
+		var saved map[string]any
+		if err := json.Unmarshal([]byte(saveOut), &saved); err != nil {
+			t.Fatalf("invalid save JSON: %v\n%s", err, saveOut)
+		}
+		if saved["name"] != "CLI Saved" || saved["status_code"] != float64(200) {
+			t.Fatalf("unexpected saved payload: %v", saved)
+		}
+
+		// list again via index=1 (req-basics-get) -> 2 items
+		stdout2, stderr, code := runCLI(t, "", "responses", "list", "--source", tmpCol, "--index", "1")
+		if code != 0 {
+			t.Fatalf("responses list #2 failed (code=%d): %s", code, stderr)
+		}
+		var after []map[string]any
+		if err := json.Unmarshal([]byte(stdout2), &after); err != nil {
+			t.Fatal(err)
+		}
+		if len(after) != 2 || after[1]["name"] != "CLI Saved" {
+			t.Fatalf("expected 2 saved responses after save, got: %v", after)
+		}
+	})
+}

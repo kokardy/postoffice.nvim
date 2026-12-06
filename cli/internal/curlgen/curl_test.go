@@ -63,3 +63,57 @@ token = "{{secret_tok}}"
 		t.Fatalf("expected masked bearer in curl: %s", masked)
 	}
 }
+
+func TestGenerateCurlProtocolProfileBehavior(t *testing.T) {
+	// protocolProfileBehavior 未設定時は余分なフラグが付与されない
+	plainTOML := `
+[[request]]
+method = "GET"
+url = "https://api.example.com/ping"
+`
+	plainCmd, err := Generate(plainTOML, httpexec.Options{Index: 0}, false)
+	if err != nil {
+		t.Fatalf("Generate plain failed: %v", err)
+	}
+	if strings.Contains(plainCmd, " -k") || strings.Contains(plainCmd, " -L") || strings.Contains(plainCmd, "-H ") {
+		t.Fatalf("expected plain curl without PPB flags, got:\n%s", plainCmd)
+	}
+
+	// strict_ssl=false -> -k, follow_redirects=true -> -L, disabled_system_headers -> -H '<Key>:'
+	ppbTOML := `
+[collection.protocol_profile_behavior]
+strict_ssl = false
+follow_redirects = true
+
+[[request]]
+method = "GET"
+url = "https://api.example.com/items"
+body_type = "json"
+body = '{"a":1}'
+
+[request.protocol_profile_behavior]
+disable_body_pruning = true
+
+[request.protocol_profile_behavior.disabled_system_headers]
+user-agent = true
+accept-encoding = true
+`
+	cmd, err := Generate(ppbTOML, httpexec.Options{Index: 0, Insecure: true}, false)
+	if err != nil {
+		t.Fatalf("Generate PPB failed: %v", err)
+	}
+	if strings.Count(cmd, " -k ") > 1 {
+		t.Fatalf("expected single -k flag, got:\n%s", cmd)
+	}
+	for _, want := range []string{
+		"-k",
+		"-L",
+		"-H 'Accept-Encoding:'",
+		"-H 'User-Agent:'",
+		"--data-raw '{\"a\":1}'",
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("expected %q in curl output:\n%s", want, cmd)
+		}
+	}
+}

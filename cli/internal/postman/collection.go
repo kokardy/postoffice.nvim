@@ -692,3 +692,42 @@ func NormalizeBody(v any) *NormalizedBody {
 	}
 	return b
 }
+
+var knownProtocolProfileBehaviorKeys = map[string]bool{
+	"followRedirects":           true,
+	"maxRedirects":              true,
+	"followOriginalHttpMethod":  true,
+	"followAuthorizationHeader": true,
+	"disableBodyPruning":        true,
+	"strictSSL":                 true,
+	"disabledSystemHeaders":     true,
+}
+
+// NormalizeProtocolProfileBehavior は protocolProfileBehavior オブジェクトを正規化して返す。
+func NormalizeProtocolProfileBehavior(v any) map[string]any {
+	m, ok := AsMap(v)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	return DeepCopyMap(m)
+}
+
+// MergeProtocolProfileBehavior は元の protocolProfileBehavior から未知キーを非破壊保持しつつ、
+// ppb の内容で既知キーおよび追加キーを更新したマップを返す。結果が空の場合は nil を返す。
+func MergeProtocolProfileBehavior(orig any, ppb map[string]any) map[string]any {
+	out := make(map[string]any)
+	if origMap, ok := AsMap(orig); ok {
+		for k, v := range origMap {
+			if !knownProtocolProfileBehaviorKeys[k] {
+				out[k] = DeepCopyValue(v)
+			}
+		}
+	}
+	for k, v := range ppb {
+		out[k] = DeepCopyValue(v)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}

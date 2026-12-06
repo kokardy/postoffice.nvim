@@ -2,6 +2,8 @@ package curlgen
 
 import (
 	"fmt"
+	"net/textproto"
+	"sort"
 	"strings"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/httpexec"
@@ -21,11 +23,17 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 		return resolved.Resolver.Mask(s)
 	}
 
+	ppb := resolved.ProtocolProfileBehavior
+
 	var parts []string
 	parts = append(parts, "curl")
 
-	if opts.Insecure {
+	if opts.Insecure || (ppb != nil && ppb.StrictSSL != nil && !*ppb.StrictSSL) {
 		parts = append(parts, "-k")
+	}
+
+	if ppb != nil && ppb.FollowRedirects != nil && *ppb.FollowRedirects {
+		parts = append(parts, "-L")
 	}
 
 	method := strings.ToUpper(resolved.Method)
@@ -34,6 +42,24 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 	}
 	if method != "GET" || resolved.BodyMode != "" {
 		parts = append(parts, "-X "+shellQuote(method))
+	}
+
+	if ppb != nil && len(ppb.DisabledSystemHeaders) > 0 {
+		dshKeys := make([]string, 0, len(ppb.DisabledSystemHeaders))
+		for k, disabled := range ppb.DisabledSystemHeaders {
+			if !disabled {
+				continue
+			}
+			canon := textproto.CanonicalMIMEHeaderKey(k)
+			if resolved.ExplicitHeaderKeys != nil && resolved.ExplicitHeaderKeys[canon] {
+				continue
+			}
+			dshKeys = append(dshKeys, canon)
+		}
+		sort.Strings(dshKeys)
+		for _, k := range dshKeys {
+			parts = append(parts, "-H "+shellQuote(k+":"))
+		}
 	}
 
 	for _, h := range resolved.Headers {

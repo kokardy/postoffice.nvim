@@ -7,6 +7,7 @@ local M = {}
 ---@field verbose string
 ---@field next_view string
 ---@field prev_view string
+---@field save string
 ---@field close string
 
 ---@class PostofficeConfig
@@ -31,6 +32,7 @@ M.defaults = {
     verbose = "4",
     next_view = "<Tab>",
     prev_view = "<S-Tab>",
+    save = "s",
     close = "q",
   },
 }
