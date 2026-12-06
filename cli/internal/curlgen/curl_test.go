@@ -66,6 +66,60 @@ token = "{{secret_tok}}"
 	}
 }
 
+func TestGenerateCurlProtocolProfileBehavior(t *testing.T) {
+	// protocolProfileBehavior 未設定時は余分なフラグが付与されない
+	plainTOML := `
+[[request]]
+method = "GET"
+url = "https://api.example.com/ping"
+`
+	plainCmd, err := Generate(plainTOML, httpexec.Options{Index: 0}, false)
+	if err != nil {
+		t.Fatalf("Generate plain failed: %v", err)
+	}
+	if strings.Contains(plainCmd, " -k") || strings.Contains(plainCmd, " -L") || strings.Contains(plainCmd, "-H ") {
+		t.Fatalf("expected plain curl without PPB flags, got:\n%s", plainCmd)
+	}
+
+	// strict_ssl=false -> -k, follow_redirects=true -> -L, disabled_system_headers -> -H '<Key>:'
+	ppbTOML := `
+[collection.protocol_profile_behavior]
+strict_ssl = false
+follow_redirects = true
+
+[[request]]
+method = "GET"
+url = "https://api.example.com/items"
+body_type = "json"
+body = '{"a":1}'
+
+[request.protocol_profile_behavior]
+disable_body_pruning = true
+
+[request.protocol_profile_behavior.disabled_system_headers]
+user-agent = true
+accept-encoding = true
+`
+	cmd, err := Generate(ppbTOML, httpexec.Options{Index: 0, Insecure: true}, false)
+	if err != nil {
+		t.Fatalf("Generate PPB failed: %v", err)
+	}
+	if strings.Count(cmd, " -k ") > 1 {
+		t.Fatalf("expected single -k flag, got:\n%s", cmd)
+	}
+	for _, want := range []string{
+		"-k",
+		"-L",
+		"-H 'Accept-Encoding:'",
+		"-H 'User-Agent:'",
+		"--data-raw '{\"a\":1}'",
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("expected %q in curl output:\n%s", want, cmd)
+		}
+	}
+}
+
 func TestGenerateCurlAdvancedAuth(t *testing.T) {
 	dir := t.TempDir()
 	envPath := filepath.Join(dir, "env.json")
@@ -543,5 +597,43 @@ pm.environment.set("api_key", "rotated-pre-secret");
 	}
 	if len(loadedState) != 0 {
 		t.Fatalf("curl generation must not persist collection state, got %+v", loadedState)
+	}
+}
+
+func TestGenerateCurlDisabledContentTypeWithAuth(t *testing.T) {
+	tomlText := `
+[[request]]
+name = "AWSv4 No CT"
+method = "POST"
+url = "https://example.com/items"
+
+[request.protocol_profile_behavior.disabled_system_headers]
+Content-Type = true
+
+[request.auth]
+type = "awsv4"
+accessKey = "AKIAEXAMPLE"
+secretKey = "secret"
+region = "us-east-1"
+service = "s3"
+
+[request.body]
+mode = "urlencoded"
+
+[request.body.fields]
+a = "1"
+`
+	cmd, err := Generate(tomlText, httpexec.Options{Index: 0}, false)
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+	if strings.Contains(cmd, "application/x-www-form-urlencoded") {
+		t.Fatalf("expected SignedContentType omitted when Content-Type is disabled, got:\n%s", cmd)
+	}
+	if !strings.Contains(cmd, "-H 'Content-Type:'") || !strings.Contains(cmd, "--data-raw 'a=1'") {
+		t.Fatalf("expected suppression header -H 'Content-Type:' and --data-raw body, got:\n%s", cmd)
+	}
+	if strings.Contains(cmd, "content-type") {
+		t.Fatalf("expected content-type excluded from AWSv4 SignedHeaders, got:\n%s", cmd)
 	}
 }

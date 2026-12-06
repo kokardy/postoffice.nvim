@@ -276,6 +276,261 @@ func TestParseTOMLSyntaxErrorLine(t *testing.T) {
 	}
 }
 
+func TestProtocolProfileBehaviorRoundTripAndPreservation(t *testing.T) {
+	colJSON := `{
+  "info": {
+    "name": "PPB Collection",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "protocolProfileBehavior": {
+    "followRedirects": false,
+    "maxRedirects": 3,
+    "strictSSL": false,
+    "disabledSystemHeaders": {
+      "user-agent": true
+    },
+    "customCollectionFlag": "keep-me",
+    "customRules": [
+      { "host": "example.com", "enabled": true }
+    ]
+  },
+  "item": [
+    {
+      "name": "FolderOnlyPPB",
+      "protocolProfileBehavior": {
+        "followAuthorizationHeader": true
+      },
+      "item": [
+        {
+          "id": "req-ppb-1",
+          "name": "GetWithBody",
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true,
+            "followOriginalHttpMethod": true,
+            "disabledSystemHeaders": {
+              "accept-encoding": true
+            },
+            "unknownNested": {
+              "nestedKey": "v1"
+            }
+          },
+          "request": {
+            "method": "GET",
+            "url": "https://example.com/get"
+          }
+        }
+      ]
+    }
+  ]
+}`
+
+	tmpDir := t.TempDir()
+	srcPath := filepath.Join(tmpDir, "ppb.postman_collection.json")
+	if err := os.WriteFile(srcPath, []byte(colJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlOut, err := JSONToTOML(srcPath)
+	if err != nil {
+		t.Fatalf("JSONToTOML failed: %v", err)
+	}
+
+	// canonical snake_case キーおよびオブジェクト配列インラインテーブルが出力されていること
+	for _, want := range []string{
+		"[collection.protocol_profile_behavior]",
+		"follow_redirects = false",
+		"max_redirects = 3",
+		"strict_ssl = false",
+		`customCollectionFlag = "keep-me"`,
+		`customRules = [{ enabled = true, host = "example.com" }]`,
+		"[collection.protocol_profile_behavior.disabled_system_headers]",
+		"user-agent = true",
+		"[[folder]]",
+		`path = "FolderOnlyPPB"`,
+		"[folder.protocol_profile_behavior]",
+		"follow_authorization_header = true",
+		"[request.protocol_profile_behavior]",
+		"disable_body_pruning = true",
+		"follow_original_http_method = true",
+		"[request.protocol_profile_behavior.disabled_system_headers]",
+		"accept-encoding = true",
+		"[request.protocol_profile_behavior.unknownNested]",
+		`nestedKey = "v1"`,
+	} {
+		if !strings.Contains(tomlOut, want) {
+			t.Fatalf("expected %q in TOML output:\n%s", want, tomlOut)
+		}
+	}
+
+	// TOML -> JSON round-trip
+	mergedBytes, err := TOMLToJSON(tomlOut, srcPath)
+	if err != nil {
+		t.Fatalf("TOMLToJSON failed: %v", err)
+	}
+
+	var merged map[string]any
+	if err := json.Unmarshal(mergedBytes, &merged); err != nil {
+		t.Fatal(err)
+	}
+
+	colPPB, ok := merged["protocolProfileBehavior"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing collection protocolProfileBehavior: %v", merged)
+	}
+	if colPPB["followRedirects"] != false || colPPB["maxRedirects"] != float64(3) || colPPB["strictSSL"] != false {
+		t.Fatalf("unexpected collection PPB fields: %v", colPPB)
+	}
+	if colPPB["customCollectionFlag"] != "keep-me" {
+		t.Fatalf("lost unknown collection PPB field: %v", colPPB)
+	}
+	rules, ok := colPPB["customRules"].([]any)
+	if !ok || len(rules) != 1 {
+		t.Fatalf("expected customRules object array preserved, got %#v", colPPB["customRules"])
+	}
+	rule0, ok := rules[0].(map[string]any)
+	if !ok || rule0["host"] != "example.com" || rule0["enabled"] != true {
+		t.Fatalf("expected customRules[0] object preserved, got %#v", rules[0])
+	}
+
+	items := merged["item"].([]any)
+	folder := items[0].(map[string]any)
+	folderPPB := folder["protocolProfileBehavior"].(map[string]any)
+	if folderPPB["followAuthorizationHeader"] != true {
+		t.Fatalf("unexpected folder PPB: %v", folderPPB)
+	}
+
+	reqItem := folder["item"].([]any)[0].(map[string]any)
+	reqPPB := reqItem["protocolProfileBehavior"].(map[string]any)
+	if reqPPB["disableBodyPruning"] != true || reqPPB["followOriginalHttpMethod"] != true {
+		t.Fatalf("unexpected request PPB: %v", reqPPB)
+	}
+	unknownNested, ok := reqPPB["unknownNested"].(map[string]any)
+	if !ok || unknownNested["nestedKey"] != "v1" {
+		t.Fatalf("lost unknownNested in request PPB: %v", reqPPB)
+	}
+}
+
+func TestParseTOMLProtocolProfileBehaviorCamelCaseDeleteAndStrictValidation(t *testing.T) {
+	camelTOML := `
+[collection]
+name = "Camel PPB"
+
+[collection.protocol_profile_behavior]
+followRedirects = false
+maxRedirects = 5
+followOriginalHttpMethod = true
+followAuthorizationHeader = true
+disableBodyPruning = true
+strictSSL = false
+extraProp = 42
+
+[collection.protocol_profile_behavior.disabledSystemHeaders]
+"user-agent" = true
+
+[[request]]
+id = "r1"
+method = "GET"
+url = "https://example.com"
+
+[request.protocol_profile_behavior]
+followRedirects = true
+follow_redirects = false
+max_redirects = 0
+`
+	doc, err := ParseTOML(camelTOML)
+	if err != nil {
+		t.Fatalf("ParseTOML failed: %v", err)
+	}
+	ppb := doc.Collection.ProtocolProfileBehavior
+	if ppb == nil {
+		t.Fatal("expected collection ProtocolProfileBehavior")
+	}
+	if ppb.FollowRedirects == nil || *ppb.FollowRedirects != false {
+		t.Fatalf("FollowRedirects = %v, want false", ppb.FollowRedirects)
+	}
+	if ppb.MaxRedirects == nil || *ppb.MaxRedirects != 5 {
+		t.Fatalf("MaxRedirects = %v, want 5", ppb.MaxRedirects)
+	}
+	if ppb.FollowOriginalHttpMethod == nil || !*ppb.FollowOriginalHttpMethod {
+		t.Fatalf("FollowOriginalHttpMethod = %v, want true", ppb.FollowOriginalHttpMethod)
+	}
+	if ppb.FollowAuthorizationHeader == nil || !*ppb.FollowAuthorizationHeader {
+		t.Fatalf("FollowAuthorizationHeader = %v, want true", ppb.FollowAuthorizationHeader)
+	}
+	if ppb.DisableBodyPruning == nil || !*ppb.DisableBodyPruning {
+		t.Fatalf("DisableBodyPruning = %v, want true", ppb.DisableBodyPruning)
+	}
+	if ppb.StrictSSL == nil || *ppb.StrictSSL != false {
+		t.Fatalf("StrictSSL = %v, want false", ppb.StrictSSL)
+	}
+	if !ppb.DisabledSystemHeaders["user-agent"] {
+		t.Fatalf("DisabledSystemHeaders = %v", ppb.DisabledSystemHeaders)
+	}
+	if ppb.Extra["extraProp"] != int64(42) {
+		t.Fatalf("Extra = %v", ppb.Extra)
+	}
+
+	// snake_case と camelCase 混在時は決定的に snake_case が優先され、max_redirects = 0 も許容される
+	reqPPB := doc.Requests[0].ProtocolProfileBehavior
+	if reqPPB == nil || reqPPB.FollowRedirects == nil || *reqPPB.FollowRedirects != false {
+		t.Fatalf("expected deterministic snake_case precedence (false), got %+v", reqPPB)
+	}
+	if reqPPB.MaxRedirects == nil || *reqPPB.MaxRedirects != 0 {
+		t.Fatalf("expected max_redirects = 0 preserved, got %+v", reqPPB.MaxRedirects)
+	}
+
+	// 未知キーや request.protocolProfileBehavior を含んでいても TOML 側で削除すれば JSON からも削除されること
+	baseRaw := map[string]any{
+		"info": map[string]any{"name": "Test"},
+		"item": []any{
+			map[string]any{
+				"id": "r1",
+				"protocolProfileBehavior": map[string]any{
+					"followRedirects": false,
+					"customFlag":      "remove-me",
+				},
+				"request": map[string]any{
+					"method": "GET",
+					"url":    "https://example.com",
+					"protocolProfileBehavior": map[string]any{
+						"disableBodyPruning": true,
+					},
+				},
+			},
+		},
+	}
+	docNoPPB, err := ParseTOML(`
+[[request]]
+id = "r1"
+method = "GET"
+url = "https://example.com"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := MergeDocumentIntoCollection(docNoPPB, baseRaw)
+	req0 := merged["item"].([]any)[0].(map[string]any)
+	if _, exists := req0["protocolProfileBehavior"]; exists {
+		t.Fatalf("expected item.protocolProfileBehavior to be deleted when removed in TOML, got %v", req0["protocolProfileBehavior"])
+	}
+	req0Inner := req0["request"].(map[string]any)
+	if _, exists := req0Inner["protocolProfileBehavior"]; exists {
+		t.Fatalf("expected request.protocolProfileBehavior to be cleaned up, got %v", req0Inner["protocolProfileBehavior"])
+	}
+
+	// 型不正・小数・負数の max_redirects は明確にエラーになること
+	for _, badTOML := range []string{
+		"[collection.protocol_profile_behavior]\nfollow_redirects = \"false\"\n",
+		"[collection.protocol_profile_behavior]\nmax_redirects = 3.9\n",
+		"[collection.protocol_profile_behavior]\nmax_redirects = -1\n",
+		"[collection.protocol_profile_behavior]\ndisabled_system_headers = \"user-agent\"\n",
+	} {
+		if _, err := ParseTOML(badTOML); err == nil {
+			t.Fatalf("expected ParseTOML error for invalid PPB TOML:\n%s", badTOML)
+		}
+	}
+}
+
 func TestAdvancedAuthRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	colPath := filepath.Join(dir, "adv_auth.postman_collection.json")

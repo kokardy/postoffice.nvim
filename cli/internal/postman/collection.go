@@ -693,6 +693,49 @@ func NormalizeBody(v any) *NormalizedBody {
 	return b
 }
 
+// NormalizeProtocolProfileBehavior は protocolProfileBehavior オブジェクトを正規化して返す。
+func NormalizeProtocolProfileBehavior(v any) map[string]any {
+	m, ok := AsMap(v)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	return DeepCopyMap(m)
+}
+
+func isTOMLUnrepresentable(v any) bool {
+	if v == nil {
+		return true
+	}
+	if arr, ok := AsSlice(v); ok {
+		for _, elem := range arr {
+			if isTOMLUnrepresentable(elem) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// MergeProtocolProfileBehavior は TOML で表現できない元プロパティ（null 値等）のみを非破壊保持しつつ、
+// ppb の内容で protocolProfileBehavior マップを構築して返す。結果が空の場合は nil を返す。
+func MergeProtocolProfileBehavior(orig any, ppb map[string]any) map[string]any {
+	out := make(map[string]any)
+	if origMap, ok := AsMap(orig); ok {
+		for k, v := range origMap {
+			if isTOMLUnrepresentable(v) {
+				out[k] = DeepCopyValue(v)
+			}
+		}
+	}
+	for k, v := range ppb {
+		out[k] = DeepCopyValue(v)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // NormalizeEvents は Postman の event 配列から有効な prerequest / test スクリプト文字列を抽出する。
 func NormalizeEvents(v any) (prerequest string, test string) {
 	arr, ok := AsSlice(v)

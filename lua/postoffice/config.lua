@@ -8,6 +8,7 @@ local M = {}
 ---@field tests string
 ---@field next_view string
 ---@field prev_view string
+---@field save string
 ---@field close string
 
 ---@class PostofficeConfig
@@ -33,6 +34,7 @@ M.defaults = {
     tests = "5",
     next_view = "<Tab>",
     prev_view = "<S-Tab>",
+    save = "s",
     close = "q",
   },
 }

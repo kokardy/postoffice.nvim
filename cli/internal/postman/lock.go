@@ -13,8 +13,8 @@ var (
 	lockStaleAge     = 30 * time.Second
 )
 
-// withFileLock はクロスプラットフォームな排他ロックファイルを用いて load -> merge -> atomic write を直列化する。
-func withFileLock(targetPath string, fn func() error) error {
+// WithFileLock はクロスプラットフォームな排他ロックファイルを用いて load -> merge -> atomic write を直列化する。
+func WithFileLock(targetPath string, fn func() error) error {
 	if targetPath == "" {
 		return fn()
 	}

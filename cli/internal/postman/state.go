@@ -75,7 +75,7 @@ func SaveCollectionState(stateDir, key string, updates map[string]*string) error
 		return nil
 	}
 	targetPath := collectionStatePath(stateDir, key)
-	return withFileLock(targetPath, func() error {
+	return WithFileLock(targetPath, func() error {
 		state, err := LoadCollectionState(stateDir, key)
 		if err != nil {
 			return err

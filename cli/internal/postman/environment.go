@@ -217,7 +217,7 @@ func SaveLocalOverride(basePath string, updates map[string]*string) error {
 		return nil
 	}
 
-	return withFileLock(localPath, func() error {
+	return WithFileLock(localPath, func() error {
 		var baseEnv *Environment
 		if _, err := os.Stat(basePath); err == nil {
 			baseEnv, err = loadEnvSingle(basePath)

@@ -4,9 +4,12 @@ local config = require("postoffice.config")
 local curl = require("postoffice.curl")
 local env = require("postoffice.env")
 local response = require("postoffice.response")
+local saved_responses = require("postoffice.saved_responses")
 local treesitter = require("postoffice.treesitter")
 
-local M = {}
+local M = {
+  _run_seq = 0,
+}
 
 ---@param opts? table
 function M.setup(opts)
@@ -67,9 +70,29 @@ function M.run(on_done)
     table.insert(args, "--insecure")
   end
 
+  local collection_source_path = saved_responses.get_source_path(bufnr)
+  local run_ctx = nil
+  if collection_source_path and collection_source_path ~= "" then
+    run_ctx = {
+      source_path = collection_source_path,
+      req_idx = req_idx,
+      req_id = saved_responses.get_request_id(bufnr, req_idx),
+    }
+  end
+
+  M._run_seq = (M._run_seq or 0) + 1
+  local seq = M._run_seq
+
   response.show_loading()
 
   cli.run_async(args, toml_text, function(stdout, err)
+    if seq ~= M._run_seq then
+      if on_done then
+        on_done(nil, "後続のリクエストにより上書きされました")
+      end
+      return
+    end
+
     if err or not stdout then
       local msg = "HTTP リクエストの実行に失敗しました: " .. (err or "unknown error")
       vim.notify(msg, vim.log.levels.ERROR)
@@ -93,6 +116,7 @@ function M.run(on_done)
       vim.notify(table.concat(data.warnings, "\n"), vim.log.levels.WARN)
     end
 
+    saved_responses.set_last_context(run_ctx)
     response.show(data)
     if on_done then
       on_done(data, nil)
@@ -114,6 +138,17 @@ end
 
 function M.toggle_response()
   response.toggle()
+end
+
+function M.saved_responses()
+  local bufnr = vim.api.nvim_get_current_buf()
+  saved_responses.browse(bufnr)
+end
+
+---@param name? string
+function M.save_response(name)
+  local bufnr = vim.api.nvim_get_current_buf()
+  saved_responses.save_latest(bufnr, name)
 end
 
 return M

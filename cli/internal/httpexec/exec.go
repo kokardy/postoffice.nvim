@@ -59,21 +59,23 @@ type ResolvedFormPart struct {
 
 // ResolvedRequest は変数展開・認証継承・URL/ボディ解決が完了したリクエスト。
 type ResolvedRequest struct {
-	Method            string
-	URL               string
-	Headers           []KV
-	BodyMode          string // "", "raw", "urlencoded", "formdata", "graphql", "file"
-	RawBody           string
-	URLEncoded        []KV
-	FormParts         []ResolvedFormPart
-	FileSrc           string
-	ContentType       string // 自動付与が必要な場合に設定（既定ヘッダ未設定時）
-	EffectiveAuth     *auth.Config
-	AppliedAuth       *auth.Applied
-	SignedBody        []byte
-	SignedContentType string
-	Resolver          *vars.Resolver
-	Warnings          []string
+	Method                  string
+	URL                     string
+	Headers                 []KV
+	ExplicitHeaderKeys      map[string]bool
+	BodyMode                string // "", "raw", "urlencoded", "formdata", "graphql", "file"
+	RawBody                 string
+	URLEncoded              []KV
+	FormParts               []ResolvedFormPart
+	FileSrc                 string
+	ContentType             string // 自動付与が必要な場合に設定（既定ヘッダ未設定時）
+	ProtocolProfileBehavior *tomlconv.ProtocolProfileBehavior
+	EffectiveAuth           *auth.Config
+	AppliedAuth             *auth.Applied
+	SignedBody              []byte
+	SignedContentType       string
+	Resolver                *vars.Resolver
+	Warnings                []string
 
 	payloadBytes       []byte
 	runtimeContentType string
@@ -124,6 +126,7 @@ type executionContext struct {
 	doc           *tomlconv.Document
 	req           tomlconv.Request
 	folderAuths   []*auth.Config
+	folderPPBs    []*tomlconv.ProtocolProfileBehavior
 	folderScripts []*tomlconv.Scripts
 	resolver      *vars.Resolver
 	baseDir       string
@@ -175,6 +178,7 @@ func loadExecutionContext(tomlText string, opts Options) (*executionContext, err
 	}
 	var folderVars []map[string]string
 	var folderAuths []*auth.Config
+	var folderPPBs []*tomlconv.ProtocolProfileBehavior
 	var folderScripts []*tomlconv.Scripts
 	parts := tomlconv.SplitFolderPath(req.Folder)
 	for i := 1; i <= len(parts); i++ {
@@ -184,6 +188,7 @@ func loadExecutionContext(tomlText string, opts Options) (*executionContext, err
 				folderVars = append(folderVars, kvEntriesToMap(f.Variables))
 			}
 			folderAuths = append(folderAuths, toAuthConfig(f.Auth))
+			folderPPBs = append(folderPPBs, f.ProtocolProfileBehavior)
 			folderScripts = append(folderScripts, f.Scripts)
 		}
 	}
@@ -195,6 +200,7 @@ func loadExecutionContext(tomlText string, opts Options) (*executionContext, err
 		doc:           doc,
 		req:           req,
 		folderAuths:   folderAuths,
+		folderPPBs:    folderPPBs,
 		folderScripts: folderScripts,
 		resolver:      resolver,
 		baseDir:       baseDir,
@@ -242,7 +248,7 @@ func prepareRequest(tomlText string, opts Options) (*preparedRequest, error) {
 		prep.allScriptErrs = append(prep.allScriptErrs, preRunner.MaskedScriptErrors()...)
 	}
 
-	resolved, err := resolveFromContext(execCtx.doc, prep.reqCopy, execCtx.folderAuths, execCtx.resolver, execCtx.baseDir, opts)
+	resolved, err := resolveFromContext(execCtx.doc, prep.reqCopy, execCtx.folderAuths, execCtx.folderPPBs, execCtx.resolver, execCtx.baseDir, opts)
 	if err != nil {
 		return prep, err
 	}
@@ -275,9 +281,11 @@ func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
 	return prep.resolved, nil
 }
 
-func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuths []*auth.Config, resolver *vars.Resolver, baseDir string, opts Options) (*ResolvedRequest, error) {
+func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuths []*auth.Config, folderPPBs []*tomlconv.ProtocolProfileBehavior, resolver *vars.Resolver, baseDir string, opts Options) (*ResolvedRequest, error) {
 	// 認証の継承解決（適用は URL/ヘッダ/ボディ構築後に行う）
 	effAuth := auth.ResolveEffective(toAuthConfig(req.Auth), folderAuths, toAuthConfig(doc.Collection.Auth))
+	effPPB := mergeProtocolProfileBehavior(doc.Collection.ProtocolProfileBehavior, folderPPBs, req.ProtocolProfileBehavior)
+	insecureSkipVerify := opts.Insecure || (effPPB != nil && effPPB.StrictSSL != nil && !*effPPB.StrictSSL)
 
 	// URL の展開（{{var}} + :path_variable）
 	pathVarMap := kvEntriesToMap(req.PathVariables)
@@ -306,11 +314,14 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		method = http.MethodGet
 	}
 
+	explicitHeaderKeys := make(map[string]bool)
 	out := &ResolvedRequest{
-		Method:        method,
-		URL:           resolvedURL,
-		EffectiveAuth: effAuth,
-		Resolver:      resolver,
+		Method:                  method,
+		URL:                     resolvedURL,
+		ExplicitHeaderKeys:      explicitHeaderKeys,
+		ProtocolProfileBehavior: effPPB,
+		EffectiveAuth:           effAuth,
+		Resolver:                resolver,
 	}
 
 	hasHeader := func(name string) bool {
@@ -329,77 +340,85 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		hk, _ := resolver.Expand(h.Key)
 		hv, _ := resolver.Expand(h.Value)
 		out.Headers = append(out.Headers, KV{Key: hk, Value: hv})
+		explicitHeaderKeys[textproto.CanonicalMIMEHeaderKey(hk)] = true
 	}
 
+	var extraWarnings []string
 	if req.HasBody && req.Body != nil {
-		out.BodyMode = req.Body.Mode
-		switch req.Body.Mode {
-		case "raw":
-			expandedBody, _ := resolver.Expand(req.Body.Raw)
-			out.RawBody = expandedBody
-			if !hasHeader("Content-Type") {
-				if ct := contentTypeFromLanguage(req.Body.Language); ct != "" {
-					out.ContentType = ct
-					out.Headers = append(out.Headers, KV{Key: "Content-Type", Value: ct})
+		isPruneMethod := out.Method == http.MethodGet || out.Method == http.MethodHead
+		disableBodyPruning := effPPB != nil && effPPB.DisableBodyPruning != nil && *effPPB.DisableBodyPruning
+		if isPruneMethod && !disableBodyPruning {
+			extraWarnings = append(extraWarnings, fmt.Sprintf("%s リクエストのボディを除外しました (送信するには disable_body_pruning = true を設定してください)", out.Method))
+		} else {
+			out.BodyMode = req.Body.Mode
+			switch req.Body.Mode {
+			case "raw":
+				expandedBody, _ := resolver.Expand(req.Body.Raw)
+				out.RawBody = expandedBody
+				if !hasHeader("Content-Type") && !(isSystemHeaderDisabled(effPPB, "Content-Type") && !explicitHeaderKeys["Content-Type"]) {
+					if ct := contentTypeFromLanguage(req.Body.Language); ct != "" {
+						out.ContentType = ct
+						out.Headers = append(out.Headers, KV{Key: "Content-Type", Value: ct})
+					}
 				}
-			}
-		case "urlencoded":
-			for _, u := range req.Body.URLEncoded {
-				if u.Disabled {
-					continue
+			case "urlencoded":
+				for _, u := range req.Body.URLEncoded {
+					if u.Disabled {
+						continue
+					}
+					uk, _ := resolver.Expand(u.Key)
+					uv, _ := resolver.Expand(u.Value)
+					out.URLEncoded = append(out.URLEncoded, KV{Key: uk, Value: uv})
 				}
-				uk, _ := resolver.Expand(u.Key)
-				uv, _ := resolver.Expand(u.Value)
-				out.URLEncoded = append(out.URLEncoded, KV{Key: uk, Value: uv})
-			}
-			out.ContentType = "application/x-www-form-urlencoded"
-		case "formdata":
-			for _, fd := range req.Body.FormData {
-				if fd.Disabled {
-					continue
+				out.ContentType = "application/x-www-form-urlencoded"
+			case "formdata":
+				for _, fd := range req.Body.FormData {
+					if fd.Disabled {
+						continue
+					}
+					fk, _ := resolver.Expand(fd.Key)
+					ct, _ := resolver.Expand(fd.ContentType)
+					if fd.File != "" {
+						fPath, _ := resolver.Expand(fd.File)
+						out.FormParts = append(out.FormParts, ResolvedFormPart{
+							Key:         fk,
+							FilePath:    resolveRelPath(baseDir, fPath),
+							ContentType: ct,
+						})
+					} else {
+						fv, _ := resolver.Expand(fd.Value)
+						out.FormParts = append(out.FormParts, ResolvedFormPart{
+							Key:         fk,
+							Value:       fv,
+							ContentType: ct,
+						})
+					}
 				}
-				fk, _ := resolver.Expand(fd.Key)
-				ct, _ := resolver.Expand(fd.ContentType)
-				if fd.File != "" {
-					fPath, _ := resolver.Expand(fd.File)
-					out.FormParts = append(out.FormParts, ResolvedFormPart{
-						Key:         fk,
-						FilePath:    resolveRelPath(baseDir, fPath),
-						ContentType: ct,
-					})
-				} else {
-					fv, _ := resolver.Expand(fd.Value)
-					out.FormParts = append(out.FormParts, ResolvedFormPart{
-						Key:         fk,
-						Value:       fv,
-						ContentType: ct,
-					})
+			case "graphql":
+				qStr, _ := resolver.Expand(req.Body.Query)
+				vStr, _ := resolver.Expand(req.Body.Variables)
+				gqlPayload := map[string]any{
+					"query": qStr,
 				}
-			}
-		case "graphql":
-			qStr, _ := resolver.Expand(req.Body.Query)
-			vStr, _ := resolver.Expand(req.Body.Variables)
-			gqlPayload := map[string]any{
-				"query": qStr,
-			}
-			trimmedVars := strings.TrimSpace(vStr)
-			if trimmedVars != "" {
-				var rawVars json.RawMessage
-				if json.Unmarshal([]byte(trimmedVars), &rawVars) == nil {
-					gqlPayload["variables"] = rawVars
-				} else {
-					gqlPayload["variables"] = vStr
+				trimmedVars := strings.TrimSpace(vStr)
+				if trimmedVars != "" {
+					var rawVars json.RawMessage
+					if json.Unmarshal([]byte(trimmedVars), &rawVars) == nil {
+						gqlPayload["variables"] = rawVars
+					} else {
+						gqlPayload["variables"] = vStr
+					}
 				}
+				b, _ := json.Marshal(gqlPayload)
+				out.RawBody = string(b)
+				if !hasHeader("Content-Type") && !(isSystemHeaderDisabled(effPPB, "Content-Type") && !explicitHeaderKeys["Content-Type"]) {
+					out.ContentType = "application/json"
+					out.Headers = append(out.Headers, KV{Key: "Content-Type", Value: "application/json"})
+				}
+			case "file":
+				fPath, _ := resolver.Expand(req.Body.Src)
+				out.FileSrc = resolveRelPath(baseDir, fPath)
 			}
-			b, _ := json.Marshal(gqlPayload)
-			out.RawBody = string(b)
-			if !hasHeader("Content-Type") {
-				out.ContentType = "application/json"
-				out.Headers = append(out.Headers, KV{Key: "Content-Type", Value: "application/json"})
-			}
-		case "file":
-			fPath, _ := resolver.Expand(req.Body.Src)
-			out.FileSrc = resolveRelPath(baseDir, fPath)
 		}
 	}
 
@@ -410,6 +429,7 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		isBinary    bool
 		payloadErr  error
 	)
+	contentTypeSuppressed := isSystemHeaderDisabled(effPPB, "Content-Type") && !explicitHeaderKeys["Content-Type"]
 	needBody := !opts.SkipBodyMaterialization || auth.RequiresBody(effAuth, out.BodyMode)
 	if needBody {
 		bodyBytes, runtimeCT, bodyPreview, isBinary, payloadErr = buildRequestPayload(out)
@@ -424,7 +444,9 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		}
 		if payloadErr == nil && auth.RequiresBody(effAuth, out.BodyMode) && out.BodyMode != "" && out.BodyMode != "file" {
 			out.SignedBody = append([]byte(nil), bodyBytes...)
-			out.SignedContentType = runtimeCT
+			if !contentTypeSuppressed {
+				out.SignedContentType = runtimeCT
+			}
 		}
 	}
 
@@ -433,7 +455,7 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 	for _, h := range out.Headers {
 		ctxHeaders = append(ctxHeaders, auth.HeaderKV{Key: h.Key, Value: h.Value})
 	}
-	if !hasHeader("Content-Type") && runtimeCT != "" {
+	if !hasHeader("Content-Type") && runtimeCT != "" && !contentTypeSuppressed {
 		ctxHeaders = append(ctxHeaders, auth.HeaderKV{Key: "Content-Type", Value: runtimeCT})
 	}
 
@@ -448,7 +470,7 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		Body:     bodyBytes,
 		Context:  opts.Context,
 		Timeout:  timeout,
-		Insecure: opts.Insecure,
+		Insecure: insecureSkipVerify,
 	})
 	if err != nil {
 		return nil, err
@@ -461,13 +483,14 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		}
 		out.URL = appendAuthQueryParams(out.URL, appliedAuth.AllQueryParams(), resolver)
 		for _, h := range appliedAuth.AllHeaders() {
-			if !hasHeader(h.Key) {
+			if h.Key != "" && !hasHeader(h.Key) {
 				out.Headers = append(out.Headers, KV{Key: h.Key, Value: h.Value})
+				explicitHeaderKeys[textproto.CanonicalMIMEHeaderKey(h.Key)] = true
 			}
 		}
 	}
 
-	out.Warnings = resolver.Warnings()
+	out.Warnings = mergeWarnings(resolver.Warnings(), extraWarnings)
 	return out, nil
 }
 
@@ -536,7 +559,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 			break
 		}
 	}
-	if !hasCT && runtimeContentType != "" {
+	if !hasCT && runtimeContentType != "" && !(isSystemHeaderDisabled(resolved.ProtocolProfileBehavior, "Content-Type") && !resolved.ExplicitHeaderKeys["Content-Type"]) {
 		execHeaders = append(execHeaders, KV{Key: "Content-Type", Value: runtimeContentType})
 	}
 
@@ -564,13 +587,29 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 			req.Header.Add(h.Key, h.Value)
 		}
 	}
+	effPPB := resolved.ProtocolProfileBehavior
+	applyDisabledSystemHeaders(req, effPPB, resolved.ExplicitHeaderKeys)
+
+	followRedirects := true
+	if effPPB != nil && effPPB.FollowRedirects != nil {
+		followRedirects = *effPPB.FollowRedirects
+	}
+	maxRedirects := 10
+	if effPPB != nil && effPPB.MaxRedirects != nil && *effPPB.MaxRedirects >= 0 {
+		maxRedirects = *effPPB.MaxRedirects
+	}
+	followOriginalMethod := effPPB != nil && effPPB.FollowOriginalHttpMethod != nil && *effPPB.FollowOriginalHttpMethod
+	followAuthHeader := effPPB != nil && effPPB.FollowAuthorizationHeader != nil && *effPPB.FollowAuthorizationHeader
+	insecureSkipVerify := opts.Insecure || (effPPB != nil && effPPB.StrictSSL != nil && !*effPPB.StrictSSL)
+	disableCompression := isSystemHeaderDisabled(effPPB, "Accept-Encoding") && !resolved.ExplicitHeaderKeys["Accept-Encoding"]
 
 	// トレースログとタイミング計測
 	tl := newTraceLogger(resolved.Resolver, bodyPreview, isBinaryBody, len(bodyBytes))
 	baseTransport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy:              http.ProxyFromEnvironment,
+		DisableCompression: disableCompression,
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: opts.Insecure,
+			InsecureSkipVerify: insecureSkipVerify,
 		},
 	}
 	var rt http.RoundTripper = &verboseRoundTripper{
@@ -581,36 +620,32 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		rt = auth.NewChallengeRoundTripper(rt, resolved.EffectiveAuth, resolved.Resolver)
 	}
 
-	initialOrigin := auth.OriginKey(req.URL)
-	crossedOrigin := false
-	lastAppliedAuth := resolved.AppliedAuth
+	rc := newRedirectController(
+		req,
+		maxRedirects,
+		followAuthHeader,
+		resolved.EffectiveAuth,
+		resolved.AppliedAuth,
+		resolved.Resolver,
+		effPPB,
+		resolved.ExplicitHeaderKeys,
+		timeout,
+		insecureSkipVerify,
+		tl,
+	)
 
 	client := &http.Client{
 		Transport: rt,
 		Timeout:   timeout,
 		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return fmt.Errorf("リダイレクト回数が上限 (10回) を超えました")
+			if !followRedirects || followOriginalMethod {
+				return http.ErrUseLastResponse
 			}
-			nextOrigin := auth.OriginKey(nextReq.URL)
-			prevOrigin := ""
+			var prevReq *http.Request
 			if len(via) > 0 {
-				prevOrigin = auth.OriginKey(via[len(via)-1].URL)
+				prevReq = via[len(via)-1]
 			}
-			if crossedOrigin || nextOrigin != initialOrigin || (prevOrigin != "" && nextOrigin != prevOrigin) {
-				crossedOrigin = true
-				stripRedirectAuthHeaders(nextReq.Header, resolved.AppliedAuth, lastAppliedAuth)
-				tl.logf("* Issue another request to this URL: '%s'", nextReq.URL.String())
-				return nil
-			}
-
-			if auth.IsRequestBound(resolved.EffectiveAuth) {
-				if err := resignRedirectRequest(nextReq, resolved.EffectiveAuth, resolved.Resolver, &lastAppliedAuth, timeout, opts.Insecure); err != nil {
-					return err
-				}
-			}
-			tl.logf("* Issue another request to this URL: '%s'", nextReq.URL.String())
-			return nil
+			return rc.prepareHop(nextReq, prevReq, len(via))
 		},
 	}
 
@@ -681,7 +716,12 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 
 	startTotal := time.Now()
-	resp, err := client.Do(req)
+	var resp *http.Response
+	if followRedirects && followOriginalMethod {
+		resp, err = executeWithOriginalMethodRedirects(ctx, client, req, makeBody, bodyBytes, rc, trace)
+	} else {
+		resp, err = client.Do(req)
+	}
 	if err != nil {
 		return failWithPersist(fmt.Errorf("HTTP リクエストの実行に失敗しました: %w", err))
 	}
@@ -802,7 +842,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 			Body:    summaryBody,
 		},
 		Verbose:      tl.String(),
-		Warnings:     execCtx.resolver.Warnings(),
+		Warnings:     mergeWarnings(resolved.Warnings, execCtx.resolver.Warnings()),
 		Tests:        allTests,
 		ConsoleLogs:  allLogs,
 		ScriptErrors: allScriptErrs,
@@ -1316,6 +1356,295 @@ func resolveRelPath(baseDir, p string) string {
 		return p
 	}
 	return filepath.Join(baseDir, p)
+}
+
+func mergeWarnings(groups ...[]string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, g := range groups {
+		for _, w := range g {
+			if w == "" || seen[w] {
+				continue
+			}
+			seen[w] = true
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func mergeProtocolProfileBehavior(col *tomlconv.ProtocolProfileBehavior, folders []*tomlconv.ProtocolProfileBehavior, req *tomlconv.ProtocolProfileBehavior) *tomlconv.ProtocolProfileBehavior {
+	layers := make([]*tomlconv.ProtocolProfileBehavior, 0, len(folders)+2)
+	layers = append(layers, col)
+	layers = append(layers, folders...)
+	layers = append(layers, req)
+
+	out := &tomlconv.ProtocolProfileBehavior{}
+	hasAny := false
+	for _, layer := range layers {
+		if layer == nil {
+			continue
+		}
+		if layer.FollowRedirects != nil {
+			v := *layer.FollowRedirects
+			out.FollowRedirects = &v
+			hasAny = true
+		}
+		if layer.MaxRedirects != nil {
+			v := *layer.MaxRedirects
+			out.MaxRedirects = &v
+			hasAny = true
+		}
+		if layer.FollowOriginalHttpMethod != nil {
+			v := *layer.FollowOriginalHttpMethod
+			out.FollowOriginalHttpMethod = &v
+			hasAny = true
+		}
+		if layer.FollowAuthorizationHeader != nil {
+			v := *layer.FollowAuthorizationHeader
+			out.FollowAuthorizationHeader = &v
+			hasAny = true
+		}
+		if layer.DisableBodyPruning != nil {
+			v := *layer.DisableBodyPruning
+			out.DisableBodyPruning = &v
+			hasAny = true
+		}
+		if layer.StrictSSL != nil {
+			v := *layer.StrictSSL
+			out.StrictSSL = &v
+			hasAny = true
+		}
+		if len(layer.DisabledSystemHeaders) > 0 {
+			if out.DisabledSystemHeaders == nil {
+				out.DisabledSystemHeaders = make(map[string]bool)
+			}
+			for k, v := range layer.DisabledSystemHeaders {
+				out.DisabledSystemHeaders[textproto.CanonicalMIMEHeaderKey(k)] = v
+			}
+			hasAny = true
+		}
+	}
+	if !hasAny {
+		return nil
+	}
+	return out
+}
+
+func isSystemHeaderDisabled(ppb *tomlconv.ProtocolProfileBehavior, headerName string) bool {
+	if ppb == nil || len(ppb.DisabledSystemHeaders) == 0 {
+		return false
+	}
+	return ppb.DisabledSystemHeaders[textproto.CanonicalMIMEHeaderKey(headerName)]
+}
+
+func applyDisabledSystemHeaders(req *http.Request, ppb *tomlconv.ProtocolProfileBehavior, explicit map[string]bool) {
+	if ppb == nil || len(ppb.DisabledSystemHeaders) == 0 {
+		return
+	}
+	for k, disabled := range ppb.DisabledSystemHeaders {
+		if !disabled {
+			continue
+		}
+		canon := textproto.CanonicalMIMEHeaderKey(k)
+		if explicit[canon] {
+			continue
+		}
+		req.Header[canon] = nil
+	}
+}
+
+type redirectController struct {
+	initialReq        *http.Request
+	initialURL        *url.URL
+	initialOrigin     string
+	initialAuthHeader []string
+	maxRedirects      int
+	followAuthHeader  bool
+	effAuth           *auth.Config
+	appliedAuth       *auth.Applied
+	lastAppliedAuth   *auth.Applied
+	resolver          *vars.Resolver
+	effPPB            *tomlconv.ProtocolProfileBehavior
+	explicitHeaders   map[string]bool
+	timeout           time.Duration
+	insecure          bool
+	tl                *traceLogger
+	crossedOrigin     bool
+	downgraded        bool
+}
+
+func newRedirectController(
+	initialReq *http.Request,
+	maxRedirects int,
+	followAuthHeader bool,
+	effAuth *auth.Config,
+	appliedAuth *auth.Applied,
+	resolver *vars.Resolver,
+	effPPB *tomlconv.ProtocolProfileBehavior,
+	explicitHeaders map[string]bool,
+	timeout time.Duration,
+	insecure bool,
+	tl *traceLogger,
+) *redirectController {
+	var initAuth []string
+	if initialReq != nil {
+		if vals := initialReq.Header["Authorization"]; len(vals) > 0 {
+			initAuth = append([]string(nil), vals...)
+		}
+	}
+	var initURL *url.URL
+	if initialReq != nil {
+		initURL = initialReq.URL
+	}
+	return &redirectController{
+		initialReq:        initialReq,
+		initialURL:        initURL,
+		initialOrigin:     auth.OriginKey(initURL),
+		initialAuthHeader: initAuth,
+		maxRedirects:      maxRedirects,
+		followAuthHeader:  followAuthHeader,
+		effAuth:           effAuth,
+		appliedAuth:       appliedAuth,
+		lastAppliedAuth:   appliedAuth,
+		resolver:          resolver,
+		effPPB:            effPPB,
+		explicitHeaders:   explicitHeaders,
+		timeout:           timeout,
+		insecure:          insecure,
+		tl:                tl,
+	}
+}
+
+func (rc *redirectController) prepareHop(nextReq, prevReq *http.Request, viaCount int) error {
+	if viaCount > rc.maxRedirects {
+		return fmt.Errorf("リダイレクト回数が上限 (%d回) を超えました", rc.maxRedirects)
+	}
+
+	nextOrigin := auth.OriginKey(nextReq.URL)
+	prevOrigin := ""
+	if prevReq != nil {
+		prevOrigin = auth.OriginKey(prevReq.URL)
+	}
+	if rc.initialURL != nil && strings.EqualFold(rc.initialURL.Scheme, "https") &&
+		nextReq.URL != nil && !strings.EqualFold(nextReq.URL.Scheme, "https") {
+		rc.downgraded = true
+	}
+	if rc.crossedOrigin || nextOrigin != rc.initialOrigin || (prevOrigin != "" && nextOrigin != prevOrigin) {
+		rc.crossedOrigin = true
+	}
+
+	if rc.crossedOrigin {
+		nextReq.Header.Del("Cookie")
+		stripRedirectAuthHeaders(nextReq.Header, rc.appliedAuth, rc.lastAppliedAuth)
+		if rc.followAuthHeader && !rc.downgraded && len(rc.initialAuthHeader) > 0 {
+			nextReq.Header["Authorization"] = append([]string(nil), rc.initialAuthHeader...)
+		}
+	} else if auth.IsRequestBound(rc.effAuth) {
+		if rc.appliedAuth != nil {
+			for _, ah := range rc.appliedAuth.AllHeaders() {
+				if ah.Key != "" {
+					nextReq.Header.Del(ah.Key)
+				}
+			}
+		}
+		if err := resignRedirectRequest(nextReq, rc.effAuth, rc.resolver, &rc.lastAppliedAuth, rc.timeout, rc.insecure); err != nil {
+			return err
+		}
+	}
+
+	applyDisabledSystemHeaders(nextReq, rc.effPPB, rc.explicitHeaders)
+	rc.tl.logf("* Issue another request to this URL: '%s'", nextReq.URL.String())
+	return nil
+}
+
+func executeWithOriginalMethodRedirects(
+	ctx context.Context,
+	client *http.Client,
+	initialReq *http.Request,
+	makeBody func() io.ReadCloser,
+	bodyBytes []byte,
+	rc *redirectController,
+	trace *httptrace.ClientTrace,
+) (*http.Response, error) {
+	var via []*http.Request
+	curReq := initialReq
+
+	for {
+		resp, err := client.Do(curReq)
+		if err != nil {
+			return nil, err
+		}
+		if !isRedirectStatus(resp.StatusCode) {
+			return resp, nil
+		}
+		loc := resp.Header.Get("Location")
+		if loc == "" {
+			return resp, nil
+		}
+
+		via = append(via, curReq)
+		if len(via) > rc.maxRedirects {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("リダイレクト回数が上限 (%d回) を超えました", rc.maxRedirects)
+		}
+
+		locURL, parseErr := curReq.URL.Parse(loc)
+		if parseErr != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("リダイレクト先 URL の解析に失敗しました: %w", parseErr)
+		}
+
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+
+		nextReq, reqErr := http.NewRequestWithContext(ctx, initialReq.Method, locURL.String(), makeBody())
+		if reqErr != nil {
+			return nil, fmt.Errorf("リダイレクト先リクエストの生成に失敗しました: %w", reqErr)
+		}
+		if len(bodyBytes) > 0 {
+			nextReq.ContentLength = int64(len(bodyBytes))
+			nextReq.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+			}
+		}
+
+		for k, vals := range initialReq.Header {
+			if strings.EqualFold(k, "Content-Length") {
+				continue
+			}
+			if vals == nil {
+				nextReq.Header[k] = nil
+			} else {
+				cp := make([]string, len(vals))
+				copy(cp, vals)
+				nextReq.Header[k] = cp
+			}
+		}
+		if initialReq.Host != "" && locURL.Host == initialReq.URL.Host {
+			nextReq.Host = initialReq.Host
+		}
+		if err := rc.prepareHop(nextReq, curReq, len(via)); err != nil {
+			return nil, err
+		}
+
+		curReq = nextReq.WithContext(httptrace.WithClientTrace(ctx, trace))
+	}
+}
+
+func isRedirectStatus(code int) bool {
+	switch code {
+	case http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusSeeOther,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
 }
 
 func appendAuthQueryParams(rawURL string, authQueries []auth.QueryKV, resolver *vars.Resolver) string {

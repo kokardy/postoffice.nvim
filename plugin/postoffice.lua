@@ -53,3 +53,16 @@ vim.api.nvim_create_user_command("PostofficeResponse", function()
 end, {
   desc = "Toggle latest response window",
 })
+
+vim.api.nvim_create_user_command("PostofficeSavedResponses", function()
+  require("postoffice").saved_responses()
+end, {
+  desc = "Browse saved responses for request under cursor",
+})
+
+vim.api.nvim_create_user_command("PostofficeSaveResponse", function(opts)
+  require("postoffice").save_response(opts.args ~= "" and opts.args or nil)
+end, {
+  nargs = "?",
+  desc = "Save latest response to collection.json",
+})
