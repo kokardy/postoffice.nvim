@@ -251,23 +251,29 @@ end
 
 ---@param bufnr integer
 ---@param lines string[]
-local function apply_verbose_highlights(bufnr, lines)
+---@param body_range? { start_line?: integer, end_line?: integer }
+local function apply_verbose_highlights(bufnr, lines, body_range)
   vim.api.nvim_buf_clear_namespace(bufnr, ns_id, 0, -1)
+  local body_start = type(body_range) == "table" and type(body_range.start_line) == "number" and body_range.start_line or nil
+  local body_end = type(body_range) == "table" and type(body_range.end_line) == "number" and body_range.end_line or nil
   for idx, line in ipairs(lines) do
-    local hl = nil
-    if vim.startswith(line, "* ") or line == "*" then
-      hl = "PostofficeVerboseMeta"
-    elseif vim.startswith(line, "> ") or line == ">" then
-      hl = "PostofficeVerboseReq"
-    elseif vim.startswith(line, "< ") or line == "<" then
-      hl = "PostofficeVerboseResp"
-    end
-    if hl then
-      vim.api.nvim_buf_set_extmark(bufnr, ns_id, idx - 1, 0, {
-        end_row = idx - 1,
-        end_col = #line,
-        hl_group = hl,
-      })
+    local in_body = body_start and body_end and idx >= body_start and idx <= body_end
+    if not in_body then
+      local hl = nil
+      if vim.startswith(line, "* ") or line == "*" then
+        hl = "PostofficeVerboseMeta"
+      elseif vim.startswith(line, "> ") or line == ">" then
+        hl = "PostofficeVerboseReq"
+      elseif vim.startswith(line, "< ") or line == "<" then
+        hl = "PostofficeVerboseResp"
+      end
+      if hl then
+        vim.api.nvim_buf_set_extmark(bufnr, ns_id, idx - 1, 0, {
+          end_row = idx - 1,
+          end_col = #line,
+          hl_group = hl,
+        })
+      end
     end
   end
 end
@@ -383,10 +389,28 @@ local function render()
   else
     local d = M._last_data
     if M._current_view == "body" then
+      local has_body_file = type(d.body_file) == "string" and d.body_file ~= ""
       if d.is_binary then
+        if has_body_file then
+          lines = {
+            string.format("[Binary response: %s (%s)]", d.content_type or "unknown", format_size(d.size_bytes or 0)),
+            "バイナリレスポンスのためファイルに書き出しました。",
+            "ファイルパス (パス上で gf して開けます):",
+            d.body_file,
+          }
+        else
+          lines = {
+            string.format("[Binary response: %s (%d bytes)]", d.content_type or "unknown", d.size_bytes or 0),
+            "バイナリレスポンスのためテキスト表示を省略しました。",
+          }
+        end
+        ft = "text"
+      elseif has_body_file then
         lines = {
-          string.format("[Binary response: %s (%d bytes)]", d.content_type or "unknown", d.size_bytes or 0),
-          "バイナリレスポンスのためテキスト表示を省略しました。",
+          string.format("[Large response: %s (%s)]", d.content_type or "unknown", format_size(d.size_bytes or 0)),
+          "レスポンスサイズがインライン表示上限を超えたためファイルに書き出しました。",
+          "ファイルパス (パス上で gf して開けます):",
+          d.body_file,
         }
         ft = "text"
       else
@@ -440,7 +464,7 @@ local function render()
   vim.bo[bufnr].filetype = ft
 
   if M._current_view == "verbose" and M._last_data then
-    apply_verbose_highlights(bufnr, lines)
+    apply_verbose_highlights(bufnr, lines, M._last_data.verbose_body_range)
   elseif M._current_view == "tests" and M._last_data and test_line_hls then
     apply_line_highlights(bufnr, lines, test_line_hls)
   else

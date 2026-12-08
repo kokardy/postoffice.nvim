@@ -25,6 +25,10 @@ return h.suite("config & cli", function(ctx)
     assert.is_nil(config.options.env_search_dirs)
     assert.equals({ enabled = true }, config.options.diagnostics)
     assert.equals({
+      max_inline_bytes = 262144,
+      output_dir = nil,
+    }, config.options.response_body)
+    assert.equals({
       body = "1",
       headers = "2",
       request = "3",
@@ -46,6 +50,10 @@ return h.suite("config & cli", function(ctx)
       diagnostics = {
         enabled = false,
       },
+      response_body = {
+        max_inline_bytes = 65536,
+        output_dir = "/tmp/custom-bodies",
+      },
       response_keymaps = {
         close = "Q",
         next_view = "L",
@@ -57,6 +65,10 @@ return h.suite("config & cli", function(ctx)
     assert.is_true(config.options.insecure)
     assert.equals({ "/tmp/envs" }, config.options.env_search_dirs)
     assert.equals({ enabled = false }, config.options.diagnostics)
+    assert.equals({
+      max_inline_bytes = 65536,
+      output_dir = "/tmp/custom-bodies",
+    }, config.options.response_body)
     assert.equals("Q", config.options.response_keymaps.close)
     assert.equals("L", config.options.response_keymaps.next_view)
     assert.equals("1", config.options.response_keymaps.body)
@@ -67,11 +79,17 @@ return h.suite("config & cli", function(ctx)
     assert.equals("q", config.defaults.response_keymaps.close)
     assert.equals("vsplit", config.defaults.split_direction)
     assert.is_true(config.defaults.diagnostics.enabled)
+    assert.equals(262144, config.defaults.response_body.max_inline_bytes)
+    assert.is_nil(config.defaults.response_body.output_dir)
     config.setup({})
     assert.equals("q", config.options.response_keymaps.close)
     assert.equals("vsplit", config.options.split_direction)
     assert.equals(30000, config.options.timeout_ms)
     assert.equals({ enabled = true }, config.options.diagnostics)
+    assert.equals({
+      max_inline_bytes = 262144,
+      output_dir = nil,
+    }, config.options.response_body)
   end)
 
   ctx.it("cli.resolve_binary returns configured executable cli_path", function()

@@ -41,6 +41,8 @@ type Options struct {
 	Insecure                bool
 	Context                 context.Context
 	SkipBodyMaterialization bool
+	MaxInlineBodyBytes      int
+	ResponseBodyDir         string
 }
 
 // KV は展開済みのキー・値ペア。
@@ -102,24 +104,32 @@ type RequestSummary struct {
 	Body    string `json:"body"`
 }
 
+// VerboseBodyRange は verbose トレース内のインラインレスポンスボディ行範囲（1-based inclusive）。
+type VerboseBodyRange struct {
+	StartLine int `json:"start_line"`
+	EndLine   int `json:"end_line"`
+}
+
 // RunResult は `postoffice run` が stdout に返す JSON 構造。
 type RunResult struct {
-	StatusCode   int                 `json:"status_code"`
-	StatusText   string              `json:"status_text"`
-	Proto        string              `json:"proto"`
-	DurationMS   int64               `json:"duration_ms"`
-	Timings      Timings             `json:"timings"`
-	SizeBytes    int                 `json:"size_bytes"`
-	ContentType  string              `json:"content_type"`
-	Headers      []KV                `json:"headers"`
-	Body         string              `json:"body"`
-	IsBinary     bool                `json:"is_binary"`
-	Request      RequestSummary      `json:"request"`
-	Verbose      string              `json:"verbose"`
-	Warnings     []string            `json:"warnings"`
-	Tests        []script.TestResult `json:"tests,omitempty"`
-	ConsoleLogs  []script.ConsoleLog `json:"console_logs,omitempty"`
-	ScriptErrors []string            `json:"script_errors,omitempty"`
+	StatusCode       int                 `json:"status_code"`
+	StatusText       string              `json:"status_text"`
+	Proto            string              `json:"proto"`
+	DurationMS       int64               `json:"duration_ms"`
+	Timings          Timings             `json:"timings"`
+	SizeBytes        int                 `json:"size_bytes"`
+	ContentType      string              `json:"content_type"`
+	Headers          []KV                `json:"headers"`
+	Body             string              `json:"body"`
+	BodyFile         string              `json:"body_file,omitempty"`
+	IsBinary         bool                `json:"is_binary"`
+	Request          RequestSummary      `json:"request"`
+	Verbose          string              `json:"verbose"`
+	VerboseBodyRange *VerboseBodyRange   `json:"verbose_body_range,omitempty"`
+	Warnings         []string            `json:"warnings"`
+	Tests            []script.TestResult `json:"tests,omitempty"`
+	ConsoleLogs      []script.ConsoleLog `json:"console_logs,omitempty"`
+	ScriptErrors     []string            `json:"script_errors,omitempty"`
 }
 
 type executionContext struct {
@@ -733,16 +743,56 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	}
 	totalDur := time.Since(startTotal)
 
+	respCT := resp.Header.Get("Content-Type")
+	isBin := isBinaryContent(respCT, respBytes)
+	maxInlineBytes := opts.MaxInlineBodyBytes
+	if maxInlineBytes == 0 {
+		maxInlineBytes = defaultMaxInlineBodyBytes
+	}
+	exceedsLimit := !isBin && maxInlineBytes > 0 && len(respBytes) > maxInlineBytes
+	shouldDumpFile := len(respBytes) > 0 && (isBin || exceedsLimit)
+
+	var bodyFile string
+	var bodyWarnings []string
+	displayBody := ""
+	if shouldDumpFile {
+		savedPath, dumpErr := writeResponseBodyFile(
+			opts.ResponseBodyDir,
+			resolved.Method,
+			reqCopy.Name,
+			resolved.URL,
+			respCT,
+			resp.Header.Get("Content-Disposition"),
+			isBin,
+			respBytes,
+			time.Now(),
+		)
+		if dumpErr != nil {
+			bodyWarnings = append(bodyWarnings, fmt.Sprintf("レスポンスボディのファイル書き出しに失敗しました: %v", dumpErr))
+			tl.logf("* Failed to save response body to file: %v", dumpErr)
+		} else {
+			bodyFile = savedPath
+			ctLabel := respCT
+			if strings.TrimSpace(ctLabel) == "" {
+				ctLabel = "unknown"
+			}
+			if isBin {
+				tl.logf("* Binary response (%d bytes, %s)", len(respBytes), ctLabel)
+			} else {
+				tl.logf("* Response body (%d bytes, %s) exceeded inline limit (%d bytes)", len(respBytes), ctLabel, maxInlineBytes)
+			}
+			tl.logf("* Saved to: %s", bodyFile)
+		}
+	} else if !isBin && len(respBytes) > 0 {
+		displayBody = formatResponseBody(respCT, respBytes)
+		if displayBody != "" {
+			tl.logResponseBody(displayBody)
+		}
+	}
+
 	timings := tl.timings(totalDur)
 	tl.logf("* Timings: dns=%dms tcp=%dms tls=%dms ttfb=%dms total=%dms",
 		timings.DNSMS, timings.TCPMS, timings.TLSMS, timings.TTFBMS, timings.TotalMS)
-
-	respCT := resp.Header.Get("Content-Type")
-	isBin := isBinaryContent(respCT, respBytes)
-	displayBody := ""
-	if !isBin {
-		displayBody = formatResponseBody(respCT, respBytes)
-	}
 
 	// レスポンスヘッダ（順序安定）
 	respHeaders := flattenHeaders(resp.Header)
@@ -834,6 +884,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		ContentType: respCT,
 		Headers:     respHeaders,
 		Body:        displayBody,
+		BodyFile:    bodyFile,
 		IsBinary:    isBin,
 		Request: RequestSummary{
 			Method:  resolved.Method,
@@ -841,11 +892,12 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 			Headers: maskedHeaders,
 			Body:    summaryBody,
 		},
-		Verbose:      tl.String(),
-		Warnings:     mergeWarnings(resolved.Warnings, execCtx.resolver.Warnings()),
-		Tests:        allTests,
-		ConsoleLogs:  allLogs,
-		ScriptErrors: allScriptErrs,
+		Verbose:          tl.String(),
+		VerboseBodyRange: tl.responseBodyRange(),
+		Warnings:         mergeWarnings(resolved.Warnings, execCtx.resolver.Warnings(), bodyWarnings),
+		Tests:            allTests,
+		ConsoleLogs:      allLogs,
+		ScriptErrors:     allScriptErrs,
 	}, nil
 }
 
@@ -1029,14 +1081,15 @@ func (v *verboseRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 type traceLogger struct {
-	mu           sync.Mutex
-	lines        []string
-	pendingReq   *http.Request
-	resolver     *vars.Resolver
-	bodyPreview  string
-	isBinaryBody bool
-	bodyLen      int
-	hopCount     int
+	mu            sync.Mutex
+	lines         []string
+	pendingReq    *http.Request
+	resolver      *vars.Resolver
+	bodyPreview   string
+	isBinaryBody  bool
+	bodyLen       int
+	hopCount      int
+	respBodyRange *VerboseBodyRange
 
 	dnsStart  time.Time
 	dnsDur    time.Duration
@@ -1159,6 +1212,35 @@ func (t *traceLogger) logResponse(resp *http.Response) {
 		}
 	}
 	t.lines = append(t.lines, "<")
+}
+
+func (t *traceLogger) logResponseBody(body string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	text := strings.ReplaceAll(body, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "")
+	text = strings.TrimSuffix(text, "\n")
+	if t.resolver != nil {
+		text = t.resolver.Mask(text)
+	}
+	bodyLines := strings.Split(text, "\n")
+	startLine := len(t.lines) + 1
+	t.lines = append(t.lines, bodyLines...)
+	endLine := len(t.lines)
+	t.respBodyRange = &VerboseBodyRange{
+		StartLine: startLine,
+		EndLine:   endLine,
+	}
+}
+
+func (t *traceLogger) responseBodyRange() *VerboseBodyRange {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.respBodyRange == nil {
+		return nil
+	}
+	cp := *t.respBodyRange
+	return &cp
 }
 
 func (t *traceLogger) startDNS() {

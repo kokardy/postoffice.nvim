@@ -264,4 +264,86 @@ return h.suite("response", function(ctx)
     assert.equals({ "(no test results)" }, vim.api.nvim_buf_get_lines(response._bufnr, 0, -1, false))
     assert.is_nil(vim.wo[get_response_win()].winbar:find("Tests", 1, true))
   end)
+
+  ctx.it("skips verbose highlights inside verbose_body_range", function()
+    local data = sample_response_data()
+    data.verbose = table.concat({
+      "* Connected to example.com",
+      "> POST /items HTTP/1.1",
+      "< HTTP/1.1 200 OK",
+      "<",
+      "{",
+      '  "meta": "* inside body",',
+      "> quoted line inside body",
+      "< tag inside body",
+      "}",
+      "* Timings: dns=1ms tcp=2ms tls=0ms ttfb=5ms total=8ms",
+    }, "\n")
+    data.verbose_body_range = { start_line = 5, end_line = 9 }
+
+    response.show(data)
+    response.set_view("verbose")
+
+    local bufnr = response._bufnr
+    local ns_id = vim.api.nvim_get_namespaces().postoffice_response
+    local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
+    assert.equals(5, #extmarks)
+
+    local rows = {}
+    for _, em in ipairs(extmarks) do
+      rows[em[2] + 1] = em[4].hl_group
+    end
+    assert.equals("PostofficeVerboseMeta", rows[1])
+    assert.equals("PostofficeVerboseReq", rows[2])
+    assert.equals("PostofficeVerboseResp", rows[3])
+    assert.equals("PostofficeVerboseResp", rows[4])
+    assert.is_nil(rows[5])
+    assert.is_nil(rows[6])
+    assert.is_nil(rows[7])
+    assert.is_nil(rows[8])
+    assert.is_nil(rows[9])
+    assert.equals("PostofficeVerboseMeta", rows[10])
+  end)
+
+  ctx.it("renders saved file path notice for offloaded text and binary responses", function()
+    response.show({
+      status_code = 200,
+      status_text = "200 OK",
+      duration_ms = 25,
+      size_bytes = 524288,
+      is_binary = false,
+      content_type = "application/json",
+      body = "",
+      body_file = "/tmp/postoffice/20261206-190512_GET_list-users.json",
+    })
+
+    local bufnr = response._bufnr
+    assert.equals("text", vim.bo[bufnr].filetype)
+    assert.equals({
+      "[Large response: application/json (512.0 KB)]",
+      "レスポンスサイズがインライン表示上限を超えたためファイルに書き出しました。",
+      "ファイルパス (パス上で gf して開けます):",
+      "/tmp/postoffice/20261206-190512_GET_list-users.json",
+    }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+
+    response.show({
+      status_code = 200,
+      status_text = "200 OK",
+      duration_ms = 12,
+      size_bytes = 1024,
+      is_binary = true,
+      content_type = "image/png",
+      body = "",
+      body_file = "/tmp/postoffice/20261206-190512_GET_avatar.png",
+    })
+
+    bufnr = response._bufnr
+    assert.equals("text", vim.bo[bufnr].filetype)
+    assert.equals({
+      "[Binary response: image/png (1.0 KB)]",
+      "バイナリレスポンスのためファイルに書き出しました。",
+      "ファイルパス (パス上で gf して開けます):",
+      "/tmp/postoffice/20261206-190512_GET_avatar.png",
+    }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+  end)
 end)

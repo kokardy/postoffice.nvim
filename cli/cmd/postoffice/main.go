@@ -99,6 +99,8 @@ func runExec(args []string) {
 	baseDir := fs.String("base-dir", "", "base directory for relative paths")
 	timeoutMS := fs.Int("timeout", 30000, "timeout in milliseconds")
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
+	maxInlineBodyBytes := fs.Int("max-inline-body-bytes", 262144, "max inline response body size in bytes (<=0 disables limit)")
+	responseBodyDir := fs.String("response-body-dir", "", "directory to write large or binary response bodies")
 	if err := fs.Parse(args); err != nil {
 		exitErr("INVALID_ARGS", err.Error(), 1)
 	}
@@ -111,15 +113,22 @@ func runExec(args []string) {
 		exitErr("READ_ERROR", err.Error(), 1)
 	}
 
+	optMaxInline := *maxInlineBodyBytes
+	if optMaxInline <= 0 {
+		optMaxInline = -1
+	}
+
 	res, err := httpexec.Execute(string(stdinBytes), httpexec.Options{
-		Index:       *index,
-		EnvPath:     *envPath,
-		GlobalsPath: *globalsPath,
-		SourcePath:  *sourcePath,
-		StateDir:    *stateDir,
-		BaseDir:     *baseDir,
-		TimeoutMS:   *timeoutMS,
-		Insecure:    *insecure,
+		Index:              *index,
+		EnvPath:            *envPath,
+		GlobalsPath:        *globalsPath,
+		SourcePath:         *sourcePath,
+		StateDir:           *stateDir,
+		BaseDir:            *baseDir,
+		TimeoutMS:          *timeoutMS,
+		Insecure:           *insecure,
+		MaxInlineBodyBytes: optMaxInline,
+		ResponseBodyDir:    *responseBodyDir,
 	})
 	if err != nil {
 		exitErrFrom("EXEC_ERROR", err, 2)

@@ -73,6 +73,28 @@ function M.run(on_done)
     table.insert(args, "--insecure")
   end
 
+  local rb_cfg = type(config.options.response_body) == "table" and config.options.response_body or {}
+  local max_inline = rb_cfg.max_inline_bytes
+  if type(max_inline) == "number" then
+    max_inline = math.floor(max_inline)
+    if max_inline <= 0 then
+      max_inline = 0
+    end
+  else
+    max_inline = 262144
+  end
+  table.insert(args, "--max-inline-body-bytes")
+  table.insert(args, tostring(max_inline))
+
+  local output_dir = rb_cfg.output_dir
+  if type(output_dir) == "string" and output_dir ~= "" then
+    output_dir = vim.fn.fnamemodify(vim.fn.expand(output_dir), ":p")
+  else
+    output_dir = vim.fs.joinpath((vim.uv or vim.loop).os_tmpdir(), "postoffice")
+  end
+  table.insert(args, "--response-body-dir")
+  table.insert(args, output_dir)
+
   local collection_source_path = saved_responses.get_source_path(bufnr)
   local run_ctx = nil
   if collection_source_path and collection_source_path ~= "" then

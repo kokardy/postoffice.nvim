@@ -270,6 +270,62 @@ filter = "open"
 		}
 	})
 
+	t.Run("max-inline-body-bytes and response-body-dir flags", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"message":"` + strings.Repeat("x", 100) + `"}`))
+		}))
+		defer srv.Close()
+
+		outDir := filepath.Join(t.TempDir(), "bodies")
+		tomlInput := "[[request]]\nname = \"FlagTest\"\nmethod = \"GET\"\nurl = \"" + srv.URL + "/big\"\n"
+
+		stdout, stderr, code := runCLI(t, tomlInput, "run",
+			"--index", "0",
+			"--max-inline-body-bytes", "32",
+			"--response-body-dir", outDir,
+		)
+		if code != 0 {
+			t.Fatalf("run failed (code=%d): %s", code, stderr)
+		}
+		var offloaded struct {
+			Body     string `json:"body"`
+			BodyFile string `json:"body_file"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &offloaded); err != nil {
+			t.Fatal(err)
+		}
+		if offloaded.Body != "" || offloaded.BodyFile == "" {
+			t.Fatalf("expected offloaded response, got %+v", offloaded)
+		}
+		if filepath.Dir(offloaded.BodyFile) != outDir {
+			t.Fatalf("expected file inside %q, got %q", outDir, offloaded.BodyFile)
+		}
+
+		stdout2, stderr2, code2 := runCLI(t, tomlInput, "run",
+			"--index", "0",
+			"--max-inline-body-bytes", "0",
+			"--response-body-dir", outDir,
+		)
+		if code2 != 0 {
+			t.Fatalf("run unlimited failed (code=%d): %s", code2, stderr2)
+		}
+		var inlined struct {
+			Body             string `json:"body"`
+			BodyFile         string `json:"body_file"`
+			VerboseBodyRange *struct {
+				StartLine int `json:"start_line"`
+				EndLine   int `json:"end_line"`
+			} `json:"verbose_body_range"`
+		}
+		if err := json.Unmarshal([]byte(stdout2), &inlined); err != nil {
+			t.Fatal(err)
+		}
+		if inlined.Body == "" || inlined.BodyFile != "" || inlined.VerboseBodyRange == nil {
+			t.Fatalf("expected inline response when limit is 0, got %+v", inlined)
+		}
+	})
+
 	t.Run("execution errors", func(t *testing.T) {
 		_, stderr, code := runCLI(t, "[[request]]\nurl = \"http://127.0.0.1:1\"", "run", "--index", "5")
 		if code != 2 {

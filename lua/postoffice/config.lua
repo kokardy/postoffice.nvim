@@ -14,6 +14,10 @@ local M = {}
 ---@class PostofficeDiagnosticsConfig
 ---@field enabled boolean
 
+---@class PostofficeResponseBodyConfig
+---@field max_inline_bytes integer
+---@field output_dir? string
+
 ---@class PostofficeConfig
 ---@field cli_path? string
 ---@field split_direction "vsplit"|"split"
@@ -21,6 +25,7 @@ local M = {}
 ---@field insecure boolean
 ---@field env_search_dirs? string[]
 ---@field diagnostics PostofficeDiagnosticsConfig
+---@field response_body PostofficeResponseBodyConfig
 ---@field response_keymaps PostofficeResponseKeymaps
 
 ---@type PostofficeConfig
@@ -32,6 +37,10 @@ M.defaults = {
   env_search_dirs = nil,
   diagnostics = {
     enabled = true,
+  },
+  response_body = {
+    max_inline_bytes = 262144,
+    output_dir = nil,
   },
   response_keymaps = {
     body = "1",

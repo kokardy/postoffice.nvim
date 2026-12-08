@@ -194,5 +194,7 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
     local args_text = h.read_file(captured_file)
     assert.contains(vim.fn.fnamemodify(toml_a, ":p"), args_text)
     assert.contains(vim.fn.fnamemodify(toml_b, ":p"), args_text)
+    assert.contains("--max-inline-body-bytes\n262144", args_text)
+    assert.contains("--response-body-dir", args_text)
   end)
 end)

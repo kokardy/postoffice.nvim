@@ -163,6 +163,8 @@ TOML テキストを元 `collection.json` と非破壊マージして JSON へ�
   - `--base-dir <dir>`: `body.mode = "file"` や `formdata` の相対ファイルパス解決基準ディレクトリ（任意、デフォルトはカレントディレクトリ）
   - `--timeout <ms>`: リクエスト全体のタイムアウト（ミリ秒、デフォルト `30000`）
   - `--insecure`: TLS 証明書検証スキップフラグ（任意）
+  - `--max-inline-body-bytes <bytes>`: レスポンスボディを JSON/Verbose へインライン表示する上限バイト数（デフォルト `262144`、`<= 0` で上限無効）
+  - `--response-body-dir <dir>`: バイナリまたはサイズ上限超過レスポンスボディの書き出し先ディレクトリ（任意、デフォルトは OS 一時ディレクトリ配下の `postoffice`）
 - **入力 (`stdin`)**: バッファ上の TOML テキスト
 - **出力 (`stdout`)**: 以下のレスポンス JSON
 
@@ -185,6 +187,7 @@ TOML テキストを元 `collection.json` と非破壊マージして JSON へ�
     { "key": "Content-Type", "value": "application/json; charset=utf-8" }
   ],
   "body": "{\"ok\":true}",
+  "body_file": "",
   "is_binary": false,
   "request": {
     "method": "POST",
@@ -196,6 +199,10 @@ TOML テキストを元 `collection.json` と非破壊マージして JSON へ�
     "body": "{\n  \"name\": \"alice\"\n}"
   },
   "verbose": "*   Trying 93.184.216.34:443...\n* Connected to api.example.com ...\n> POST /v1/users HTTP/2\n> Authorization: Bearer ********\n...",
+  "verbose_body_range": {
+    "start_line": 12,
+    "end_line": 14
+  },
   "warnings": [
     "未定義の変数があります: {{optional_flag}}"
   ]
@@ -236,13 +243,19 @@ Go 標準の `net/http` に `net/http/httptrace.ClientTrace`、カスタム `htt
 - `< ` 接頭辞: 実際の受信レスポンス
   - ステータスライン（例: `< HTTP/2.0 200 OK`）
   - 受信レスポンスヘッダ全行（複数行の `Set-Cookie` 等も順序通りに記録）
+  - 空行（`<`）の直後（`* Timings:` の直前）に、インライン表示対象テキストレスポンスの整形済みボディを `< ` 接頭辞**なし**で記録します（機密値はマスク済み）。Neovim 側では `verbose_body_range` で示される行区間を接頭辞ハイライトの対象外にします。
+  - バイナリレスポンスまたはインライン上限超過レスポンスをファイルへ書き出した場合は、ボディ全文の代わりに `* Binary response (...)` / `* Response body (...) exceeded inline limit (...)` および `* Saved to: <filepath>` を記録します。
 - **リダイレクト時の挙動**:
   - リダイレクトが発生した場合、各ホップの `>`（リクエスト）と `<`（3xx レスポンス）および `* Issue another request to this URL: ...` を時系列で記録します。
 
-### 6.2 レスポンスボディの整形とバイナリ判定
+### 6.2 レスポンスボディの整形・バイナリ判定・ファイル書き出し
 
-- レスポンスの `Content-Type` が `application/json` や `+json` の場合、またはテキストとして有効な JSON の場合は、Neovim 側の Body ビュー表示時にインデント整形（Go CLI 側または Lua 側での整形、ただし `size_bytes` は元の生バイト長を保持）を行います。
-- バイナリコンテンツ（画像・PDF・ZIP 等、または非 UTF-8 制御文字を含むデータ）の場合は `is_binary: true` として扱い、Body ビューではバイナリサイズと保存/プレビュー不可の案内を表示します。
+- レスポンスの `Content-Type` が `application/json` や `+json` の場合、またはテキストとして有効な JSON の場合は、インライン表示時（Body ビューおよび Verbose ビュー）にインデント整形（`size_bytes` は元の生バイト長を保持）を行います。
+- バイナリコンテンツ（画像・PDF・ZIP 等、または非 UTF-8 制御文字を含むデータ）の場合は `is_binary: true` として扱い、空でなければサイズに関わらず出力ディレクトリへ生バイト列のまま書き出し、`body_file` に保存先パスを返します。
+- テキストコンテンツでも `len(respBytes)` が `max_inline_bytes`（デフォルト `262144` bytes = 256 KB、`<= 0` で上限無効）を超えた場合は、受信した生バイト列そのままをファイルへ書き出し、`body` は空にして `body_file` に保存先パスを返します。Body / Verbose ビューではサイズ・Content-Type・`gf` で開ける保存先ファイルパスを案内します。
+- **出力先・ファイル命名規則**:
+  - 既定ディレクトリは OS 一時ディレクトリ配下の `postoffice`（`setup({ response_body = { output_dir = ... } })` で変更可能、未存在時は自動作成）。
+  - ファイル名は `<YYYYMMDD-HHMMSS>_<METHOD>_<リクエスト名(なければURLパス)>.<推定拡張子>`（サニタイズ済み、`Content-Disposition` または `Content-Type` から拡張子推定、同秒衝突時は `-1`, `-2` を付与）とします。
 
 ---
 
@@ -341,6 +354,12 @@ require("postoffice").setup({
 
   -- 環境ファイルを探索する追加ディレクトリ（nil 時は編集中ファイルから上位探索）
   env_search_dirs = nil,
+
+  -- 大きいテキストレスポンスやバイナリレスポンスのファイル書き出し設定
+  response_body = {
+    max_inline_bytes = 262144,
+    output_dir = nil,
+  },
 
   -- レスポンスバッファ内のローカルキーマップ
   response_keymaps = {

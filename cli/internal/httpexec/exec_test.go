@@ -1,14 +1,17 @@
 package httpexec
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/postman"
 )
@@ -496,5 +499,222 @@ pm.collectionVariables.set("c", "c-persisted-on-fail");
 	}
 	if colState["c"].Value != "c-persisted-on-fail" {
 		t.Fatalf("collection mutation not persisted on failure: %+v", colState)
+	}
+}
+
+func TestExecuteVerboseIncludesFormattedBodyAndMasksSecrets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","echo":"resp-secret-xyz","note":"* bullet\n> quote\n< tag"}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "test.postman_environment.json")
+	if err := os.WriteFile(envPath, []byte(`{
+  "name": "Test",
+  "values": [
+    { "key": "resp_secret", "value": "resp-secret-xyz", "type": "secret" }
+  ]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlText := `
+[[request]]
+name = "Verbose Body"
+method = "GET"
+url = "` + srv.URL + `/items?s={{resp_secret}}"
+`
+	res, err := Execute(tomlText, Options{
+		Index:   0,
+		EnvPath: envPath,
+	})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+
+	if res.BodyFile != "" {
+		t.Fatalf("expected inline body without BodyFile, got %q", res.BodyFile)
+	}
+	if strings.Contains(res.Verbose, "resp-secret-xyz") {
+		t.Fatalf("secret leaked in verbose:\n%s", res.Verbose)
+	}
+	if res.VerboseBodyRange == nil {
+		t.Fatalf("expected VerboseBodyRange to be set, verbose:\n%s", res.Verbose)
+	}
+
+	lines := strings.Split(res.Verbose, "\n")
+	if res.VerboseBodyRange.StartLine < 1 || res.VerboseBodyRange.EndLine > len(lines) || res.VerboseBodyRange.StartLine > res.VerboseBodyRange.EndLine {
+		t.Fatalf("invalid VerboseBodyRange %+v for %d lines", res.VerboseBodyRange, len(lines))
+	}
+
+	// 空行 `<` の直後に開始し、直後に `* Timings:` が来ること
+	if lines[res.VerboseBodyRange.StartLine-2] != "<" {
+		t.Fatalf("expected `<` line right before body range, got %q", lines[res.VerboseBodyRange.StartLine-2])
+	}
+	if !strings.HasPrefix(lines[res.VerboseBodyRange.EndLine], "* Timings:") {
+		t.Fatalf("expected `* Timings:` right after body range, got %q", lines[res.VerboseBodyRange.EndLine])
+	}
+
+	bodySlice := lines[res.VerboseBodyRange.StartLine-1 : res.VerboseBodyRange.EndLine]
+	bodyText := strings.Join(bodySlice, "\n")
+	if !strings.Contains(bodyText, `"echo": "********"`) {
+		t.Fatalf("expected masked secret inside verbose body:\n%s", bodyText)
+	}
+	for _, l := range bodySlice {
+		if strings.HasPrefix(l, "< ") {
+			t.Fatalf("verbose body lines must not have `< ` prefix: %q", l)
+		}
+	}
+}
+
+func TestExecuteOffloadsLargeTextAndBinaryResponses(t *testing.T) {
+	rawLargeJSON := `{"items":["` + strings.Repeat("a", 300) + `"],"tail":true}`
+	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/large":
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write([]byte(rawLargeJSON))
+		case "/image":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case "/attachment":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", `attachment; filename="report.PDF"`)
+			_, _ = w.Write(pngBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	outDir := filepath.Join(t.TempDir(), "nested", "responses")
+	tomlText := `
+[[request]]
+name = "List Users"
+method = "GET"
+url = "` + srv.URL + `/large"
+
+[[request]]
+name = "Get Avatar"
+method = "GET"
+url = "` + srv.URL + `/image"
+
+[[request]]
+name = "Download Report"
+method = "GET"
+url = "` + srv.URL + `/attachment"
+`
+
+	// 1. テキスト上限超過時は生バイト列をファイル書き出しし、Body は空・VerboseBodyRange は nil
+	resLarge, err := Execute(tomlText, Options{
+		Index:              0,
+		MaxInlineBodyBytes: 128,
+		ResponseBodyDir:    outDir,
+	})
+	if err != nil {
+		t.Fatalf("Execute /large failed: %v", err)
+	}
+	if resLarge.Body != "" {
+		t.Fatalf("expected empty inline Body when offloaded, got %q", resLarge.Body)
+	}
+	if resLarge.BodyFile == "" {
+		t.Fatal("expected BodyFile to be set")
+	}
+	if resLarge.VerboseBodyRange != nil {
+		t.Fatalf("expected nil VerboseBodyRange when offloaded, got %+v", resLarge.VerboseBodyRange)
+	}
+	if !strings.Contains(resLarge.Verbose, "* Saved to: "+resLarge.BodyFile) {
+		t.Fatalf("expected saved path notice in verbose:\n%s", resLarge.Verbose)
+	}
+	baseLarge := filepath.Base(resLarge.BodyFile)
+	if !regexp.MustCompile(`^\d{8}-\d{6}_GET_List-Users\.json$`).MatchString(baseLarge) {
+		t.Fatalf("unexpected large filename: %q", baseLarge)
+	}
+	gotLarge, err := os.ReadFile(resLarge.BodyFile)
+	if err != nil {
+		t.Fatalf("failed reading BodyFile: %v", err)
+	}
+	if string(gotLarge) != rawLargeJSON {
+		t.Fatalf("expected raw bytes preserved in BodyFile, got %q", string(gotLarge))
+	}
+
+	// 2. MaxInlineBodyBytes: -1 でサイズ上限を無効化
+	resUnlimited, err := Execute(tomlText, Options{
+		Index:              0,
+		MaxInlineBodyBytes: -1,
+		ResponseBodyDir:    outDir,
+	})
+	if err != nil {
+		t.Fatalf("Execute unlimited failed: %v", err)
+	}
+	if resUnlimited.BodyFile != "" || resUnlimited.Body == "" || resUnlimited.VerboseBodyRange == nil {
+		t.Fatalf("expected inline body when limit disabled, got bodyFile=%q range=%+v", resUnlimited.BodyFile, resUnlimited.VerboseBodyRange)
+	}
+
+	// 3. バイナリレスポンスは小サイズでも書き出し（image/png -> .png）
+	resBin, err := Execute(tomlText, Options{
+		Index:              1,
+		MaxInlineBodyBytes: 4096,
+		ResponseBodyDir:    outDir,
+	})
+	if err != nil {
+		t.Fatalf("Execute /image failed: %v", err)
+	}
+	if !resBin.IsBinary || resBin.Body != "" || resBin.BodyFile == "" {
+		t.Fatalf("unexpected binary result: isBin=%v body=%q file=%q", resBin.IsBinary, resBin.Body, resBin.BodyFile)
+	}
+	if !strings.HasSuffix(resBin.BodyFile, ".png") {
+		t.Fatalf("expected .png extension, got %q", resBin.BodyFile)
+	}
+	if !strings.Contains(resBin.Verbose, "* Binary response") || !strings.Contains(resBin.Verbose, "* Saved to: "+resBin.BodyFile) {
+		t.Fatalf("expected binary saved notice in verbose:\n%s", resBin.Verbose)
+	}
+	gotBin, err := os.ReadFile(resBin.BodyFile)
+	if err != nil || !bytes.Equal(gotBin, pngBytes) {
+		t.Fatalf("binary file content mismatch: err=%v len=%d", err, len(gotBin))
+	}
+
+	// 4. Content-Disposition の filename 拡張子を優先採用 (.pdf)
+	resDisp, err := Execute(tomlText, Options{
+		Index:           2,
+		ResponseBodyDir: outDir,
+	})
+	if err != nil {
+		t.Fatalf("Execute /attachment failed: %v", err)
+	}
+	if !strings.HasSuffix(resDisp.BodyFile, ".pdf") {
+		t.Fatalf("expected .pdf extension from Content-Disposition, got %q", resDisp.BodyFile)
+	}
+}
+
+func TestWriteResponseBodyFileNamingAndCollision(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 6, 19, 5, 12, 0, time.UTC)
+
+	p1, err := writeResponseBodyFile(dir, "post", "", "https://api.example.com/v1/orders/", "application/vnd.api+json", "", false, []byte("{}"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := writeResponseBodyFile(dir, "post", "", "https://api.example.com/v1/orders/", "application/vnd.api+json", "", false, []byte("{}"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p3, err := writeResponseBodyFile(dir, "post", "", "https://api.example.com/v1/orders/", "application/vnd.api+json", "", false, []byte("{}"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if filepath.Base(p1) != "20261206-190512_POST_v1-orders.json" {
+		t.Fatalf("unexpected p1 base: %q", filepath.Base(p1))
+	}
+	if filepath.Base(p2) != "20261206-190512_POST_v1-orders-1.json" {
+		t.Fatalf("unexpected p2 base: %q", filepath.Base(p2))
+	}
+	if filepath.Base(p3) != "20261206-190512_POST_v1-orders-2.json" {
+		t.Fatalf("unexpected p3 base: %q", filepath.Base(p3))
 	}
 }

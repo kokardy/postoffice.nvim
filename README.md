@@ -63,6 +63,12 @@ require("postoffice").setup({
   -- When nil, searches the buffer directory, git root, and current working directory.
   env_search_dirs = nil,
 
+  -- Large text / binary response body file offloading settings.
+  response_body = {
+    max_inline_bytes = 262144, -- 256 KB (<= 0 disables size limit for text)
+    output_dir = nil,          -- Defaults to <os_tmpdir>/postoffice
+  },
+
   -- Buffer-local normal-mode keymaps inside the response window.
   -- Set a key to "" or false to disable that mapping.
   response_keymaps = {
@@ -86,6 +92,7 @@ require("postoffice").setup({
 | `timeout_ms` | `number` | `30000` | HTTP request timeout in milliseconds passed to `--timeout`. |
 | `insecure` | `boolean` | `false` | When `true`, passes `--insecure` to skip TLS certificate verification for both `:PostofficeRun` and `:PostofficeCopyCurl`. |
 | `env_search_dirs` | `string[] \| nil` | `nil` | List of directories to scan for `*.postman_environment.json`. When `nil`, scans the active buffer's directory, the nearest `.git` project root, and `getcwd()`. |
+| `response_body` | `table` | `{ max_inline_bytes = 262144, output_dir = nil }` | Response body offloading settings. Text responses larger than `max_inline_bytes` (`<= 0` disables limit) and non-empty binary responses are saved raw to `output_dir` (defaults to `<os_tmpdir>/postoffice`). |
 | `response_keymaps` | `table` | See above | Buffer-local normal-mode keymaps bound in the response window (`body`, `headers`, `request`, `verbose`, `next_view`, `prev_view`, `close`). |
 
 ### Keymap Configuration Example
@@ -228,10 +235,10 @@ Execution results open in a single reusable read-only split buffer (`postoffice:
 
 The `winbar` displays the HTTP status code/text (color-coded by status class), response duration (`ms`), payload size (`B` / `KB` / `MB`), and the 4 view tabs:
 
-- `Body`: Formatted response body with `filetype` inferred from `Content-Type` (`json`, `xml`, `html`, `yaml`, `javascript`, or `text`). Binary responses show a size summary instead of raw bytes.
+- `Body`: Formatted response body with `filetype` inferred from `Content-Type` (`json`, `xml`, `html`, `yaml`, `javascript`, or `text`). Binary responses and text responses exceeding `response_body.max_inline_bytes` are saved raw to disk and display the file path (openable with `gf`).
 - `Headers`: HTTP protocol, status line, and response headers (`filetype=http`).
 - `Request`: Resolved HTTP method, URL, headers, and body with secrets masked (`filetype=http`).
-- `Verbose`: `curl -v`-style trace log (`* ` connection/TLS/timing info, `> ` sent request, `< ` received response) with secrets masked (`filetype=postoffice_verbose`).
+- `Verbose`: `curl -v`-style trace log (`* ` connection/TLS/timing info, `> ` sent request, `< ` received response headers followed by the formatted response body without prefix or the saved file notice) with secrets masked (`filetype=postoffice_verbose`).
 
 ### Response Window Keymaps
 
