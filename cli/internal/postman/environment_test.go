@@ -305,3 +305,83 @@ func TestEffectiveVarsAndLocalOverridePath(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeEnvironmentOverridePreservesSecretMetadata(t *testing.T) {
+	t.Run("disabled secret key in local override preserves secret metadata in Values", func(t *testing.T) {
+		dir := t.TempDir()
+		basePath := filepath.Join(dir, "env.postman_environment.json")
+		localPath := filepath.Join(dir, "env.postman_environment.local.json")
+
+		if err := os.WriteFile(basePath, []byte(`{
+  "name": "Env",
+  "values": [
+    { "key": "api_secret", "value": "init-secret", "type": "secret", "enabled": true },
+    { "key": "plain", "value": "v1", "type": "default", "enabled": true }
+  ]
+}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(localPath, []byte(`{
+  "values": [
+    { "key": "api_secret", "value": "", "type": "secret", "enabled": false }
+  ]
+}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		env, err := LoadEnvironment(basePath)
+		if err != nil {
+			t.Fatalf("LoadEnvironment failed: %v", err)
+		}
+		if _, exists := env.EffectiveVars()["api_secret"]; exists {
+			t.Fatal("disabled api_secret must not appear in EffectiveVars")
+		}
+		var foundSecret bool
+		for _, v := range env.Values {
+			if v.Key == "api_secret" {
+				foundSecret = true
+				if v.Type != "secret" || v.Enabled {
+					t.Fatalf("expected disabled secret metadata preserved, got %+v", v)
+				}
+			}
+		}
+		if !foundSecret {
+			t.Fatalf("expected disabled secret key retained in env.Values, got %+v", env.Values)
+		}
+	})
+
+	t.Run("base disabled secret enabled in local override inherits secret type", func(t *testing.T) {
+		dir := t.TempDir()
+		basePath := filepath.Join(dir, "env.postman_environment.json")
+		localPath := filepath.Join(dir, "env.postman_environment.local.json")
+
+		if err := os.WriteFile(basePath, []byte(`{
+  "name": "Env",
+  "values": [
+    { "key": "disabled_secret", "value": "base-val", "type": "secret", "enabled": false }
+  ]
+}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(localPath, []byte(`{
+  "values": [
+    { "key": "disabled_secret", "value": "override-val", "enabled": true }
+  ]
+}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		env, err := LoadEnvironment(basePath)
+		if err != nil {
+			t.Fatalf("LoadEnvironment failed: %v", err)
+		}
+		eff := env.EffectiveVars()
+		got, exists := eff["disabled_secret"]
+		if !exists {
+			t.Fatal("expected disabled_secret to be enabled by local override")
+		}
+		if got.Value != "override-val" || got.Type != "secret" {
+			t.Fatalf("expected secret type inherited for base disabled secret, got %+v", got)
+		}
+	})
+}

@@ -175,6 +175,19 @@ func mergeEnvironmentOverride(base, override *Environment) *Environment {
 	if override == nil {
 		return base
 	}
+	// ベース側・オーバーライド側の全エントリ（disabled 含む）から secret メタデータを収集する。
+	secretKeys := make(map[string]bool)
+	for _, v := range base.Values {
+		if v.Key != "" && v.Type == "secret" {
+			secretKeys[v.Key] = true
+		}
+	}
+	for _, v := range override.Values {
+		if v.Key != "" && v.Type == "secret" {
+			secretKeys[v.Key] = true
+		}
+	}
+
 	// ベース側の有効値をまず解決し、override 側（同一キー内の後勝ち含む）で key 単位に上書きする。
 	// override で enabled: false が明示された場合はベース側の同キーを無効化する。
 	resolved := base.EffectiveVars()
@@ -188,21 +201,45 @@ func mergeEnvironmentOverride(base, override *Environment) *Environment {
 			delete(resolved, k)
 			continue
 		}
-		// override 側で type が default のまま未指定相当ならベースの secret 属性を引き継げるよう配慮
-		if baseVar, ok := resolved[k]; ok && baseVar.Type == "secret" && v.Type != "secret" {
+		// override 側で type が default のまま未指定相当ならベースの secret 属性を引き継ぐ
+		if secretKeys[k] && v.Type != "secret" {
 			v.Type = "secret"
 		}
 		resolved[k] = v
 	}
 
+	allKeys := make([]string, 0, len(resolved)+len(secretKeys))
+	seen := make(map[string]bool, len(resolved)+len(secretKeys))
+	for k := range resolved {
+		allKeys = append(allKeys, k)
+		seen[k] = true
+	}
+	for k := range secretKeys {
+		if !seen[k] {
+			allKeys = append(allKeys, k)
+			seen[k] = true
+		}
+	}
+	sort.Strings(allKeys)
+
 	merged := &Environment{
 		ID:     base.ID,
 		Name:   base.Name,
 		Scope:  base.Scope,
-		Values: make([]EnvVar, 0, len(resolved)),
+		Values: make([]EnvVar, 0, len(allKeys)),
 	}
-	for _, v := range resolved {
-		merged.Values = append(merged.Values, v)
+	for _, k := range allKeys {
+		if v, ok := resolved[k]; ok {
+			merged.Values = append(merged.Values, v)
+			continue
+		}
+		// 無効化された secret キーも後続セッションの Resolver が markSecretKey できるよう保持する
+		merged.Values = append(merged.Values, EnvVar{
+			Key:     k,
+			Value:   "",
+			Type:    "secret",
+			Enabled: false,
+		})
 	}
 	return merged
 }

@@ -251,3 +251,41 @@ func TestSecretMetadataPreservedAfterUnsetAndClear(t *testing.T) {
 		t.Fatalf("re-set global secret after clear was not masked: %q", masked)
 	}
 }
+
+func TestSecretMetadataPreservedAcrossSaveAndReloadAfterUnset(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "dev.postman_environment.json")
+	if err := os.WriteFile(envPath, []byte(`{
+  "name": "Dev",
+  "values": [
+    { "key": "api_key", "value": "init-secret", "type": "secret", "enabled": true }
+  ]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env1, err := postman.LoadEnvironment(envPath)
+	if err != nil {
+		t.Fatalf("LoadEnvironment 1 failed: %v", err)
+	}
+	r1 := NewResolver(nil, nil, nil, env1)
+	r1.UnsetScope("environment", "api_key")
+	if err := postman.SaveLocalOverride(envPath, r1.DirtyEnv()); err != nil {
+		t.Fatalf("SaveLocalOverride failed: %v", err)
+	}
+
+	env2, err := postman.LoadEnvironment(envPath)
+	if err != nil {
+		t.Fatalf("LoadEnvironment 2 failed: %v", err)
+	}
+	r2 := NewResolver(nil, nil, nil, env2)
+	r2.SetScope("environment", "api_key", "reloaded-secret-val")
+
+	val, isSec := r2.Expand("{{api_key}}")
+	if !isSec || val != "reloaded-secret-val" {
+		t.Fatalf("expected secret preserved across reload, got val=%q isSec=%v", val, isSec)
+	}
+	if masked := r2.Mask("Authorization: Bearer reloaded-secret-val"); masked != "Authorization: Bearer ********" {
+		t.Fatalf("secret set after reload was not masked: %q", masked)
+	}
+}
