@@ -195,9 +195,9 @@ func (m *lifecycleMachine) Init(t *rapid.T) {
 	m.curDoc = doc
 	m.nextTrackID = 4
 	m.folderExts = map[string]string{
-		"Users":         "keep-users",
-		"Users/V2":      "keep-v2",
-		m.slashFolder:   "keep-slash",
+		"Users":       "keep-users",
+		"Users/V2":    "keep-v2",
+		m.slashFolder: "keep-slash",
 	}
 	m.reqMetas = []trackedReqMeta{
 		{
@@ -897,16 +897,16 @@ func TestCollectionEditLifecycle_MBT(t *testing.T) {
 		m := &lifecycleMachine{}
 		m.Init(t)
 		actions := map[string]func(*rapid.T){
-			"EditCollectionMeta":            m.EditCollectionMeta,
-			"AddRequest":                    m.AddRequest,
-			"DeleteRequest":                 m.DeleteRequest,
-			"MoveOrReorderRequest":          m.MoveOrReorderRequest,
-			"EditRequestBasic":              m.EditRequestBasic,
+			"EditCollectionMeta":             m.EditCollectionMeta,
+			"AddRequest":                     m.AddRequest,
+			"DeleteRequest":                  m.DeleteRequest,
+			"MoveOrReorderRequest":           m.MoveOrReorderRequest,
+			"EditRequestBasic":               m.EditRequestBasic,
 			"EditRequestKVAndToggleDisabled": m.EditRequestKVAndToggleDisabled,
-			"EditRequestAuthAndScripts":     m.EditRequestAuthAndScripts,
-			"EditRequestBody":               m.EditRequestBody,
-			"EditFolderMeta":                m.EditFolderMeta,
-			"SaveAndReopen":                 m.SaveAndReopen,
+			"EditRequestAuthAndScripts":      m.EditRequestAuthAndScripts,
+			"EditRequestBody":                m.EditRequestBody,
+			"EditFolderMeta":                 m.EditFolderMeta,
+			"SaveAndReopen":                  m.SaveAndReopen,
 		}
 		actionNames := []string{
 			"EditCollectionMeta",

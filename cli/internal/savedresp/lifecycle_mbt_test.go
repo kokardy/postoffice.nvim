@@ -37,10 +37,11 @@ type savedRespLifecycleMachine struct {
 	dir     string
 	colPath string
 
-	openDoc     *tomlconv.Document
-	items       []diskItemModel
-	nextTrackID int
-	seq         int
+	openDoc        *tomlconv.Document
+	items          []diskItemModel
+	apiFolderAlive bool
+	nextTrackID    int
+	seq            int
 }
 
 func (m *savedRespLifecycleMachine) Init(t *rapid.T) {
@@ -105,6 +106,7 @@ func (m *savedRespLifecycleMachine) Init(t *rapid.T) {
 	}
 
 	m.openDoc = doc
+	m.apiFolderAlive = true
 	m.nextTrackID = 4
 	m.items = []diskItemModel{
 		{
@@ -318,6 +320,7 @@ func (m *savedRespLifecycleMachine) TOMLEditAndWrite(t *rapid.T) {
 
 	m.items = nextItems
 	m.openDoc = reopenedDoc
+	m.apiFolderAlive = m.apiFolderAlive && (findFolderByName(root["item"], "API") != nil)
 }
 
 func (m *savedRespLifecycleMachine) CheckErrorGuards(t *rapid.T) {
@@ -362,7 +365,11 @@ func (m *savedRespLifecycleMachine) Check(t *rapid.T) {
 	if len(diskItems) != len(m.items) {
 		t.Fatalf("disk item count mismatch: got=%d want=%d", len(diskItems), len(m.items))
 	}
-	if apiFolder := findFolderByName(root["item"], "API"); apiFolder != nil {
+	if m.apiFolderAlive {
+		apiFolder := findFolderByName(root["item"], "API")
+		if apiFolder == nil {
+			t.Fatalf("expected API folder to remain alive on disk")
+		}
 		if apiFolder["x_folder"] != "keep-api" {
 			t.Fatalf("API folder lost x_folder: %v", apiFolder["x_folder"])
 		}

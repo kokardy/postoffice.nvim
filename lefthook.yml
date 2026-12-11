@@ -1,0 +1,7 @@
+pre-commit:
+  jobs:
+    - name: gofmt
+      root: cli/
+      glob: "*.go"
+      run: gofmt -w {staged_files}
+      stage_fixed: true
