@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -536,6 +537,11 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 
 	failWithPersist := func(execErr error) (*RunResult, error) {
 		_ = persistDirtyScopes(opts, execCtx)
+		if execErr != nil && execCtx != nil && execCtx.resolver != nil {
+			if masked := execCtx.resolver.Mask(execErr.Error()); masked != execErr.Error() {
+				execErr = errors.New(masked)
+			}
+		}
 		return nil, execErr
 	}
 
@@ -1155,7 +1161,11 @@ func (t *traceLogger) logRequest(req *http.Request) {
 		line = t.resolver.Mask(line)
 	}
 	t.lines = append(t.lines, line)
-	t.lines = append(t.lines, fmt.Sprintf("> Host: %s", host))
+	hostLine := fmt.Sprintf("> Host: %s", host)
+	if t.resolver != nil {
+		hostLine = t.resolver.Mask(hostLine)
+	}
+	t.lines = append(t.lines, hostLine)
 
 	keys := make([]string, 0, len(req.Header))
 	for k := range req.Header {
@@ -1200,7 +1210,11 @@ func (t *traceLogger) logRequest(req *http.Request) {
 func (t *traceLogger) logResponse(resp *http.Response) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.lines = append(t.lines, fmt.Sprintf("< %s %s", resp.Proto, resp.Status))
+	statusLine := fmt.Sprintf("< %s %s", resp.Proto, resp.Status)
+	if t.resolver != nil {
+		statusLine = t.resolver.Mask(statusLine)
+	}
+	t.lines = append(t.lines, statusLine)
 	keys := make([]string, 0, len(resp.Header))
 	for k := range resp.Header {
 		keys = append(keys, k)
@@ -1208,7 +1222,11 @@ func (t *traceLogger) logResponse(resp *http.Response) {
 	sort.Strings(keys)
 	for _, k := range keys {
 		for _, v := range resp.Header[k] {
-			t.lines = append(t.lines, fmt.Sprintf("< %s: %s", k, v))
+			hl := fmt.Sprintf("< %s: %s", k, v)
+			if t.resolver != nil {
+				hl = t.resolver.Mask(hl)
+			}
+			t.lines = append(t.lines, hl)
 		}
 	}
 	t.lines = append(t.lines, "<")

@@ -718,3 +718,95 @@ func TestWriteResponseBodyFileNamingAndCollision(t *testing.T) {
 		t.Fatalf("unexpected p3 base: %q", filepath.Base(p3))
 	}
 }
+
+func TestExecuteVerboseMasksResponseHeaders(t *testing.T) {
+	const secretVal = "super-secret-query-key-9988"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/next?"+r.URL.RawQuery, http.StatusFound)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "env.postman_environment.json")
+	if err := os.WriteFile(envPath, []byte(`{
+  "name": "Test",
+  "values": [
+    { "key": "api_secret", "value": "`+secretVal+`", "type": "secret", "enabled": true }
+  ]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlText := `
+[[request]]
+method = "GET"
+url = "` + srv.URL + `/start"
+
+[request.auth]
+type = "apikey"
+key = "api_key"
+value = "{{api_secret}}"
+in = "query"
+
+[request.protocol_profile_behavior]
+follow_redirects = false
+`
+	res, err := Execute(tomlText, Options{Index: 0, EnvPath: envPath})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if res.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302, got %d", res.StatusCode)
+	}
+	if strings.Contains(res.Verbose, secretVal) {
+		t.Fatalf("response header secret leaked in Verbose:\n%s", res.Verbose)
+	}
+	if !strings.Contains(res.Verbose, "< Location: /next?api_key=********") {
+		t.Fatalf("expected masked Location header in Verbose:\n%s", res.Verbose)
+	}
+}
+
+func TestExecuteErrorMasksQuerySecret(t *testing.T) {
+	const secretVal = "super-secret-redirect-key-7766"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/next?"+r.URL.RawQuery, http.StatusFound)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "env.postman_environment.json")
+	if err := os.WriteFile(envPath, []byte(`{
+  "name": "Test",
+  "values": [
+    { "key": "api_secret", "value": "`+secretVal+`", "type": "secret", "enabled": true }
+  ]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tomlText := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `/start"
+
+[request.auth]
+type = "apikey"
+key = "api_key"
+value = "{{api_secret}}"
+in = "query"
+
+[request.protocol_profile_behavior]
+follow_redirects = true
+max_redirects = 0
+`
+	_, err := Execute(tomlText, Options{Index: 0, EnvPath: envPath})
+	if err == nil {
+		t.Fatal("expected max_redirects error, got nil")
+	}
+	if strings.Contains(err.Error(), secretVal) {
+		t.Fatalf("query secret leaked in error message: %v", err)
+	}
+	if !strings.Contains(err.Error(), "********") {
+		t.Fatalf("expected masked secret in error message: %v", err)
+	}
+}
