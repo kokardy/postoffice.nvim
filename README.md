@@ -7,7 +7,7 @@ Edit standalone `.toml` files or transparently open and save `*.postman_collecti
 ## Requirements
 
 - Neovim >= 0.10
-- Go >= 1.23 (for building the CLI binary)
+- Go >= 1.27.5 (for building the CLI binary)
 - Treesitter `toml` parser (`:TSInstall toml` or bundled parser)
 
 ## Installation

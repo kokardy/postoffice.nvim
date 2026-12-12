@@ -43,7 +43,7 @@ Key features:
 2. REQUIREMENTS                                      *postoffice-requirements*
 
 - Neovim >= 0.10
-- Go >= 1.23 (required to build the `postoffice` CLI binary)
+- Go >= 1.27.5 (required to build the `postoffice` CLI binary)
 - Treesitter `toml` parser (installed via `:TSInstall toml` or bundled)
 
 Note: If the Treesitter `toml` parser is missing, `:PostofficeRun` and
