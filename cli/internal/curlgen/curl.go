@@ -36,7 +36,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 	var parts []string
 	parts = append(parts, "curl")
 
-	if opts.Insecure || (ppb != nil && ppb.StrictSSL != nil && !*ppb.StrictSSL) {
+	if skipVerify, _ := httpexec.EffectiveInsecureSkipVerify(opts, ppb); skipVerify {
 		parts = append(parts, "-k")
 	}
 

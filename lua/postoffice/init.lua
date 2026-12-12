@@ -73,6 +73,10 @@ function M.run(on_done)
     table.insert(args, "--insecure")
   end
 
+  if config.options.allow_collection_insecure then
+    table.insert(args, "--allow-collection-insecure")
+  end
+
   local rb_cfg = type(config.options.response_body) == "table" and config.options.response_body or {}
   local max_inline = rb_cfg.max_inline_bytes
   if type(max_inline) == "number" then

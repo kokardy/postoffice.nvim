@@ -345,7 +345,7 @@ url = "` + srv.URL + `"
 		t.Fatal("expected TLS verification error when strict_ssl is default and Insecure=false")
 	}
 
-	// strict_ssl = false なら Options.Insecure=false でも成功する
+	// strict_ssl = false でも AllowCollectionInsecure=false (デフォルト) なら検証が維持され、エラーにヒントが含まれる
 	tomlRelaxed := `
 [[request]]
 method = "GET"
@@ -354,12 +354,52 @@ url = "` + srv.URL + `"
 [request.protocol_profile_behavior]
 strict_ssl = false
 `
-	res, err := Execute(tomlRelaxed, Options{Index: 0, Insecure: false})
+	if _, err := Execute(tomlRelaxed, Options{Index: 0, Insecure: false}); err == nil {
+		t.Fatal("expected TLS verification error when strict_ssl=false and AllowCollectionInsecure=false")
+	} else if !strings.Contains(err.Error(), "allow_collection_insecure") {
+		t.Fatalf("expected allow_collection_insecure hint in TLS error, got: %v", err)
+	}
+
+	// 平文 HTTP かつ strict_ssl = false, AllowCollectionInsecure=false の場合は成功し Warnings に警告が入る
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("plain-ok"))
+	}))
+	defer plainSrv.Close()
+	tomlPlainWarn := `
+[[request]]
+method = "GET"
+url = "` + plainSrv.URL + `"
+
+[request.protocol_profile_behavior]
+strict_ssl = false
+`
+	resPlain, err := Execute(tomlPlainWarn, Options{Index: 0, Insecure: false})
 	if err != nil {
-		t.Fatalf("expected success with strict_ssl=false, got: %v", err)
+		t.Fatalf("expected plain HTTP success with strict_ssl=false, got: %v", err)
+	}
+	if len(resPlain.Warnings) != 1 || !strings.Contains(resPlain.Warnings[0], "allow_collection_insecure") {
+		t.Fatalf("expected single allow_collection_insecure warning, got: %v", resPlain.Warnings)
+	}
+
+	// AllowCollectionInsecure=true を明示した場合は strict_ssl=false が適用され警告が出る
+	res, err := Execute(tomlRelaxed, Options{Index: 0, Insecure: false, AllowCollectionInsecure: true})
+	if err != nil {
+		t.Fatalf("expected success with strict_ssl=false and AllowCollectionInsecure=true, got: %v", err)
 	}
 	if res.StatusCode != 200 || res.Body != "tls-ok" {
 		t.Fatalf("unexpected TLS response: %d %q", res.StatusCode, res.Body)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "strict_ssl = false") {
+		t.Fatalf("expected single strict_ssl disabled warning, got: %v", res.Warnings)
+	}
+
+	// Options.Insecure=true 時はグローバル設定が優先され strict_ssl 警告は出ない
+	resGlobal, err := Execute(tomlRelaxed, Options{Index: 0, Insecure: true})
+	if err != nil {
+		t.Fatalf("expected success with Insecure=true, got: %v", err)
+	}
+	if len(resGlobal.Warnings) != 0 {
+		t.Fatalf("expected no strict_ssl warnings when Insecure=true, got: %v", resGlobal.Warnings)
 	}
 }
 
@@ -405,7 +445,7 @@ value = "sid=secret-cookie"
 follow_authorization_header = false
 follow_original_http_method = ` + map[bool]string{true: "true", false: "false"}[origMethod] + `
 `
-			res, err := Execute(tomlText, Options{Index: 0})
+			res, err := Execute(tomlText, Options{Index: 0, AllowCollectionInsecure: true})
 			if err != nil {
 				t.Fatalf("origMethod=%v Execute failed: %v", origMethod, err)
 			}
@@ -450,7 +490,7 @@ strict_ssl = false
 follow_authorization_header = true
 follow_original_http_method = ` + map[bool]string{true: "true", false: "false"}[origMethod] + `
 `
-			res, err := Execute(tomlText, Options{Index: 0})
+			res, err := Execute(tomlText, Options{Index: 0, AllowCollectionInsecure: true})
 			if err != nil {
 				t.Fatalf("origMethod=%v downgrade Execute failed: %v", origMethod, err)
 			}
@@ -650,22 +690,35 @@ prerequest = '''
 pm.request.method = " get ";
 '''
 `
-		res, err := Execute(tomlText, Options{Index: 0, Insecure: false})
+		// AllowCollectionInsecure=false (デフォルト) では OAuth2 トークン取得時も TLS 検証が維持される
+		if _, err := Execute(tomlText, Options{Index: 0, Insecure: false}); err == nil {
+			t.Fatal("expected OAuth2 TLS error when AllowCollectionInsecure=false")
+		} else if !strings.Contains(err.Error(), "allow_collection_insecure") {
+			t.Fatalf("expected allow_collection_insecure hint in OAuth2 TLS error, got: %v", err)
+		}
+
+		res, err := Execute(tomlText, Options{Index: 0, Insecure: false, AllowCollectionInsecure: true})
 		if err != nil {
 			t.Fatalf("Execute failed: %v", err)
 		}
 		if res.Body != "oauth-ok" {
 			t.Fatalf("expected oauth-ok, got %q", res.Body)
 		}
-		foundWarn := false
+		foundPruningWarn := false
+		foundStrictSSLWarn := false
 		for _, w := range res.Warnings {
 			if strings.Contains(w, "disable_body_pruning") {
-				foundWarn = true
-				break
+				foundPruningWarn = true
+			}
+			if strings.Contains(w, "strict_ssl = false") {
+				foundStrictSSLWarn = true
 			}
 		}
-		if !foundWarn {
+		if !foundPruningWarn {
 			t.Fatalf("expected body pruning warning preserved in RunResult.Warnings, got %v", res.Warnings)
+		}
+		if !foundStrictSSLWarn {
+			t.Fatalf("expected strict_ssl warning in RunResult.Warnings, got %v", res.Warnings)
 		}
 	})
 }

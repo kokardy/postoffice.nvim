@@ -22,6 +22,7 @@ return h.suite("config & cli", function(ctx)
     assert.equals("vsplit", config.options.split_direction)
     assert.equals(30000, config.options.timeout_ms)
     assert.is_false(config.options.insecure)
+    assert.is_false(config.options.allow_collection_insecure)
     assert.is_nil(config.options.env_search_dirs)
     assert.equals({ enabled = true }, config.options.diagnostics)
     assert.equals({
@@ -46,6 +47,7 @@ return h.suite("config & cli", function(ctx)
       split_direction = "split",
       timeout_ms = 5000,
       insecure = true,
+      allow_collection_insecure = true,
       env_search_dirs = { "/tmp/envs" },
       diagnostics = {
         enabled = false,
@@ -63,6 +65,7 @@ return h.suite("config & cli", function(ctx)
     assert.equals("split", config.options.split_direction)
     assert.equals(5000, config.options.timeout_ms)
     assert.is_true(config.options.insecure)
+    assert.is_true(config.options.allow_collection_insecure)
     assert.equals({ "/tmp/envs" }, config.options.env_search_dirs)
     assert.equals({ enabled = false }, config.options.diagnostics)
     assert.equals({
@@ -79,9 +82,11 @@ return h.suite("config & cli", function(ctx)
     assert.equals("q", config.defaults.response_keymaps.close)
     assert.equals("vsplit", config.defaults.split_direction)
     assert.is_true(config.defaults.diagnostics.enabled)
+    assert.is_false(config.defaults.allow_collection_insecure)
     assert.equals(262144, config.defaults.response_body.max_inline_bytes)
     assert.is_nil(config.defaults.response_body.output_dir)
     config.setup({})
+    assert.is_false(config.options.allow_collection_insecure)
     assert.equals("q", config.options.response_keymaps.close)
     assert.equals("vsplit", config.options.split_direction)
     assert.equals(30000, config.options.timeout_ms)
@@ -226,5 +231,97 @@ exit 1
     end, 10), "run_async missing cli_path timed out")
     assert.is_nil(out3)
     assert.contains("指定された cli_path が実行可能ではありません", err3)
+  end)
+
+  ctx.it("postoffice.run and copy_curl forward --allow-collection-insecure only when enabled", function()
+    vim.notify = function() end
+    local postoffice = require("postoffice")
+    local curl = require("postoffice.curl")
+    local treesitter = require("postoffice.treesitter")
+
+    local captured_file = tmp_dir .. "/captured-args.txt"
+    local mock_cli = h.write_mock_script(
+      tmp_dir,
+      "capture-cli",
+      string.format(
+        [[#!/usr/bin/env bash
+printf '%%s\n' "$@" >> %q
+printf '%%s\n' '---' >> %q
+printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","request":{"method":"GET","url":"https://example.com","headers":[]},"warnings":[]}\n'
+]],
+        captured_file,
+        captured_file
+      )
+    )
+
+    local toml_file = tmp_dir .. "/req.toml"
+    h.write_file(toml_file, '[[request]]\nmethod = "GET"\nurl = "https://example.com"\n')
+    vim.cmd.edit(vim.fn.fnameescape(toml_file))
+    local bufnr = vim.api.nvim_get_current_buf()
+
+    local orig_get_request_index = treesitter.get_request_index
+    treesitter.get_request_index = function()
+      return 0, nil
+    end
+
+    local ok_exec, exec_err = pcall(function()
+      -- Default: allow_collection_insecure = false
+      config.setup({ cli_path = mock_cli })
+      local done1, err1 = false, nil
+      postoffice.run(function(_, err)
+        err1 = err
+        done1 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done1
+      end, 10), "run with default config timed out")
+      assert.is_nil(err1)
+
+      local done2, err2 = false, nil
+      curl.copy(bufnr, false, function(_, err)
+        err2 = err
+        done2 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done2
+      end, 10), "curl.copy with default config timed out")
+      assert.is_nil(err2)
+
+      local args_default = h.read_file(captured_file)
+      local _, default_runs = args_default:gsub("\n%-%-%-\n", "")
+      assert.equals(2, default_runs)
+      assert.is_nil(args_default:find("--allow-collection-insecure", 1, true))
+
+      -- Opt-in: allow_collection_insecure = true
+      h.write_file(captured_file, "")
+      config.setup({ cli_path = mock_cli, allow_collection_insecure = true })
+      local done3, err3 = false, nil
+      postoffice.run(function(_, err)
+        err3 = err
+        done3 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done3
+      end, 10), "run with allow_collection_insecure=true timed out")
+      assert.is_nil(err3)
+
+      local done4, err4 = false, nil
+      curl.copy(bufnr, false, function(_, err)
+        err4 = err
+        done4 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done4
+      end, 10), "curl.copy with allow_collection_insecure=true timed out")
+      assert.is_nil(err4)
+
+      local args_optin = h.read_file(captured_file)
+      local _, count = args_optin:gsub("%-%-allow%-collection%-insecure", "")
+      assert.equals(2, count)
+    end)
+
+    treesitter.get_request_index = orig_get_request_index
+    h.delete_buf(bufnr)
+    assert.is_true(ok_exec, exec_err)
   end)
 end)

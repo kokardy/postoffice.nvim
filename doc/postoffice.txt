@@ -85,6 +85,7 @@ Optional setup function. Calling it merges `{opts}` deeply with defaults: >lua
     split_direction = "vsplit",
     timeout_ms = 30000,
     insecure = false,
+    allow_collection_insecure = false,
     env_search_dirs = nil,
     response_body = {
       max_inline_bytes = 262144,
@@ -121,6 +122,16 @@ Options: ~
 `insecure` (boolean, default: `false`)
     When `true`, passes `--insecure` to skip TLS certificate verification in
     both `:PostofficeRun` and `:PostofficeCopyCurl`.
+
+                                  *postoffice-config-allow_collection_insecure*
+`allow_collection_insecure` (boolean, default: `false`)
+    When `true`, passes `--allow-collection-insecure` to allow
+    `protocol_profile_behavior.strict_ssl = false` inside a collection,
+    folder, or request to disable TLS certificate verification (emitting a
+    warning in `:PostofficeRun` and adding `-k` in `:PostofficeCopyCurl`). When
+    `false` (default), `strict_ssl = false` is ignored (emitting a warning in
+    `:PostofficeRun` and omitting `-k` in `:PostofficeCopyCurl`), keeping TLS
+    verification enabled.
 
                                           *postoffice-config-env_search_dirs*
 `env_search_dirs` (string[] | nil, default: `nil`)
