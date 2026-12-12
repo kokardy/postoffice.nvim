@@ -89,6 +89,7 @@ Optional setup function. Calling it merges `{opts}` deeply with defaults: >lua
     env_search_dirs = nil,
     response_body = {
       max_inline_bytes = 262144,
+      max_response_bytes = 52428800,
       output_dir = nil,
       max_age_days = 7,
       max_files = 100,
@@ -143,10 +144,13 @@ Options: ~
 
                                             *postoffice-config-response_body*
 `response_body` (table)
-    Controls saving large text or binary response bodies to disk instead of
-    inlining them in the response buffer:
-      `max_inline_bytes`  `262144`  Max text body size (bytes) shown inline;
-                                    `<= 0` disables the inline size limit.
+    Controls streaming and saving large text or binary response bodies to disk
+    instead of inlining them in the response buffer:
+      `max_inline_bytes`    `262144`    Max text body size (bytes) shown inline;
+                                        `<= 0` disables the inline size limit.
+      `max_response_bytes`  `52428800`  Hard streaming cap (50 MB default) for
+                                        the total response body; enforced even
+                                        when `max_inline_bytes <= 0`.
       `output_dir`        `nil`     Directory where offloaded bodies are saved;
                                     `nil` defaults to
                                     `stdpath("cache")/postoffice/responses`

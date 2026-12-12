@@ -381,6 +381,41 @@ filter = "open"
 		}
 	})
 
+	t.Run("max-response-bytes flag aborts oversized response", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte(strings.Repeat("R", 4096)))
+		}))
+		defer srv.Close()
+
+		outDir := filepath.Join(t.TempDir(), "limit-bodies")
+		tomlInput := "[[request]]\nname = \"LimitFlag\"\nmethod = \"GET\"\nurl = \"" + srv.URL + "/over\"\n"
+
+		_, stderr, code := runCLI(t, tomlInput, "run",
+			"--index", "0",
+			"--max-inline-body-bytes", "128",
+			"--max-response-bytes", "1024",
+			"--response-body-dir", outDir,
+		)
+		if code != 2 {
+			t.Fatalf("expected exit code 2 on max-response-bytes exceeded, got %d (stderr=%s)", code, stderr)
+		}
+		assertErrorJSON(t, stderr, "EXEC_ERROR")
+		if !strings.Contains(stderr, "最大サイズ上限") {
+			t.Fatalf("expected size limit error message, got: %s", stderr)
+		}
+	})
+
+	t.Run("readStdinLimited rejects input exceeding limit", func(t *testing.T) {
+		okData, err := readStdinLimited(strings.NewReader("abc"), 3)
+		if err != nil || string(okData) != "abc" {
+			t.Fatalf("expected exact limit read succeed, got %q err=%v", string(okData), err)
+		}
+		if _, err := readStdinLimited(strings.NewReader("abcd"), 3); err == nil {
+			t.Fatal("expected error when stdin exceeds limit")
+		}
+	})
+
 	t.Run("execution errors", func(t *testing.T) {
 		_, stderr, code := runCLI(t, "[[request]]\nurl = \"http://127.0.0.1:1\"", "run", "--index", "5")
 		if code != 2 {

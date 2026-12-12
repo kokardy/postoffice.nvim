@@ -90,6 +90,15 @@ function M.run(on_done)
   table.insert(args, "--max-inline-body-bytes")
   table.insert(args, tostring(max_inline))
 
+  local max_response = rb_cfg.max_response_bytes
+  if type(max_response) == "number" and max_response > 0 then
+    max_response = math.floor(max_response)
+  else
+    max_response = 52428800
+  end
+  table.insert(args, "--max-response-bytes")
+  table.insert(args, tostring(max_response))
+
   local output_dir = rb_cfg.output_dir
   local is_default_output_dir = false
   if type(output_dir) == "string" and vim.trim(output_dir) ~= "" then

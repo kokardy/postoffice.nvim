@@ -15,6 +15,19 @@ import (
 	"github.com/kokardy/postoffice.nvim/cli/internal/tomlconv"
 )
 
+const maxStdinBytes int64 = 16 * 1024 * 1024 // 16 MB
+
+func readStdinLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("標準入力が最大サイズ上限 (%d bytes) を超えました", limit)
+	}
+	return data, nil
+}
+
 type cliErrorPayload struct {
 	Error cliErrorBody `json:"error"`
 }
@@ -75,7 +88,7 @@ func runConvert(args []string) {
 		}
 		fmt.Print(out)
 	case "toml-to-json":
-		stdinBytes, err := io.ReadAll(os.Stdin)
+		stdinBytes, err := readStdinLimited(os.Stdin, maxStdinBytes)
 		if err != nil {
 			exitErr("READ_ERROR", err.Error(), 1)
 		}
@@ -102,6 +115,7 @@ func runExec(args []string) {
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
 	allowCollectionInsecure := fs.Bool("allow-collection-insecure", false, "allow collection strict_ssl=false to skip TLS verification")
 	maxInlineBodyBytes := fs.Int("max-inline-body-bytes", 262144, "max inline response body size in bytes (<=0 disables limit)")
+	maxResponseBodyBytes := fs.Int64("max-response-bytes", 52428800, "max total response body size in bytes (<=0 uses default 50MB)")
 	responseBodyDir := fs.String("response-body-dir", "", "directory to write large or binary response bodies")
 	responseBodyCleanup := fs.Bool("response-body-cleanup", false, "enable automatic cleanup of old response body files in response-body-dir")
 	responseBodyMaxAgeDays := fs.Int("response-body-max-age-days", 7, "max age in days for cached response body files (<=0 disables age limit)")
@@ -114,7 +128,7 @@ func runExec(args []string) {
 		exitErr("INVALID_ARGS", "--index は 0 以上を指定してください", 1)
 	}
 
-	stdinBytes, err := io.ReadAll(os.Stdin)
+	stdinBytes, err := readStdinLimited(os.Stdin, maxStdinBytes)
 	if err != nil {
 		exitErr("READ_ERROR", err.Error(), 1)
 	}
@@ -122,6 +136,11 @@ func runExec(args []string) {
 	optMaxInline := *maxInlineBodyBytes
 	if optMaxInline <= 0 {
 		optMaxInline = -1
+	}
+
+	optMaxResponse := *maxResponseBodyBytes
+	if optMaxResponse <= 0 {
+		optMaxResponse = 0
 	}
 
 	optMaxAgeDays := *responseBodyMaxAgeDays
@@ -152,6 +171,7 @@ func runExec(args []string) {
 		Insecure:                    *insecure,
 		AllowCollectionInsecure:     *allowCollectionInsecure,
 		MaxInlineBodyBytes:          optMaxInline,
+		MaxResponseBodyBytes:        optMaxResponse,
 		ResponseBodyDir:             *responseBodyDir,
 		ResponseBodyCleanup:         *responseBodyCleanup,
 		ResponseBodyMaxAgeDays:      optMaxAgeDays,
@@ -188,7 +208,7 @@ func runCurl(args []string) {
 		exitErr("INVALID_ARGS", "--index は 0 以上を指定してください", 1)
 	}
 
-	stdinBytes, err := io.ReadAll(os.Stdin)
+	stdinBytes, err := readStdinLimited(os.Stdin, maxStdinBytes)
 	if err != nil {
 		exitErr("READ_ERROR", err.Error(), 1)
 	}
@@ -250,7 +270,7 @@ func runResponses(args []string) {
 			exitErr("ENCODE_ERROR", err.Error(), 1)
 		}
 	case "save":
-		stdinBytes, err := io.ReadAll(os.Stdin)
+		stdinBytes, err := readStdinLimited(os.Stdin, maxStdinBytes)
 		if err != nil {
 			exitErr("READ_ERROR", err.Error(), 1)
 		}

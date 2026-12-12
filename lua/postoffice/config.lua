@@ -16,6 +16,7 @@ local M = {}
 
 ---@class PostofficeResponseBodyConfig
 ---@field max_inline_bytes integer
+---@field max_response_bytes integer
 ---@field output_dir? string
 ---@field max_age_days integer
 ---@field max_files integer
@@ -45,6 +46,7 @@ M.defaults = {
   },
   response_body = {
     max_inline_bytes = 262144,
+    max_response_bytes = 52428800,
     output_dir = nil,
     max_age_days = 7,
     max_files = 100,
