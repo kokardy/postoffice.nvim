@@ -1,8 +1,10 @@
 package httpexec
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/url"
 	"os"
@@ -12,12 +14,18 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
-	defaultMaxInlineBodyBytes     = 262144
-	defaultResponseBodyMaxAgeDays = 7
-	defaultResponseBodyMaxFiles   = 100
+	defaultMaxInlineBodyBytes               = 262144
+	defaultMaxResponseBodyBytes       int64 = 50 * 1024 * 1024 // 50 MB
+	defaultMaxScriptResponseBodyBytes int64 = 4 * 1024 * 1024  // 4 MB
+	defaultMaxRequestBodyBytes        int64 = 50 * 1024 * 1024 // 50 MB
+	responseStreamChunkSize                 = 32 * 1024        // 32 KB
+	responseSniffBytes                      = 512
+	defaultResponseBodyMaxAgeDays           = 7
+	defaultResponseBodyMaxFiles             = 100
 )
 
 var defaultAllowedResponseExtensions = map[string]bool{
@@ -142,7 +150,18 @@ func ensureSafeResponseDir(dir string) (string, error) {
 	return absDir, nil
 }
 
-func writeResponseBodyFile(
+type responseFileWriter struct {
+	file          *os.File
+	path          string
+	safeDir       string
+	shouldCleanup bool
+	now           time.Time
+	maxAgeDays    int
+	maxFiles      int
+	closed        bool
+}
+
+func openResponseBodyFile(
 	wopts responseBodyWriteOptions,
 	method string,
 	reqName string,
@@ -150,15 +169,14 @@ func writeResponseBodyFile(
 	contentType string,
 	contentDisposition string,
 	isBinary bool,
-	data []byte,
 	now time.Time,
-) (string, error) {
+) (*responseFileWriter, error) {
 	dir := strings.TrimSpace(wopts.Dir)
 	shouldCleanup := wopts.Cleanup
 	if dir == "" {
 		defDir, err := defaultResponseBodyDir()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		dir = defDir
 		shouldCleanup = true
@@ -166,7 +184,7 @@ func writeResponseBodyFile(
 
 	safeDir, err := ensureSafeResponseDir(dir)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	ts := now.Format("20060102-150405")
@@ -199,31 +217,269 @@ func writeResponseBodyFile(
 			if errors.Is(err, os.ErrExist) {
 				continue
 			}
-			return "", err
+			return nil, err
 		}
-
-		_, writeErr := f.Write(data)
-		closeErr := f.Close()
-		if writeErr != nil {
-			_ = os.Remove(candidate)
-			return "", writeErr
-		}
-		if closeErr != nil {
-			_ = os.Remove(candidate)
-			return "", closeErr
-		}
-
-		if shouldCleanup {
-			cleanupOldResponseFiles(safeDir, now, wopts.MaxAgeDays, wopts.MaxFiles, filepath.Base(candidate))
-		}
-
-		if abs, absErr := filepath.Abs(candidate); absErr == nil {
-			return abs, nil
-		}
-		return candidate, nil
+		return &responseFileWriter{
+			file:          f,
+			path:          candidate,
+			safeDir:       safeDir,
+			shouldCleanup: shouldCleanup,
+			now:           now,
+			maxAgeDays:    wopts.MaxAgeDays,
+			maxFiles:      wopts.MaxFiles,
+		}, nil
 	}
 
-	return "", fmt.Errorf("一意なレスポンスファイル名を生成できませんでした (%s)", stem)
+	return nil, fmt.Errorf("一意なレスポンスファイル名を生成できませんでした (%s)", stem)
+}
+
+func (w *responseFileWriter) Write(p []byte) (int, error) {
+	if w == nil || w.file == nil || w.closed {
+		return 0, errors.New("response file writer is closed")
+	}
+	return w.file.Write(p)
+}
+
+func (w *responseFileWriter) Commit() (string, error) {
+	if w == nil || w.closed {
+		return "", errors.New("response file writer is closed")
+	}
+	w.closed = true
+	closeErr := w.file.Close()
+	if closeErr != nil {
+		_ = os.Remove(w.path)
+		return "", closeErr
+	}
+	if w.shouldCleanup {
+		cleanupOldResponseFiles(w.safeDir, w.now, w.maxAgeDays, w.maxFiles, filepath.Base(w.path))
+	}
+	if abs, absErr := filepath.Abs(w.path); absErr == nil {
+		return abs, nil
+	}
+	return w.path, nil
+}
+
+func (w *responseFileWriter) Abort() {
+	if w == nil || w.closed {
+		return
+	}
+	w.closed = true
+	if w.file != nil {
+		_ = w.file.Close()
+	}
+	if w.path != "" {
+		_ = os.Remove(w.path)
+	}
+}
+
+func writeResponseBodyFile(
+	wopts responseBodyWriteOptions,
+	method string,
+	reqName string,
+	rawURL string,
+	contentType string,
+	contentDisposition string,
+	isBinary bool,
+	data []byte,
+	now time.Time,
+) (string, error) {
+	fw, err := openResponseBodyFile(wopts, method, reqName, rawURL, contentType, contentDisposition, isBinary, now)
+	if err != nil {
+		return "", err
+	}
+	if _, writeErr := fw.Write(data); writeErr != nil {
+		fw.Abort()
+		return "", writeErr
+	}
+	return fw.Commit()
+}
+
+func trimTrailingIncompleteUTF8(sample []byte) []byte {
+	n := len(sample)
+	if n == 0 {
+		return sample
+	}
+	// 末尾から最大 3 バイトまで継続バイト (10xxxxxx) を遡り、マルチバイト先頭を探す
+	start := n - 1
+	for i := 0; i < 4 && start >= 0; i++ {
+		b := sample[start]
+		if b&0x80 == 0 {
+			return sample
+		}
+		if b&0xC0 != 0x80 {
+			var expected int
+			switch {
+			case b >= 0xC2 && b <= 0xDF:
+				expected = 2
+			case b >= 0xE0 && b <= 0xEF:
+				expected = 3
+			case b >= 0xF0 && b <= 0xF4:
+				expected = 4
+			default:
+				return sample
+			}
+			if n-start < expected {
+				return sample[:start]
+			}
+			return sample
+		}
+		start--
+	}
+	return sample
+}
+
+func isBinaryContentStream(ct string, data []byte, isEOF bool) bool {
+	if len(data) == 0 {
+		return false
+	}
+	lowerCT := strings.ToLower(ct)
+	if strings.HasPrefix(lowerCT, "image/") ||
+		strings.HasPrefix(lowerCT, "audio/") ||
+		strings.HasPrefix(lowerCT, "video/") ||
+		strings.Contains(lowerCT, "application/octet-stream") ||
+		strings.Contains(lowerCT, "application/pdf") ||
+		strings.Contains(lowerCT, "application/zip") {
+		return true
+	}
+	sample := data
+	if len(sample) > responseSniffBytes {
+		sample = sample[:responseSniffBytes]
+	}
+	if !isEOF && len(sample) == responseSniffBytes {
+		sample = trimTrailingIncompleteUTF8(sample)
+	}
+	if !utf8.Valid(sample) {
+		return true
+	}
+	for _, b := range sample {
+		if b == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+type streamedResponseBody struct {
+	InlineBytes []byte
+	BodyFile    string
+	SizeBytes   int64
+	IsBinary    bool
+	Warnings    []string
+}
+
+func readResponseBodyStream(
+	r io.Reader,
+	contentType string,
+	contentDisposition string,
+	method string,
+	reqName string,
+	rawURL string,
+	maxInlineBytes int,
+	maxResponseBytes int64,
+	wopts responseBodyWriteOptions,
+	now time.Time,
+) (*streamedResponseBody, error) {
+	if maxResponseBytes <= 0 {
+		maxResponseBytes = defaultMaxResponseBodyBytes
+	}
+	var inlineLimit int64
+	switch {
+	case maxInlineBytes == 0:
+		inlineLimit = defaultMaxInlineBodyBytes
+	case maxInlineBytes < 0:
+		inlineLimit = -1
+	default:
+		inlineLimit = int64(maxInlineBytes)
+	}
+
+	buf := make([]byte, responseStreamChunkSize)
+	var (
+		total      int64
+		memBuf     bytes.Buffer
+		fw         *responseFileWriter
+		sniffed    bool
+		isBin      bool
+		dumpFailed bool
+		warnings   []string
+	)
+
+	handleWriteErr := func(err error) {
+		if fw != nil {
+			fw.Abort()
+			fw = nil
+		}
+		dumpFailed = true
+		memBuf.Reset()
+		warnings = append(warnings, fmt.Sprintf("レスポンスボディのファイル書き出しに失敗しました: %v", err))
+	}
+
+	for {
+		n, readErr := r.Read(buf)
+		isEOF := readErr == io.EOF
+		if n > 0 {
+			total += int64(n)
+			if total > maxResponseBytes {
+				if fw != nil {
+					fw.Abort()
+				}
+				return nil, fmt.Errorf("レスポンスボディが最大サイズ上限 (%d bytes) を超えました", maxResponseBytes)
+			}
+
+			chunk := buf[:n]
+			if fw != nil {
+				if _, wErr := fw.Write(chunk); wErr != nil {
+					handleWriteErr(wErr)
+				}
+			} else if !dumpFailed {
+				memBuf.Write(chunk)
+				if !sniffed && (memBuf.Len() >= responseSniffBytes || isEOF) {
+					sniffed = true
+					isBin = isBinaryContentStream(contentType, memBuf.Bytes(), isEOF)
+				}
+				if sniffed && (isBin || (inlineLimit > 0 && int64(memBuf.Len()) > inlineLimit)) {
+					opened, openErr := openResponseBodyFile(wopts, method, reqName, rawURL, contentType, contentDisposition, isBin, now)
+					if openErr != nil {
+						handleWriteErr(openErr)
+					} else {
+						fw = opened
+						if _, wErr := fw.Write(memBuf.Bytes()); wErr != nil {
+							handleWriteErr(wErr)
+						} else {
+							memBuf.Reset()
+						}
+					}
+				}
+			}
+		}
+
+		if readErr != nil {
+			if isEOF {
+				break
+			}
+			if fw != nil {
+				fw.Abort()
+			}
+			return nil, readErr
+		}
+	}
+
+	out := &streamedResponseBody{
+		SizeBytes: total,
+		IsBinary:  isBin,
+		Warnings:  warnings,
+	}
+	if fw != nil {
+		savedPath, commitErr := fw.Commit()
+		if commitErr != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("レスポンスボディのファイル書き出しに失敗しました: %v", commitErr))
+		} else {
+			out.BodyFile = savedPath
+		}
+	} else if !dumpFailed && !isBin && memBuf.Len() > 0 {
+		out.InlineBytes = memBuf.Bytes()
+	}
+
+	return out, nil
 }
 
 func cleanupOldResponseFiles(dir string, now time.Time, maxAgeDays int, maxFiles int, excludeBase string) {

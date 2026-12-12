@@ -65,8 +65,9 @@ require("postoffice").setup({
 
   -- Large text / binary response body file offloading settings.
   response_body = {
-    max_inline_bytes = 262144, -- 256 KB (<= 0 disables size limit for text)
-    output_dir = nil,          -- Defaults to stdpath("cache")/postoffice/responses (0700)
+    max_inline_bytes = 262144,    -- 256 KB (<= 0 disables inline limit; max_response_bytes still applies)
+    max_response_bytes = 52428800, -- 50 MB hard streaming cap for total response body
+    output_dir = nil,             -- Defaults to stdpath("cache")/postoffice/responses (0700)
     max_age_days = 7,          -- Auto-cleanup max age in default cache dir (<= 0 disables)
     max_files = 100,           -- Auto-cleanup max files in default cache dir (<= 0 disables)
     extra_extensions = {},     -- Additional allowed extensions (e.g. { ".html", ".svg" })
@@ -95,7 +96,7 @@ require("postoffice").setup({
 | `timeout_ms` | `number` | `30000` | HTTP request timeout in milliseconds passed to `--timeout`. |
 | `insecure` | `boolean` | `false` | When `true`, passes `--insecure` to skip TLS certificate verification for both `:PostofficeRun` and `:PostofficeCopyCurl`. |
 | `env_search_dirs` | `string[] \| nil` | `nil` | List of directories to scan for `*.postman_environment.json`. When `nil`, scans the active buffer's directory, the nearest `.git` project root, and `getcwd()`. |
-| `response_body` | `table` | `{ max_inline_bytes = 262144, output_dir = nil, max_age_days = 7, max_files = 100, extra_extensions = {} }` | Response body offloading settings. Text responses larger than `max_inline_bytes` (`<= 0` disables limit) and non-empty binary responses are saved raw to `output_dir` (defaults to `stdpath("cache")/postoffice/responses` with `0700`, symlink/ownership checks, and automatic cleanup after `max_age_days` days or `max_files` files). Extensions are restricted to a safe allowlist plus `extra_extensions`. |
+| `response_body` | `table` | `{ max_inline_bytes = 262144, max_response_bytes = 52428800, output_dir = nil, max_age_days = 7, max_files = 100, extra_extensions = {} }` | Response body streaming and offloading settings. Streams in 32 KB chunks with a hard `max_response_bytes` cap (50 MB default). Text responses larger than `max_inline_bytes` (`<= 0` disables inline limit) and non-empty binary responses are streamed directly to `output_dir` (defaults to `stdpath("cache")/postoffice/responses` with `0700`, symlink/ownership checks, and automatic cleanup after `max_age_days` days or `max_files` files). Extensions are restricted to a safe allowlist plus `extra_extensions`. |
 | `response_keymaps` | `table` | See above | Buffer-local normal-mode keymaps bound in the response window (`body`, `headers`, `request`, `verbose`, `next_view`, `prev_view`, `close`). |
 
 ### Keymap Configuration Example

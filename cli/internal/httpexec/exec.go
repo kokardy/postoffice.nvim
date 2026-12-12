@@ -43,6 +43,7 @@ type Options struct {
 	Context                     context.Context
 	SkipBodyMaterialization     bool
 	MaxInlineBodyBytes          int
+	MaxResponseBodyBytes        int64
 	ResponseBodyDir             string
 	ResponseBodyCleanup         bool
 	ResponseBodyMaxAgeDays      int
@@ -747,60 +748,56 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respCT := resp.Header.Get("Content-Type")
+	streamed, err := readResponseBodyStream(
+		resp.Body,
+		respCT,
+		resp.Header.Get("Content-Disposition"),
+		resolved.Method,
+		reqCopy.Name,
+		resolved.URL,
+		opts.MaxInlineBodyBytes,
+		opts.MaxResponseBodyBytes,
+		responseBodyWriteOptions{
+			Dir:             opts.ResponseBodyDir,
+			Cleanup:         opts.ResponseBodyCleanup,
+			MaxAgeDays:      opts.ResponseBodyMaxAgeDays,
+			MaxFiles:        opts.ResponseBodyMaxFiles,
+			ExtraExtensions: opts.ResponseBodyExtraExtensions,
+		},
+		time.Now(),
+	)
 	if err != nil {
 		return failWithPersist(fmt.Errorf("レスポンスボディの読み取りに失敗しました: %w", err))
 	}
 	totalDur := time.Since(startTotal)
 
-	respCT := resp.Header.Get("Content-Type")
-	isBin := isBinaryContent(respCT, respBytes)
+	isBin := streamed.IsBinary
 	maxInlineBytes := opts.MaxInlineBodyBytes
 	if maxInlineBytes == 0 {
 		maxInlineBytes = defaultMaxInlineBodyBytes
 	}
-	exceedsLimit := !isBin && maxInlineBytes > 0 && len(respBytes) > maxInlineBytes
-	shouldDumpFile := len(respBytes) > 0 && (isBin || exceedsLimit)
 
-	var bodyFile string
+	bodyFile := streamed.BodyFile
 	var bodyWarnings []string
+	bodyWarnings = append(bodyWarnings, streamed.Warnings...)
+	for _, wMsg := range streamed.Warnings {
+		tl.logf("* Failed to save response body to file: %s", wMsg)
+	}
 	displayBody := ""
-	if shouldDumpFile {
-		savedPath, dumpErr := writeResponseBodyFile(
-			responseBodyWriteOptions{
-				Dir:             opts.ResponseBodyDir,
-				Cleanup:         opts.ResponseBodyCleanup,
-				MaxAgeDays:      opts.ResponseBodyMaxAgeDays,
-				MaxFiles:        opts.ResponseBodyMaxFiles,
-				ExtraExtensions: opts.ResponseBodyExtraExtensions,
-			},
-			resolved.Method,
-			reqCopy.Name,
-			resolved.URL,
-			respCT,
-			resp.Header.Get("Content-Disposition"),
-			isBin,
-			respBytes,
-			time.Now(),
-		)
-		if dumpErr != nil {
-			bodyWarnings = append(bodyWarnings, fmt.Sprintf("レスポンスボディのファイル書き出しに失敗しました: %v", dumpErr))
-			tl.logf("* Failed to save response body to file: %v", dumpErr)
-		} else {
-			bodyFile = savedPath
-			ctLabel := respCT
-			if strings.TrimSpace(ctLabel) == "" {
-				ctLabel = "unknown"
-			}
-			if isBin {
-				tl.logf("* Binary response (%d bytes, %s)", len(respBytes), ctLabel)
-			} else {
-				tl.logf("* Response body (%d bytes, %s) exceeded inline limit (%d bytes)", len(respBytes), ctLabel, maxInlineBytes)
-			}
-			tl.logf("* Saved to: %s", bodyFile)
+	if bodyFile != "" {
+		ctLabel := respCT
+		if strings.TrimSpace(ctLabel) == "" {
+			ctLabel = "unknown"
 		}
-	} else if !isBin && len(respBytes) > 0 {
-		displayBody = formatResponseBody(respCT, respBytes)
+		if isBin {
+			tl.logf("* Binary response (%d bytes, %s)", streamed.SizeBytes, ctLabel)
+		} else {
+			tl.logf("* Response body (%d bytes, %s) exceeded inline limit (%d bytes)", streamed.SizeBytes, ctLabel, maxInlineBytes)
+		}
+		tl.logf("* Saved to: %s", bodyFile)
+	} else if !isBin && len(streamed.InlineBytes) > 0 {
+		displayBody = formatResponseBody(respCT, streamed.InlineBytes)
 		if displayBody != "" {
 			tl.logResponseBody(displayBody)
 		}
@@ -850,6 +847,26 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 			BodyMode: resolved.BodyMode,
 			BodyRaw:  resolved.RawBody,
 		}
+		var scriptBody []byte
+		if bodyFile != "" {
+			if !isBin && streamed.SizeBytes <= defaultMaxScriptResponseBodyBytes {
+				loaded, loadErr := readFileLimited(bodyFile, defaultMaxScriptResponseBodyBytes)
+				if loadErr != nil {
+					bodyWarnings = append(bodyWarnings, fmt.Sprintf("test スクリプト用レスポンスファイルの読み込みに失敗しました: %v", loadErr))
+				} else {
+					scriptBody = loaded
+				}
+			} else if streamed.SizeBytes > 0 {
+				bodyWarnings = append(bodyWarnings, fmt.Sprintf("バイナリまたは %d bytes を超えるオフロード済みレスポンスのため、test スクリプトでの pm.response.text()/json() 用ボディ読み込みを省略しました", defaultMaxScriptResponseBodyBytes))
+			}
+		} else if len(streamed.InlineBytes) > 0 {
+			if int64(len(streamed.InlineBytes)) <= defaultMaxScriptResponseBodyBytes {
+				scriptBody = streamed.InlineBytes
+			} else {
+				bodyWarnings = append(bodyWarnings, fmt.Sprintf("レスポンスボディが %d bytes を超えたため、test スクリプトでの pm.response.text()/json() 用ボディ読み込みを省略しました", defaultMaxScriptResponseBodyBytes))
+			}
+		}
+
 		testRunner := script.NewRunner(script.RunOptions{
 			EventName:   "test",
 			RequestName: reqCopy.Name,
@@ -860,9 +877,9 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 				Code:         resp.StatusCode,
 				Status:       respStatus,
 				ResponseTime: timings.TotalMS,
-				ResponseSize: len(respBytes),
+				ResponseSize: int(streamed.SizeBytes),
 				Headers:      scriptRespHeaders,
-				Body:         respBytes,
+				Body:         scriptBody,
 			},
 		})
 		for _, code := range testScripts {
@@ -896,7 +913,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		Proto:       resp.Proto,
 		DurationMS:  timings.TotalMS,
 		Timings:     timings,
-		SizeBytes:   len(respBytes),
+		SizeBytes:   int(streamed.SizeBytes),
 		ContentType: respCT,
 		Headers:     respHeaders,
 		Body:        displayBody,
@@ -998,6 +1015,26 @@ func applyScriptRequestMutations(req *tomlconv.Request, state *script.RequestSta
 	}
 }
 
+func readFileLimited(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	if info, statErr := f.Stat(); statErr == nil && info.Mode().IsRegular() && info.Size() > maxBytes {
+		return nil, fmt.Errorf("ファイルサイズが上限 (%d bytes) を超えています: %d bytes", maxBytes, info.Size())
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, fmt.Errorf("ファイルサイズが上限 (%d bytes) を超えています", maxBytes)
+	}
+	return b, nil
+}
+
 func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string, preview string, isBinary bool, err error) {
 	switch r.BodyMode {
 	case "":
@@ -1016,7 +1053,7 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 		if r.FileSrc == "" {
 			return nil, "", "", true, fmt.Errorf("body.mode = \"file\" の src が指定されていません")
 		}
-		b, readErr := os.ReadFile(r.FileSrc)
+		b, readErr := readFileLimited(r.FileSrc, defaultMaxRequestBodyBytes)
 		if readErr != nil {
 			return nil, "", "", true, fmt.Errorf("送信ファイルの読み込みに失敗しました (%s): %w", r.FileSrc, readErr)
 		}
@@ -1025,13 +1062,19 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 		var buf bytes.Buffer
 		w := multipart.NewWriter(&buf)
 		hasFile := false
+		var totalFileBytes int64
 		for _, p := range r.FormParts {
 			if p.FilePath != "" {
 				hasFile = true
-				fData, readErr := os.ReadFile(p.FilePath)
+				remaining := defaultMaxRequestBodyBytes - totalFileBytes
+				if remaining < 0 {
+					remaining = 0
+				}
+				fData, readErr := readFileLimited(p.FilePath, remaining)
 				if readErr != nil {
 					return nil, "", "", true, fmt.Errorf("formdata ファイルの読み込みに失敗しました (%s): %w", p.FilePath, readErr)
 				}
+				totalFileBytes += int64(len(fData))
 				partHeader := make(textproto.MIMEHeader)
 				partHeader.Set("Content-Disposition",
 					fmt.Sprintf(`form-data; name="%s"; filename="%s"`, escapeQuotes(p.Key), escapeQuotes(filepath.Base(p.FilePath))))

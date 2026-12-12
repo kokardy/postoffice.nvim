@@ -26,6 +26,7 @@ return h.suite("config & cli", function(ctx)
     assert.equals({ enabled = true }, config.options.diagnostics)
     assert.equals({
       max_inline_bytes = 262144,
+      max_response_bytes = 52428800,
       output_dir = nil,
       max_age_days = 7,
       max_files = 100,
@@ -55,6 +56,7 @@ return h.suite("config & cli", function(ctx)
       },
       response_body = {
         max_inline_bytes = 65536,
+        max_response_bytes = 10485760,
         output_dir = "/tmp/custom-bodies",
         max_age_days = 14,
         max_files = 50,
@@ -73,6 +75,7 @@ return h.suite("config & cli", function(ctx)
     assert.equals({ enabled = false }, config.options.diagnostics)
     assert.equals({
       max_inline_bytes = 65536,
+      max_response_bytes = 10485760,
       output_dir = "/tmp/custom-bodies",
       max_age_days = 14,
       max_files = 50,
@@ -100,6 +103,7 @@ return h.suite("config & cli", function(ctx)
     assert.equals({ enabled = true }, config.options.diagnostics)
     assert.equals({
       max_inline_bytes = 262144,
+      max_response_bytes = 52428800,
       output_dir = nil,
       max_age_days = 7,
       max_files = 100,
@@ -290,6 +294,7 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       assert.contains("--response-body-cleanup", args_default)
       assert.contains("--response-body-max-age-days\n7", args_default)
       assert.contains("--response-body-max-files\n100", args_default)
+      assert.contains("--max-response-bytes\n52428800", args_default)
       assert.is_nil(args_default:find("--response-body-extra-extensions", 1, true))
 
       -- Custom output_dir + extra_extensions: no --response-body-cleanup
@@ -298,6 +303,7 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       config.setup({
         cli_path = mock_cli,
         response_body = {
+          max_response_bytes = 1048576,
           output_dir = custom_dir,
           max_age_days = 3,
           max_files = 25,
@@ -315,6 +321,7 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       local args_custom = h.read_file(captured_file)
       assert.contains("--response-body-dir\n" .. vim.fn.fnamemodify(custom_dir, ":p"), args_custom)
       assert.is_nil(args_custom:find("--response-body-cleanup", 1, true))
+      assert.contains("--max-response-bytes\n1048576", args_custom)
       assert.contains("--response-body-max-age-days\n3", args_custom)
       assert.contains("--response-body-max-files\n25", args_custom)
       assert.contains("--response-body-extra-extensions\n.html,svg", args_custom)

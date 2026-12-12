@@ -163,7 +163,8 @@ TOML テキストを元 `collection.json` と非破壊マージして JSON へ�
   - `--base-dir <dir>`: `body.mode = "file"` や `formdata` の相対ファイルパス解決基準ディレクトリ（任意、デフォルトはカレントディレクトリ）
   - `--timeout <ms>`: リクエスト全体のタイムアウト（ミリ秒、デフォルト `30000`）
   - `--insecure`: TLS 証明書検証スキップフラグ（任意）
-  - `--max-inline-body-bytes <bytes>`: レスポンスボディを JSON/Verbose へインライン表示する上限バイト数（デフォルト `262144`、`<= 0` で上限無効）
+  - `--max-inline-body-bytes <bytes>`: レスポンスボディを JSON/Verbose へインライン表示する上限バイト数（デフォルト `262144`、`<= 0` でインライン上限無効）
+  - `--max-response-bytes <bytes>`: レスポンスボディ全体のストリーミング読み取り上限バイト数（デフォルト `52428800` = 50 MB、`<= 0` 指定時は既定 50 MB を適用）
   - `--response-body-dir <dir>`: バイナリまたはサイズ上限超過レスポンスボディの書き出し先ディレクトリ（任意、デフォルトはユーザー専用キャッシュディレクトリ配下の `postoffice/responses`、`0700`・シンボリックリンク／所有者検証あり）
   - `--response-body-cleanup`: `response-body-dir` 内の古いレスポンスファイルの自動クリーンアップを有効化（Lua 側はデフォルトキャッシュディレクトリ使用時のみ自動付与）
   - `--response-body-max-age-days <days>`: 自動クリーンアップの最大保持日数（デフォルト `7`、`<= 0` で日数制限無効）
@@ -255,8 +256,10 @@ Go 標準の `net/http` に `net/http/httptrace.ClientTrace`、カスタム `htt
 ### 6.2 レスポンスボディの整形・バイナリ判定・ファイル書き出し
 
 - レスポンスの `Content-Type` が `application/json` や `+json` の場合、またはテキストとして有効な JSON の場合は、インライン表示時（Body ビューおよび Verbose ビュー）にインデント整形（`size_bytes` は元の生バイト長を保持）を行います。
-- バイナリコンテンツ（画像・PDF・ZIP 等、または非 UTF-8 制御文字を含むデータ）の場合は `is_binary: true` として扱い、空でなければサイズに関わらず出力ディレクトリへ生バイト列のまま書き出し、`body_file` に保存先パスを返します。
-- テキストコンテンツでも `len(respBytes)` が `max_inline_bytes`（デフォルト `262144` bytes = 256 KB、`<= 0` で上限無効）を超えた場合は、受信した生バイト列そのままをファイルへ書き出し、`body` は空にして `body_file` に保存先パスを返します。Body / Verbose ビューではサイズ・Content-Type・`gf` で開ける保存先ファイルパスを案内します。
+- レスポンスボディはサイズに関わらず常に 32 KB チャンクのストリーミングで読み取り、全体上限 `max_response_bytes`（デフォルト `52428800` bytes = 50 MB）を超過した場合は即座に読み取りを中断・不完全ファイルを削除してエラーを返します（`max_inline_bytes <= 0` 指定時も全体上限は常に適用されます）。
+- 先頭最大 512 バイト（UTF-8 マルチバイト境界補正あり）でバイナリ判定を行い、バイナリコンテンツ（画像・PDF・ZIP 等、または非 UTF-8 制御文字を含むデータ）の場合は `is_binary: true` として即座にファイルストリーミング書き出しへ切り替え、`body_file` に保存先パスを返します。
+- テキストコンテンツでも累計バイト数が `max_inline_bytes`（デフォルト `262144` bytes = 256 KB、`<= 0` でインライン上限無効）を超えた時点で、メモリに溜め込まずファイルへのストリーミング書き出しへ切り替え、`body` は空にして `body_file` に保存先パスを返します。Body / Verbose ビューではサイズ・Content-Type・`gf` で開ける保存先ファイルパスを案内します。
+- `test` スクリプト実行時の `pm.response.text()` / `pm.response.json()` 用ボディ読み込み上限は 4 MB とし、4 MB 以下のテキストオフロード時のみファイルから読み込んで利用可能にします（バイナリまたは 4 MB 超では警告を出しつつ `code` / `status` / `headers` / `responseSize` は維持）。また CLI の標準入力読み込みは 16 MB、`body.mode = "file"` / `formdata` の送信ファイル読み込みは 50 MB を上限とします。
 - **出力先・ファイル命名規則**:
   - 既定ディレクトリはユーザー専用キャッシュディレクトリ配下の `postoffice/responses`（Lua 側は `stdpath("cache")/postoffice/responses`、CLI 単体時は `os.UserCacheDir()` 配下、`setup({ response_body = { output_dir = ... } })` で変更可能、未存在時は `0700` で自動作成しシンボリックリンク・所有者・他ユーザー書き込み権限を検証）。
   - ファイル名は `<YYYYMMDD-HHMMSS>_<METHOD>_<リクエスト名(なければURLパス)>.<推定拡張子>`（サニタイズ済み、`Content-Disposition` または `Content-Type` から拡張子推定、安全なホワイトリスト + `extra_extensions` 外は `.bin` / `.txt` へフォールバック、同秒衝突時は `-1`, `-2` を付与）とします。デフォルトキャッシュディレクトリ使用時は既定で 7 日 / 100 件を超えた古いキャッシュファイルを自動削除します。
@@ -362,6 +365,7 @@ require("postoffice").setup({
   -- 大きいテキストレスポンスやバイナリレスポンスのファイル書き出し設定
   response_body = {
     max_inline_bytes = 262144,
+    max_response_bytes = 52428800,
     output_dir = nil,
     max_age_days = 7,
     max_files = 100,
