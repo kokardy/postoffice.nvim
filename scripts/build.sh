@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 if ! command -v go >/dev/null 2>&1; then
-  echo "Error: 'go' command not found. Please install Go (1.23+)." >&2
+  echo "Error: 'go' command not found. Please install Go (1.27.5+)." >&2
   exit 1
 fi
 
