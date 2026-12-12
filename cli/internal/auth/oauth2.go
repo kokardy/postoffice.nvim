@@ -220,7 +220,12 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("oauth2 トークン取得リクエストに失敗しました: %s", maskText(r, err.Error()))
+		origMsg := err.Error()
+		maskedMsg := maskText(r, origMsg)
+		if maskedMsg == origMsg {
+			return "", "", fmt.Errorf("oauth2 トークン取得リクエストに失敗しました: %w", err)
+		}
+		return "", "", fmt.Errorf("oauth2 トークン取得リクエストに失敗しました: %s", maskedMsg)
 	}
 	defer resp.Body.Close()
 

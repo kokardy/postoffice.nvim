@@ -100,6 +100,7 @@ func runExec(args []string) {
 	baseDir := fs.String("base-dir", "", "base directory for relative paths")
 	timeoutMS := fs.Int("timeout", 30000, "timeout in milliseconds")
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
+	allowCollectionInsecure := fs.Bool("allow-collection-insecure", false, "allow collection strict_ssl=false to skip TLS verification")
 	maxInlineBodyBytes := fs.Int("max-inline-body-bytes", 262144, "max inline response body size in bytes (<=0 disables limit)")
 	responseBodyDir := fs.String("response-body-dir", "", "directory to write large or binary response bodies")
 	responseBodyCleanup := fs.Bool("response-body-cleanup", false, "enable automatic cleanup of old response body files in response-body-dir")
@@ -149,6 +150,7 @@ func runExec(args []string) {
 		BaseDir:                     *baseDir,
 		TimeoutMS:                   *timeoutMS,
 		Insecure:                    *insecure,
+		AllowCollectionInsecure:     *allowCollectionInsecure,
 		MaxInlineBodyBytes:          optMaxInline,
 		ResponseBodyDir:             *responseBodyDir,
 		ResponseBodyCleanup:         *responseBodyCleanup,
@@ -177,6 +179,7 @@ func runCurl(args []string) {
 	stateDir := fs.String("state-dir", "", "local state persistence directory")
 	baseDir := fs.String("base-dir", "", "base directory for relative paths")
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
+	allowCollectionInsecure := fs.Bool("allow-collection-insecure", false, "allow collection strict_ssl=false to skip TLS verification")
 	maskSecrets := fs.Bool("mask-secrets", false, "mask secret values")
 	if err := fs.Parse(args); err != nil {
 		exitErr("INVALID_ARGS", err.Error(), 1)
@@ -191,13 +194,14 @@ func runCurl(args []string) {
 	}
 
 	cmd, err := curlgen.Generate(string(stdinBytes), httpexec.Options{
-		Index:       *index,
-		EnvPath:     *envPath,
-		GlobalsPath: *globalsPath,
-		SourcePath:  *sourcePath,
-		StateDir:    *stateDir,
-		BaseDir:     *baseDir,
-		Insecure:    *insecure,
+		Index:                   *index,
+		EnvPath:                 *envPath,
+		GlobalsPath:             *globalsPath,
+		SourcePath:              *sourcePath,
+		StateDir:                *stateDir,
+		BaseDir:                 *baseDir,
+		Insecure:                *insecure,
+		AllowCollectionInsecure: *allowCollectionInsecure,
 	}, *maskSecrets)
 	if err != nil {
 		exitErrFrom("CURL_ERROR", err, 2)

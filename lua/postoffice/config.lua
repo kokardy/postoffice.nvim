@@ -26,6 +26,7 @@ local M = {}
 ---@field split_direction "vsplit"|"split"
 ---@field timeout_ms number
 ---@field insecure boolean
+---@field allow_collection_insecure boolean
 ---@field env_search_dirs? string[]
 ---@field diagnostics PostofficeDiagnosticsConfig
 ---@field response_body PostofficeResponseBodyConfig
@@ -37,6 +38,7 @@ M.defaults = {
   split_direction = "vsplit",
   timeout_ms = 30000,
   insecure = false,
+  allow_collection_insecure = false,
   env_search_dirs = nil,
   diagnostics = {
     enabled = true,
