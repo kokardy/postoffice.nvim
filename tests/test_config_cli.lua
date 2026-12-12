@@ -246,7 +246,7 @@ exit 1
       string.format(
         [[#!/usr/bin/env bash
 printf '%%s\n' "$@" >> %q
-printf '---\n' >> %q
+printf '%%s\n' '---' >> %q
 printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","request":{"method":"GET","url":"https://example.com","headers":[]},"warnings":[]}\n'
 ]],
         captured_file,
@@ -267,43 +267,53 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
     local ok_exec, exec_err = pcall(function()
       -- Default: allow_collection_insecure = false
       config.setup({ cli_path = mock_cli })
-      local done1 = false
-      postoffice.run(function()
+      local done1, err1 = false, nil
+      postoffice.run(function(_, err)
+        err1 = err
         done1 = true
       end)
       assert.is_true(vim.wait(3000, function()
         return done1
       end, 10), "run with default config timed out")
+      assert.is_nil(err1)
 
-      local done2 = false
-      curl.copy(bufnr, false, function()
+      local done2, err2 = false, nil
+      curl.copy(bufnr, false, function(_, err)
+        err2 = err
         done2 = true
       end)
       assert.is_true(vim.wait(3000, function()
         return done2
       end, 10), "curl.copy with default config timed out")
+      assert.is_nil(err2)
 
       local args_default = h.read_file(captured_file)
+      local _, default_runs = args_default:gsub("\n%-%-%-\n", "")
+      assert.equals(2, default_runs)
       assert.is_nil(args_default:find("--allow-collection-insecure", 1, true))
 
       -- Opt-in: allow_collection_insecure = true
       h.write_file(captured_file, "")
       config.setup({ cli_path = mock_cli, allow_collection_insecure = true })
-      local done3 = false
-      postoffice.run(function()
+      local done3, err3 = false, nil
+      postoffice.run(function(_, err)
+        err3 = err
         done3 = true
       end)
       assert.is_true(vim.wait(3000, function()
         return done3
       end, 10), "run with allow_collection_insecure=true timed out")
+      assert.is_nil(err3)
 
-      local done4 = false
-      curl.copy(bufnr, false, function()
+      local done4, err4 = false, nil
+      curl.copy(bufnr, false, function(_, err)
+        err4 = err
         done4 = true
       end)
       assert.is_true(vim.wait(3000, function()
         return done4
       end, 10), "curl.copy with allow_collection_insecure=true timed out")
+      assert.is_nil(err4)
 
       local args_optin = h.read_file(captured_file)
       local _, count = args_optin:gsub("%-%-allow%-collection%-insecure", "")

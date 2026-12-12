@@ -127,9 +127,11 @@ Options: ~
 `allow_collection_insecure` (boolean, default: `false`)
     When `true`, passes `--allow-collection-insecure` to allow
     `protocol_profile_behavior.strict_ssl = false` inside a collection,
-    folder, or request to disable TLS certificate verification (while still
-    emitting a warning). When `false` (default), `strict_ssl = false` is
-    ignored with a warning and TLS verification remains enabled.
+    folder, or request to disable TLS certificate verification (emitting a
+    warning in `:PostofficeRun` and adding `-k` in `:PostofficeCopyCurl`). When
+    `false` (default), `strict_ssl = false` is ignored (emitting a warning in
+    `:PostofficeRun` and omitting `-k` in `:PostofficeCopyCurl`), keeping TLS
+    verification enabled.
 
                                           *postoffice-config-env_search_dirs*
 `env_search_dirs` (string[] | nil, default: `nil`)
