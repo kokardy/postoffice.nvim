@@ -18,6 +18,7 @@ const (
 	defaultMaxInlineBodyBytes     = 262144
 	defaultResponseBodyMaxAgeDays = 7
 	defaultResponseBodyMaxFiles   = 100
+	maxResponseBodyRetentionDays  = 36500
 )
 
 var defaultAllowedResponseExtensions = map[string]bool{
@@ -115,6 +116,9 @@ func ensureSafeResponseDir(dir string) (string, error) {
 		if !statInfo.IsDir() {
 			return "", fmt.Errorf("レスポンス出力先の親パスはディレクトリではありません: %s", cur)
 		}
+		if err := validateAncestorDirPerm(cur, statInfo); err != nil {
+			return "", err
+		}
 	} else if !ancestorInfo.IsDir() {
 		return "", fmt.Errorf("レスポンス出力先の親パスはディレクトリではありません: %s", cur)
 	}
@@ -169,6 +173,12 @@ func writeResponseBodyFile(
 		return "", err
 	}
 
+	root, err := os.OpenRoot(safeDir)
+	if err != nil {
+		return "", fmt.Errorf("レスポンス出力先ディレクトリを開けませんでした: %w", err)
+	}
+	defer root.Close()
+
 	ts := now.Format("20060102-150405")
 	m := sanitizeFileToken(strings.ToUpper(strings.TrimSpace(method)), 16)
 	if m == "" {
@@ -193,8 +203,7 @@ func writeResponseBodyFile(
 		if i > 0 {
 			name = fmt.Sprintf("%s-%d%s", stem, i, ext)
 		}
-		candidate := filepath.Join(safeDir, name)
-		f, err := os.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			if errors.Is(err, os.ErrExist) {
 				continue
@@ -205,18 +214,19 @@ func writeResponseBodyFile(
 		_, writeErr := f.Write(data)
 		closeErr := f.Close()
 		if writeErr != nil {
-			_ = os.Remove(candidate)
+			_ = root.Remove(name)
 			return "", writeErr
 		}
 		if closeErr != nil {
-			_ = os.Remove(candidate)
+			_ = root.Remove(name)
 			return "", closeErr
 		}
 
 		if shouldCleanup {
-			cleanupOldResponseFiles(safeDir, now, wopts.MaxAgeDays, wopts.MaxFiles, filepath.Base(candidate))
+			cleanupOldResponseFiles(root, safeDir, now, wopts.MaxAgeDays, wopts.MaxFiles, name)
 		}
 
+		candidate := filepath.Join(safeDir, name)
 		if abs, absErr := filepath.Abs(candidate); absErr == nil {
 			return abs, nil
 		}
@@ -226,9 +236,11 @@ func writeResponseBodyFile(
 	return "", fmt.Errorf("一意なレスポンスファイル名を生成できませんでした (%s)", stem)
 }
 
-func cleanupOldResponseFiles(dir string, now time.Time, maxAgeDays int, maxFiles int, excludeBase string) {
+func cleanupOldResponseFiles(root *os.Root, dir string, now time.Time, maxAgeDays int, maxFiles int, excludeBase string) {
 	if maxAgeDays == 0 {
 		maxAgeDays = defaultResponseBodyMaxAgeDays
+	} else if maxAgeDays > maxResponseBodyRetentionDays {
+		maxAgeDays = maxResponseBodyRetentionDays
 	}
 	if maxFiles == 0 {
 		maxFiles = defaultResponseBodyMaxFiles
@@ -247,7 +259,11 @@ func cleanupOldResponseFiles(dir string, now time.Time, maxAgeDays int, maxFiles
 		modTime time.Time
 	}
 	var records []fileRecord
-	cutoff := now.Add(-time.Duration(maxAgeDays) * 24 * time.Hour)
+	hasExcluded := false
+	var cutoff time.Time
+	if maxAgeDays > 0 {
+		cutoff = now.AddDate(0, 0, -maxAgeDays)
+	}
 
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() {
@@ -261,8 +277,12 @@ func cleanupOldResponseFiles(dir string, now time.Time, maxAgeDays int, maxFiles
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		if maxAgeDays > 0 && info.ModTime().Before(cutoff) && name != excludeBase {
-			_ = os.Remove(filepath.Join(dir, name))
+		if name == excludeBase {
+			hasExcluded = true
+			continue
+		}
+		if maxAgeDays > 0 && info.ModTime().Before(cutoff) {
+			_ = root.Remove(name)
 			continue
 		}
 		records = append(records, fileRecord{
@@ -271,18 +291,24 @@ func cleanupOldResponseFiles(dir string, now time.Time, maxAgeDays int, maxFiles
 		})
 	}
 
-	if maxFiles > 0 && len(records) > maxFiles {
-		sort.Slice(records, func(i, j int) bool {
-			if !records[i].modTime.Equal(records[j].modTime) {
-				return records[i].modTime.After(records[j].modTime)
+	if maxFiles > 0 {
+		keepOthers := maxFiles
+		if hasExcluded {
+			keepOthers = maxFiles - 1
+			if keepOthers < 0 {
+				keepOthers = 0
 			}
-			return records[i].name > records[j].name
-		})
-		for _, rec := range records[maxFiles:] {
-			if rec.name == excludeBase {
-				continue
+		}
+		if len(records) > keepOthers {
+			sort.Slice(records, func(i, j int) bool {
+				if !records[i].modTime.Equal(records[j].modTime) {
+					return records[i].modTime.After(records[j].modTime)
+				}
+				return records[i].name > records[j].name
+			})
+			for _, rec := range records[keepOthers:] {
+				_ = root.Remove(rec.name)
 			}
-			_ = os.Remove(filepath.Join(dir, rec.name))
 		}
 	}
 }

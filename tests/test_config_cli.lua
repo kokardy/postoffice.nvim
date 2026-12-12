@@ -255,7 +255,7 @@ exit 1
       string.format(
         [[#!/usr/bin/env bash
 printf '%%s\n' "$@" >> %q
-printf '---\n' >> %q
+printf '%%s\n' '---' >> %q
 printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","request":{"method":"GET","url":"https://example.com","headers":[]},"warnings":[]}\n'
 ]],
         captured_file,
@@ -318,6 +318,26 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       assert.contains("--response-body-max-age-days\n3", args_custom)
       assert.contains("--response-body-max-files\n25", args_custom)
       assert.contains("--response-body-extra-extensions\n.html,svg", args_custom)
+
+      -- Whitespace-only output_dir falls back to default cache dir + cleanup
+      h.write_file(captured_file, "")
+      config.setup({
+        cli_path = mock_cli,
+        response_body = {
+          output_dir = "   ",
+        },
+      })
+      local done3 = false
+      postoffice.run(function()
+        done3 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done3
+      end, 10), "run with whitespace output_dir timed out")
+
+      local args_ws = h.read_file(captured_file)
+      assert.contains("--response-body-dir\n" .. expected_cache_dir, args_ws)
+      assert.contains("--response-body-cleanup", args_ws)
     end)
 
     treesitter.get_request_index = orig_get_request_index
