@@ -59,6 +59,9 @@ require("postoffice").setup({
   -- Skip TLS certificate verification (useful for local self-signed certs).
   insecure = false,
 
+  -- Allow protocol_profile_behavior.strict_ssl = false in collections/requests to skip TLS verification.
+  allow_collection_insecure = false,
+
   -- Directories to search for *.postman_environment.json files.
   -- When nil, searches the buffer directory, git root, and current working directory.
   env_search_dirs = nil,
@@ -91,6 +94,7 @@ require("postoffice").setup({
 | `split_direction` | `"vsplit" \| "split"` | `"vsplit"` | Window split direction when opening the response buffer (`botright vsplit` or `botright split`). |
 | `timeout_ms` | `number` | `30000` | HTTP request timeout in milliseconds passed to `--timeout`. |
 | `insecure` | `boolean` | `false` | When `true`, passes `--insecure` to skip TLS certificate verification for both `:PostofficeRun` and `:PostofficeCopyCurl`. |
+| `allow_collection_insecure` | `boolean` | `false` | When `true`, passes `--allow-collection-insecure` so `protocol_profile_behavior.strict_ssl = false` in a collection/folder/request can skip TLS certificate verification (with a warning). When `false` (default), `strict_ssl = false` is ignored with a warning. |
 | `env_search_dirs` | `string[] \| nil` | `nil` | List of directories to scan for `*.postman_environment.json`. When `nil`, scans the active buffer's directory, the nearest `.git` project root, and `getcwd()`. |
 | `response_body` | `table` | `{ max_inline_bytes = 262144, output_dir = nil }` | Response body offloading settings. Text responses larger than `max_inline_bytes` (`<= 0` disables limit) and non-empty binary responses are saved raw to `output_dir` (defaults to `<os_tmpdir>/postoffice`). |
 | `response_keymaps` | `table` | See above | Buffer-local normal-mode keymaps bound in the response window (`body`, `headers`, `request`, `verbose`, `next_view`, `prev_view`, `close`). |
