@@ -89,6 +89,9 @@ Optional setup function. Calling it merges `{opts}` deeply with defaults: >lua
     response_body = {
       max_inline_bytes = 262144,
       output_dir = nil,
+      max_age_days = 7,
+      max_files = 100,
+      extra_extensions = {},
     },
     response_keymaps = {
       body = "1",
@@ -134,7 +137,15 @@ Options: ~
       `max_inline_bytes`  `262144`  Max text body size (bytes) shown inline;
                                     `<= 0` disables the inline size limit.
       `output_dir`        `nil`     Directory where offloaded bodies are saved;
-                                    `nil` defaults to `<os_tmpdir>/postoffice`.
+                                    `nil` defaults to
+                                    `stdpath("cache")/postoffice/responses`
+                                    (`0700`) with automatic cleanup.
+      `max_age_days`      `7`       Max age in days for auto-cleanup in the
+                                    default cache directory (`<= 0` disables).
+      `max_files`         `100`     Max files kept by auto-cleanup in the
+                                    default cache directory (`<= 0` disables).
+      `extra_extensions`  `{}`      Additional extensions allowed beyond the
+                                    built-in safe whitelist (e.g. `{".html"}`).
 
                                          *postoffice-config-response_keymaps*
 `response_keymaps` (table)

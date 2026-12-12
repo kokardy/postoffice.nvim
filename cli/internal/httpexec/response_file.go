@@ -7,19 +7,143 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
 )
 
-const defaultMaxInlineBodyBytes = 262144
+const (
+	defaultMaxInlineBodyBytes     = 262144
+	defaultResponseBodyMaxAgeDays = 7
+	defaultResponseBodyMaxFiles   = 100
+)
 
-func defaultResponseBodyDir() string {
-	return filepath.Join(os.TempDir(), "postoffice")
+var defaultAllowedResponseExtensions = map[string]bool{
+	".json": true,
+	".txt":  true,
+	".xml":  true,
+	".csv":  true,
+	".yaml": true,
+	".yml":  true,
+	".png":  true,
+	".jpg":  true,
+	".jpeg": true,
+	".gif":  true,
+	".webp": true,
+	".pdf":  true,
+	".zip":  true,
+	".gz":   true,
+	".bin":  true,
+}
+
+var responseFileNamePattern = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}_[A-Za-z0-9_-]+_.+\.[a-z0-9]{1,10}$`)
+
+type responseBodyWriteOptions struct {
+	Dir             string
+	Cleanup         bool // Dir が空（デフォルト）の場合は自動的に true 扱い
+	MaxAgeDays      int  // 0=default(7), <0=disabled
+	MaxFiles        int  // 0=default(100), <0=disabled
+	ExtraExtensions []string
+}
+
+func defaultResponseBodyDir() (string, error) {
+	cacheDir, err := os.UserCacheDir()
+	if err != nil || strings.TrimSpace(cacheDir) == "" {
+		if err == nil {
+			err = errors.New("empty cache directory")
+		}
+		return "", fmt.Errorf("ユーザーキャッシュディレクトリの取得に失敗しました: %w", err)
+	}
+	return filepath.Join(cacheDir, "postoffice", "responses"), nil
+}
+
+func ensureSafeResponseDir(dir string) (string, error) {
+	absDir, err := filepath.Abs(filepath.Clean(dir))
+	if err != nil {
+		return "", fmt.Errorf("レスポンス出力先パスの解決に失敗しました: %w", err)
+	}
+
+	info, err := os.Lstat(absDir)
+	if err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("レスポンス出力先ディレクトリにシンボリックリンクは使用できません: %s", absDir)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("レスポンス出力先パスはディレクトリではありません: %s", absDir)
+		}
+		if err := validateResponseDirOwnerAndPerm(absDir, info); err != nil {
+			return "", err
+		}
+		return absDir, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	// 存在する最寄りの祖先まで遡り、新規作成対象パスを収集する
+	var toCreate []string
+	cur := absDir
+	var ancestorInfo os.FileInfo
+	for {
+		toCreate = append(toCreate, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", fmt.Errorf("レスポンス出力先の親ディレクトリが見つかりません: %s", absDir)
+		}
+		pInfo, pErr := os.Lstat(parent)
+		if pErr == nil {
+			cur = parent
+			ancestorInfo = pInfo
+			break
+		}
+		if !errors.Is(pErr, os.ErrNotExist) {
+			return "", pErr
+		}
+		cur = parent
+	}
+
+	if ancestorInfo.Mode()&os.ModeSymlink != 0 {
+		if err := validateSymlinkAncestorOwner(cur, ancestorInfo); err != nil {
+			return "", err
+		}
+		statInfo, statErr := os.Stat(cur)
+		if statErr != nil {
+			return "", statErr
+		}
+		if !statInfo.IsDir() {
+			return "", fmt.Errorf("レスポンス出力先の親パスはディレクトリではありません: %s", cur)
+		}
+	} else if !ancestorInfo.IsDir() {
+		return "", fmt.Errorf("レスポンス出力先の親パスはディレクトリではありません: %s", cur)
+	}
+
+	for i := len(toCreate) - 1; i >= 0; i-- {
+		p := toCreate[i]
+		if mkErr := os.Mkdir(p, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+			return "", mkErr
+		}
+		subInfo, lerr := os.Lstat(p)
+		if lerr != nil {
+			return "", lerr
+		}
+		if subInfo.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("レスポンス出力先ディレクトリにシンボリックリンクは使用できません: %s", p)
+		}
+		if !subInfo.IsDir() {
+			return "", fmt.Errorf("レスポンス出力先パスはディレクトリではありません: %s", p)
+		}
+		if err := validateResponseDirOwnerAndPerm(p, subInfo); err != nil {
+			return "", err
+		}
+	}
+
+	return absDir, nil
 }
 
 func writeResponseBodyFile(
-	dir string,
+	wopts responseBodyWriteOptions,
 	method string,
 	reqName string,
 	rawURL string,
@@ -29,12 +153,19 @@ func writeResponseBodyFile(
 	data []byte,
 	now time.Time,
 ) (string, error) {
-	if strings.TrimSpace(dir) == "" {
-		dir = defaultResponseBodyDir()
-	} else {
-		dir = filepath.Clean(dir)
+	dir := strings.TrimSpace(wopts.Dir)
+	shouldCleanup := wopts.Cleanup
+	if dir == "" {
+		defDir, err := defaultResponseBodyDir()
+		if err != nil {
+			return "", err
+		}
+		dir = defDir
+		shouldCleanup = true
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+
+	safeDir, err := ensureSafeResponseDir(dir)
+	if err != nil {
 		return "", err
 	}
 
@@ -53,7 +184,7 @@ func writeResponseBodyFile(
 		label = "response"
 	}
 
-	ext := inferResponseExtension(contentType, contentDisposition, isBinary)
+	ext := inferResponseExtension(contentType, contentDisposition, isBinary, wopts.ExtraExtensions)
 	stem := fmt.Sprintf("%s_%s_%s", ts, m, label)
 
 	const maxAttempts = 1000
@@ -62,7 +193,7 @@ func writeResponseBodyFile(
 		if i > 0 {
 			name = fmt.Sprintf("%s-%d%s", stem, i, ext)
 		}
-		candidate := filepath.Join(dir, name)
+		candidate := filepath.Join(safeDir, name)
 		f, err := os.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			if errors.Is(err, os.ErrExist) {
@@ -82,6 +213,10 @@ func writeResponseBodyFile(
 			return "", closeErr
 		}
 
+		if shouldCleanup {
+			cleanupOldResponseFiles(safeDir, now, wopts.MaxAgeDays, wopts.MaxFiles, filepath.Base(candidate))
+		}
+
 		if abs, absErr := filepath.Abs(candidate); absErr == nil {
 			return abs, nil
 		}
@@ -89,6 +224,67 @@ func writeResponseBodyFile(
 	}
 
 	return "", fmt.Errorf("一意なレスポンスファイル名を生成できませんでした (%s)", stem)
+}
+
+func cleanupOldResponseFiles(dir string, now time.Time, maxAgeDays int, maxFiles int, excludeBase string) {
+	if maxAgeDays == 0 {
+		maxAgeDays = defaultResponseBodyMaxAgeDays
+	}
+	if maxFiles == 0 {
+		maxFiles = defaultResponseBodyMaxFiles
+	}
+	if maxAgeDays < 0 && maxFiles < 0 {
+		return
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+
+	type fileRecord struct {
+		name    string
+		modTime time.Time
+	}
+	var records []fileRecord
+	cutoff := now.Add(-time.Duration(maxAgeDays) * 24 * time.Hour)
+
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		name := entry.Name()
+		if !responseFileNamePattern.MatchString(name) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if maxAgeDays > 0 && info.ModTime().Before(cutoff) && name != excludeBase {
+			_ = os.Remove(filepath.Join(dir, name))
+			continue
+		}
+		records = append(records, fileRecord{
+			name:    name,
+			modTime: info.ModTime(),
+		})
+	}
+
+	if maxFiles > 0 && len(records) > maxFiles {
+		sort.Slice(records, func(i, j int) bool {
+			if !records[i].modTime.Equal(records[j].modTime) {
+				return records[i].modTime.After(records[j].modTime)
+			}
+			return records[i].name > records[j].name
+		})
+		for _, rec := range records[maxFiles:] {
+			if rec.name == excludeBase {
+				continue
+			}
+			_ = os.Remove(filepath.Join(dir, rec.name))
+		}
+	}
 }
 
 func extractURLLabel(rawURL string) string {
@@ -131,11 +327,37 @@ func sanitizeFileToken(s string, maxRunes int) string {
 	return strings.Trim(b.String(), "-.")
 }
 
-func inferResponseExtension(contentType, contentDisposition string, isBinary bool) string {
+func normalizeAllowedExtension(raw string) string {
+	ext := strings.TrimSpace(raw)
+	if ext == "" {
+		return ""
+	}
+	if !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+	return sanitizeExtension(ext)
+}
+
+func buildAllowedExtensions(extra []string) map[string]bool {
+	allowed := make(map[string]bool, len(defaultAllowedResponseExtensions)+len(extra))
+	for k, v := range defaultAllowedResponseExtensions {
+		allowed[k] = v
+	}
+	for _, item := range extra {
+		if norm := normalizeAllowedExtension(item); norm != "" {
+			allowed[norm] = true
+		}
+	}
+	return allowed
+}
+
+func inferResponseExtension(contentType, contentDisposition string, isBinary bool, extraExtensions []string) string {
+	allowed := buildAllowedExtensions(extraExtensions)
+
 	if cd := strings.TrimSpace(contentDisposition); cd != "" {
 		if _, params, err := mime.ParseMediaType(cd); err == nil {
 			if fn := strings.TrimSpace(params["filename"]); fn != "" {
-				if ext := sanitizeExtension(filepath.Ext(fn)); ext != "" {
+				if ext := sanitizeExtension(filepath.Ext(fn)); ext != "" && allowed[ext] {
 					return ext
 				}
 			}
@@ -148,42 +370,47 @@ func inferResponseExtension(contentType, contentDisposition string, isBinary boo
 			mediaType = strings.TrimSpace(strings.SplitN(ct, ";", 2)[0])
 		}
 		mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+		var candidate string
 		switch {
 		case mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"):
-			return ".json"
+			candidate = ".json"
 		case mediaType == "text/html":
-			return ".html"
+			candidate = ".html"
 		case mediaType == "application/xml" || mediaType == "text/xml" || strings.HasSuffix(mediaType, "+xml"):
 			if mediaType == "image/svg+xml" {
-				return ".svg"
+				candidate = ".svg"
+			} else {
+				candidate = ".xml"
 			}
-			return ".xml"
 		case mediaType == "text/plain":
-			return ".txt"
+			candidate = ".txt"
 		case mediaType == "text/csv":
-			return ".csv"
+			candidate = ".csv"
 		case mediaType == "text/css":
-			return ".css"
+			candidate = ".css"
 		case mediaType == "application/javascript" || mediaType == "text/javascript":
-			return ".js"
+			candidate = ".js"
 		case mediaType == "application/yaml" || mediaType == "text/yaml" || mediaType == "application/x-yaml":
-			return ".yaml"
+			candidate = ".yaml"
 		case mediaType == "image/png":
-			return ".png"
+			candidate = ".png"
 		case mediaType == "image/jpeg":
-			return ".jpg"
+			candidate = ".jpg"
 		case mediaType == "image/gif":
-			return ".gif"
+			candidate = ".gif"
 		case mediaType == "image/webp":
-			return ".webp"
+			candidate = ".webp"
 		case mediaType == "application/pdf":
-			return ".pdf"
+			candidate = ".pdf"
 		case mediaType == "application/zip":
-			return ".zip"
+			candidate = ".zip"
 		case mediaType == "application/gzip":
-			return ".gz"
+			candidate = ".gz"
 		case mediaType == "application/octet-stream":
-			return ".bin"
+			candidate = ".bin"
+		}
+		if candidate != "" && allowed[candidate] {
+			return candidate
 		}
 	}
 

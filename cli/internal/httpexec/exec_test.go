@@ -695,15 +695,15 @@ func TestWriteResponseBodyFileNamingAndCollision(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 6, 19, 5, 12, 0, time.UTC)
 
-	p1, err := writeResponseBodyFile(dir, "post", "", "https://api.example.com/v1/orders/", "application/vnd.api+json", "", false, []byte("{}"), now)
+	p1, err := writeResponseBodyFile(responseBodyWriteOptions{Dir: dir}, "post", "", "https://api.example.com/v1/orders/", "application/vnd.api+json", "", false, []byte("{}"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p2, err := writeResponseBodyFile(dir, "post", "", "https://api.example.com/v1/orders/", "application/vnd.api+json", "", false, []byte("{}"), now)
+	p2, err := writeResponseBodyFile(responseBodyWriteOptions{Dir: dir}, "post", "", "https://api.example.com/v1/orders/", "application/vnd.api+json", "", false, []byte("{}"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p3, err := writeResponseBodyFile(dir, "post", "", "https://api.example.com/v1/orders/", "application/vnd.api+json", "", false, []byte("{}"), now)
+	p3, err := writeResponseBodyFile(responseBodyWriteOptions{Dir: dir}, "post", "", "https://api.example.com/v1/orders/", "application/vnd.api+json", "", false, []byte("{}"), now)
 	if err != nil {
 		t.Fatal(err)
 	}

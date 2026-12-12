@@ -17,6 +17,9 @@ local M = {}
 ---@class PostofficeResponseBodyConfig
 ---@field max_inline_bytes integer
 ---@field output_dir? string
+---@field max_age_days integer
+---@field max_files integer
+---@field extra_extensions string[]
 
 ---@class PostofficeConfig
 ---@field cli_path? string
@@ -41,6 +44,9 @@ M.defaults = {
   response_body = {
     max_inline_bytes = 262144,
     output_dir = nil,
+    max_age_days = 7,
+    max_files = 100,
+    extra_extensions = {},
   },
   response_keymaps = {
     body = "1",

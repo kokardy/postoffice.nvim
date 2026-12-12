@@ -32,18 +32,22 @@ const maxVerboseBodyBytes = 8192
 
 // Options は run / curl 共通の実行オプション。
 type Options struct {
-	Index                   int
-	EnvPath                 string
-	GlobalsPath             string
-	SourcePath              string
-	StateDir                string
-	BaseDir                 string
-	TimeoutMS               int
-	Insecure                bool
-	Context                 context.Context
-	SkipBodyMaterialization bool
-	MaxInlineBodyBytes      int
-	ResponseBodyDir         string
+	Index                       int
+	EnvPath                     string
+	GlobalsPath                 string
+	SourcePath                  string
+	StateDir                    string
+	BaseDir                     string
+	TimeoutMS                   int
+	Insecure                    bool
+	Context                     context.Context
+	SkipBodyMaterialization     bool
+	MaxInlineBodyBytes          int
+	ResponseBodyDir             string
+	ResponseBodyCleanup         bool
+	ResponseBodyMaxAgeDays      int
+	ResponseBodyMaxFiles        int
+	ResponseBodyExtraExtensions []string
 }
 
 // KV は展開済みのキー・値ペア。
@@ -763,7 +767,13 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	displayBody := ""
 	if shouldDumpFile {
 		savedPath, dumpErr := writeResponseBodyFile(
-			opts.ResponseBodyDir,
+			responseBodyWriteOptions{
+				Dir:             opts.ResponseBodyDir,
+				Cleanup:         opts.ResponseBodyCleanup,
+				MaxAgeDays:      opts.ResponseBodyMaxAgeDays,
+				MaxFiles:        opts.ResponseBodyMaxFiles,
+				ExtraExtensions: opts.ResponseBodyExtraExtensions,
+			},
 			resolved.Method,
 			reqCopy.Name,
 			resolved.URL,

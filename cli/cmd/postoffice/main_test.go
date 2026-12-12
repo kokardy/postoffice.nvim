@@ -326,6 +326,61 @@ filter = "open"
 		}
 	})
 
+	t.Run("response-body-extra-extensions and cleanup flags", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html>" + strings.Repeat("a", 64) + "</html>"))
+		}))
+		defer srv.Close()
+
+		outDir := filepath.Join(t.TempDir(), "html-bodies")
+		tomlInput := "[[request]]\nname = \"HtmlFlag\"\nmethod = \"GET\"\nurl = \"" + srv.URL + "/page\"\n"
+
+		stdoutDefault, stderrDefault, codeDefault := runCLI(t, tomlInput, "run",
+			"--index", "0",
+			"--max-inline-body-bytes", "16",
+			"--response-body-dir", outDir,
+		)
+		if codeDefault != 0 {
+			t.Fatalf("run default failed (code=%d): %s", codeDefault, stderrDefault)
+		}
+		var resDefault struct {
+			BodyFile string `json:"body_file"`
+		}
+		if err := json.Unmarshal([]byte(stdoutDefault), &resDefault); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(resDefault.BodyFile, ".txt") {
+			t.Fatalf("expected .txt fallback by default, got %q", resDefault.BodyFile)
+		}
+
+		stdoutExtra, stderrExtra, codeExtra := runCLI(t, tomlInput, "run",
+			"--index", "0",
+			"--max-inline-body-bytes", "16",
+			"--response-body-dir", outDir,
+			"--response-body-cleanup",
+			"--response-body-max-age-days", "7",
+			"--response-body-max-files", "1",
+			"--response-body-extra-extensions", ".html,.svg",
+		)
+		if codeExtra != 0 {
+			t.Fatalf("run with extra extensions failed (code=%d): %s", codeExtra, stderrExtra)
+		}
+		var resExtra struct {
+			BodyFile string `json:"body_file"`
+		}
+		if err := json.Unmarshal([]byte(stdoutExtra), &resExtra); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(resExtra.BodyFile, ".html") {
+			t.Fatalf("expected .html with extra extensions, got %q", resExtra.BodyFile)
+		}
+		// max-files=1 により最初の .txt ファイルがクリーンアップされていること
+		if _, err := os.Stat(resDefault.BodyFile); !os.IsNotExist(err) {
+			t.Fatalf("expected previous file %q cleaned up with max-files=1", resDefault.BodyFile)
+		}
+	})
+
 	t.Run("execution errors", func(t *testing.T) {
 		_, stderr, code := runCLI(t, "[[request]]\nurl = \"http://127.0.0.1:1\"", "run", "--index", "5")
 		if code != 2 {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/curlgen"
 	"github.com/kokardy/postoffice.nvim/cli/internal/httpexec"
@@ -101,6 +102,10 @@ func runExec(args []string) {
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
 	maxInlineBodyBytes := fs.Int("max-inline-body-bytes", 262144, "max inline response body size in bytes (<=0 disables limit)")
 	responseBodyDir := fs.String("response-body-dir", "", "directory to write large or binary response bodies")
+	responseBodyCleanup := fs.Bool("response-body-cleanup", false, "enable automatic cleanup of old response body files in response-body-dir")
+	responseBodyMaxAgeDays := fs.Int("response-body-max-age-days", 7, "max age in days for cached response body files (<=0 disables age limit)")
+	responseBodyMaxFiles := fs.Int("response-body-max-files", 100, "max number of cached response body files (<=0 disables count limit)")
+	responseBodyExtraExtensions := fs.String("response-body-extra-extensions", "", "comma-separated additional allowed response file extensions")
 	if err := fs.Parse(args); err != nil {
 		exitErr("INVALID_ARGS", err.Error(), 1)
 	}
@@ -118,17 +123,38 @@ func runExec(args []string) {
 		optMaxInline = -1
 	}
 
+	optMaxAgeDays := *responseBodyMaxAgeDays
+	if optMaxAgeDays <= 0 {
+		optMaxAgeDays = -1
+	}
+	optMaxFiles := *responseBodyMaxFiles
+	if optMaxFiles <= 0 {
+		optMaxFiles = -1
+	}
+	var extraExts []string
+	if strings.TrimSpace(*responseBodyExtraExtensions) != "" {
+		for _, part := range strings.Split(*responseBodyExtraExtensions, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				extraExts = append(extraExts, p)
+			}
+		}
+	}
+
 	res, err := httpexec.Execute(string(stdinBytes), httpexec.Options{
-		Index:              *index,
-		EnvPath:            *envPath,
-		GlobalsPath:        *globalsPath,
-		SourcePath:         *sourcePath,
-		StateDir:           *stateDir,
-		BaseDir:            *baseDir,
-		TimeoutMS:          *timeoutMS,
-		Insecure:           *insecure,
-		MaxInlineBodyBytes: optMaxInline,
-		ResponseBodyDir:    *responseBodyDir,
+		Index:                       *index,
+		EnvPath:                     *envPath,
+		GlobalsPath:                 *globalsPath,
+		SourcePath:                  *sourcePath,
+		StateDir:                    *stateDir,
+		BaseDir:                     *baseDir,
+		TimeoutMS:                   *timeoutMS,
+		Insecure:                    *insecure,
+		MaxInlineBodyBytes:          optMaxInline,
+		ResponseBodyDir:             *responseBodyDir,
+		ResponseBodyCleanup:         *responseBodyCleanup,
+		ResponseBodyMaxAgeDays:      optMaxAgeDays,
+		ResponseBodyMaxFiles:        optMaxFiles,
+		ResponseBodyExtraExtensions: extraExts,
 	})
 	if err != nil {
 		exitErrFrom("EXEC_ERROR", err, 2)

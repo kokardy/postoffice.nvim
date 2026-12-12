@@ -87,13 +87,55 @@ function M.run(on_done)
   table.insert(args, tostring(max_inline))
 
   local output_dir = rb_cfg.output_dir
+  local is_default_output_dir = false
   if type(output_dir) == "string" and output_dir ~= "" then
     output_dir = vim.fn.fnamemodify(vim.fn.expand(output_dir), ":p")
   else
-    output_dir = vim.fs.joinpath((vim.uv or vim.loop).os_tmpdir(), "postoffice")
+    output_dir = vim.fs.joinpath(vim.fn.stdpath("cache"), "postoffice", "responses")
+    is_default_output_dir = true
   end
   table.insert(args, "--response-body-dir")
   table.insert(args, output_dir)
+  if is_default_output_dir then
+    table.insert(args, "--response-body-cleanup")
+  end
+
+  local max_age_days = rb_cfg.max_age_days
+  if type(max_age_days) == "number" then
+    max_age_days = math.floor(max_age_days)
+    if max_age_days <= 0 then
+      max_age_days = 0
+    end
+  else
+    max_age_days = 7
+  end
+  table.insert(args, "--response-body-max-age-days")
+  table.insert(args, tostring(max_age_days))
+
+  local max_files = rb_cfg.max_files
+  if type(max_files) == "number" then
+    max_files = math.floor(max_files)
+    if max_files <= 0 then
+      max_files = 0
+    end
+  else
+    max_files = 100
+  end
+  table.insert(args, "--response-body-max-files")
+  table.insert(args, tostring(max_files))
+
+  if type(rb_cfg.extra_extensions) == "table" then
+    local exts = {}
+    for _, ext in ipairs(rb_cfg.extra_extensions) do
+      if type(ext) == "string" and ext ~= "" then
+        table.insert(exts, ext)
+      end
+    end
+    if #exts > 0 then
+      table.insert(args, "--response-body-extra-extensions")
+      table.insert(args, table.concat(exts, ","))
+    end
+  end
 
   local collection_source_path = saved_responses.get_source_path(bufnr)
   local run_ctx = nil
