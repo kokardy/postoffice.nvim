@@ -97,8 +97,8 @@ function M.run(on_done)
 
   local output_dir = rb_cfg.output_dir
   local is_default_output_dir = false
-  if type(output_dir) == "string" and output_dir ~= "" then
-    output_dir = vim.fn.fnamemodify(vim.fn.expand(output_dir), ":p")
+  if type(output_dir) == "string" and vim.trim(output_dir) ~= "" then
+    output_dir = vim.fn.fnamemodify(vim.fn.expand(vim.trim(output_dir)), ":p")
   else
     output_dir = vim.fs.joinpath(vim.fn.stdpath("cache"), "postoffice", "responses")
     is_default_output_dir = true

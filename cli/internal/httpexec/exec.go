@@ -782,7 +782,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	var bodyWarnings []string
 	bodyWarnings = append(bodyWarnings, streamed.Warnings...)
 	for _, wMsg := range streamed.Warnings {
-		tl.logf("* Failed to save response body to file: %s", wMsg)
+		tl.logf("* %s", wMsg)
 	}
 	displayBody := ""
 	if bodyFile != "" {
@@ -1112,7 +1112,11 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 			return nil, "", "", hasFile, cErr
 		}
 		b := buf.Bytes()
-		return b, w.FormDataContentType(), string(b), hasFile, nil
+		preview := ""
+		if !hasFile {
+			preview = string(b)
+		}
+		return b, w.FormDataContentType(), preview, hasFile, nil
 	default:
 		return nil, "", "", false, fmt.Errorf("未対応のボディモードです: %s", r.BodyMode)
 	}

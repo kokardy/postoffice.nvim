@@ -26,6 +26,7 @@ const (
 	responseSniffBytes                      = 512
 	defaultResponseBodyMaxAgeDays           = 7
 	defaultResponseBodyMaxFiles             = 100
+	maxResponseBodyRetentionDays            = 36500
 )
 
 var defaultAllowedResponseExtensions = map[string]bool{
@@ -123,6 +124,9 @@ func ensureSafeResponseDir(dir string) (string, error) {
 		if !statInfo.IsDir() {
 			return "", fmt.Errorf("レスポンス出力先の親パスはディレクトリではありません: %s", cur)
 		}
+		if err := validateAncestorDirPerm(cur, statInfo); err != nil {
+			return "", err
+		}
 	} else if !ancestorInfo.IsDir() {
 		return "", fmt.Errorf("レスポンス出力先の親パスはディレクトリではありません: %s", cur)
 	}
@@ -151,8 +155,9 @@ func ensureSafeResponseDir(dir string) (string, error) {
 }
 
 type responseFileWriter struct {
+	root          *os.Root
 	file          *os.File
-	path          string
+	baseName      string
 	safeDir       string
 	shouldCleanup bool
 	now           time.Time
@@ -187,6 +192,11 @@ func openResponseBodyFile(
 		return nil, err
 	}
 
+	root, err := os.OpenRoot(safeDir)
+	if err != nil {
+		return nil, fmt.Errorf("レスポンス出力先ディレクトリを開けませんでした: %w", err)
+	}
+
 	ts := now.Format("20060102-150405")
 	m := sanitizeFileToken(strings.ToUpper(strings.TrimSpace(method)), 16)
 	if m == "" {
@@ -211,17 +221,18 @@ func openResponseBodyFile(
 		if i > 0 {
 			name = fmt.Sprintf("%s-%d%s", stem, i, ext)
 		}
-		candidate := filepath.Join(safeDir, name)
-		f, err := os.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			if errors.Is(err, os.ErrExist) {
 				continue
 			}
+			_ = root.Close()
 			return nil, err
 		}
 		return &responseFileWriter{
+			root:          root,
 			file:          f,
-			path:          candidate,
+			baseName:      name,
 			safeDir:       safeDir,
 			shouldCleanup: shouldCleanup,
 			now:           now,
@@ -230,6 +241,7 @@ func openResponseBodyFile(
 		}, nil
 	}
 
+	_ = root.Close()
 	return nil, fmt.Errorf("一意なレスポンスファイル名を生成できませんでした (%s)", stem)
 }
 
@@ -245,18 +257,27 @@ func (w *responseFileWriter) Commit() (string, error) {
 		return "", errors.New("response file writer is closed")
 	}
 	w.closed = true
+	defer func() {
+		if w.root != nil {
+			_ = w.root.Close()
+		}
+	}()
+
 	closeErr := w.file.Close()
 	if closeErr != nil {
-		_ = os.Remove(w.path)
+		if w.root != nil && w.baseName != "" {
+			_ = w.root.Remove(w.baseName)
+		}
 		return "", closeErr
 	}
 	if w.shouldCleanup {
-		cleanupOldResponseFiles(w.safeDir, w.now, w.maxAgeDays, w.maxFiles, filepath.Base(w.path))
+		cleanupOldResponseFiles(w.root, w.safeDir, w.now, w.maxAgeDays, w.maxFiles, w.baseName)
 	}
-	if abs, absErr := filepath.Abs(w.path); absErr == nil {
+	candidate := filepath.Join(w.safeDir, w.baseName)
+	if abs, absErr := filepath.Abs(candidate); absErr == nil {
 		return abs, nil
 	}
-	return w.path, nil
+	return candidate, nil
 }
 
 func (w *responseFileWriter) Abort() {
@@ -267,8 +288,11 @@ func (w *responseFileWriter) Abort() {
 	if w.file != nil {
 		_ = w.file.Close()
 	}
-	if w.path != "" {
-		_ = os.Remove(w.path)
+	if w.root != nil {
+		if w.baseName != "" {
+			_ = w.root.Remove(w.baseName)
+		}
+		_ = w.root.Close()
 	}
 }
 
@@ -341,11 +365,12 @@ func isBinaryContentStream(ct string, data []byte, isEOF bool) bool {
 		strings.Contains(lowerCT, "application/zip") {
 		return true
 	}
+	truncated := len(data) > responseSniffBytes || (!isEOF && len(data) == responseSniffBytes)
 	sample := data
 	if len(sample) > responseSniffBytes {
 		sample = sample[:responseSniffBytes]
 	}
-	if !isEOF && len(sample) == responseSniffBytes {
+	if truncated {
 		sample = trimTrailingIncompleteUTF8(sample)
 	}
 	if !utf8.Valid(sample) {
@@ -454,6 +479,23 @@ func readResponseBodyStream(
 
 		if readErr != nil {
 			if isEOF {
+				if !sniffed && !dumpFailed && memBuf.Len() > 0 {
+					sniffed = true
+					isBin = isBinaryContentStream(contentType, memBuf.Bytes(), true)
+					if isBin || (inlineLimit > 0 && int64(memBuf.Len()) > inlineLimit) {
+						opened, openErr := openResponseBodyFile(wopts, method, reqName, rawURL, contentType, contentDisposition, isBin, now)
+						if openErr != nil {
+							handleWriteErr(openErr)
+						} else {
+							fw = opened
+							if _, wErr := fw.Write(memBuf.Bytes()); wErr != nil {
+								handleWriteErr(wErr)
+							} else {
+								memBuf.Reset()
+							}
+						}
+					}
+				}
 				break
 			}
 			if fw != nil {
@@ -482,9 +524,11 @@ func readResponseBodyStream(
 	return out, nil
 }
 
-func cleanupOldResponseFiles(dir string, now time.Time, maxAgeDays int, maxFiles int, excludeBase string) {
+func cleanupOldResponseFiles(root *os.Root, dir string, now time.Time, maxAgeDays int, maxFiles int, excludeBase string) {
 	if maxAgeDays == 0 {
 		maxAgeDays = defaultResponseBodyMaxAgeDays
+	} else if maxAgeDays > maxResponseBodyRetentionDays {
+		maxAgeDays = maxResponseBodyRetentionDays
 	}
 	if maxFiles == 0 {
 		maxFiles = defaultResponseBodyMaxFiles
@@ -503,7 +547,11 @@ func cleanupOldResponseFiles(dir string, now time.Time, maxAgeDays int, maxFiles
 		modTime time.Time
 	}
 	var records []fileRecord
-	cutoff := now.Add(-time.Duration(maxAgeDays) * 24 * time.Hour)
+	hasExcluded := false
+	var cutoff time.Time
+	if maxAgeDays > 0 {
+		cutoff = now.AddDate(0, 0, -maxAgeDays)
+	}
 
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() {
@@ -517,8 +565,12 @@ func cleanupOldResponseFiles(dir string, now time.Time, maxAgeDays int, maxFiles
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		if maxAgeDays > 0 && info.ModTime().Before(cutoff) && name != excludeBase {
-			_ = os.Remove(filepath.Join(dir, name))
+		if name == excludeBase {
+			hasExcluded = true
+			continue
+		}
+		if maxAgeDays > 0 && info.ModTime().Before(cutoff) {
+			_ = root.Remove(name)
 			continue
 		}
 		records = append(records, fileRecord{
@@ -527,18 +579,24 @@ func cleanupOldResponseFiles(dir string, now time.Time, maxAgeDays int, maxFiles
 		})
 	}
 
-	if maxFiles > 0 && len(records) > maxFiles {
-		sort.Slice(records, func(i, j int) bool {
-			if !records[i].modTime.Equal(records[j].modTime) {
-				return records[i].modTime.After(records[j].modTime)
+	if maxFiles > 0 {
+		keepOthers := maxFiles
+		if hasExcluded {
+			keepOthers = maxFiles - 1
+			if keepOthers < 0 {
+				keepOthers = 0
 			}
-			return records[i].name > records[j].name
-		})
-		for _, rec := range records[maxFiles:] {
-			if rec.name == excludeBase {
-				continue
+		}
+		if len(records) > keepOthers {
+			sort.Slice(records, func(i, j int) bool {
+				if !records[i].modTime.Equal(records[j].modTime) {
+					return records[i].modTime.After(records[j].modTime)
+				}
+				return records[i].name > records[j].name
+			})
+			for _, rec := range records[keepOthers:] {
+				_ = root.Remove(rec.name)
 			}
-			_ = os.Remove(filepath.Join(dir, rec.name))
 		}
 	}
 }

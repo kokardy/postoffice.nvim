@@ -3,6 +3,7 @@ package httpexec
 import (
 	"bytes"
 	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ func TestDefaultResponseBodyDirUsesUserCacheDir(t *testing.T) {
 	tempCache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", tempCache)
 	t.Setenv("HOME", tempCache)
+	t.Setenv("LocalAppData", tempCache)
 
 	defDir, err := defaultResponseBodyDir()
 	if err != nil {
@@ -93,6 +95,15 @@ func TestEnsureSafeResponseDirValidation(t *testing.T) {
 		if _, err := writeResponseBodyFile(responseBodyWriteOptions{Dir: worldDir}, "GET", "World", "https://example.com", "text/plain", "", false, []byte("hi"), time.Now()); err == nil {
 			t.Fatal("expected error when response output dir is world-writable")
 		}
+
+		// 4. 存在しない出力先の親が symlink で sticky bit なし world-writable (0777) を指す場合も拒否
+		symAncestor := filepath.Join(base, "sym-parent")
+		if err := os.Symlink(worldDir, symAncestor); err == nil {
+			nestedUnderSym := filepath.Join(symAncestor, "nested", "responses")
+			if _, err := writeResponseBodyFile(responseBodyWriteOptions{Dir: nestedUnderSym}, "GET", "SymParent", "https://example.com", "text/plain", "", false, []byte("hi"), time.Now()); err == nil {
+				t.Fatal("expected error when symlink ancestor points to non-sticky world-writable dir")
+			}
+		}
 	}
 }
 
@@ -141,31 +152,37 @@ func TestInferResponseExtensionWhitelistAndExtra(t *testing.T) {
 }
 
 func TestCleanupOldResponseFiles(t *testing.T) {
-	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	now := time.Now().Truncate(time.Second)
 
 	t.Run("default 7 days and custom max files", func(t *testing.T) {
 		dir := t.TempDir()
 
 		// 8 日前の古いキャッシュファイル -> 期間超過で削除される
-		expired := filepath.Join(dir, "20261204-120000_GET_old.json")
+		expiredTime := now.AddDate(0, 0, -8)
+		expired := filepath.Join(dir, expiredTime.Format("20060102-150405")+"_GET_old.json")
 		if err := os.WriteFile(expired, []byte("old"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		expiredTime := now.Add(-8 * 24 * time.Hour)
 		if err := os.Chtimes(expired, expiredTime, expiredTime); err != nil {
 			t.Fatal(err)
 		}
 
-		// 3 日前・2 日前・1 日前のファイルを作成（MaxFiles=2 なので 3 日前のみ件数超過で削除される）
-		f3 := filepath.Join(dir, "20261209-120000_GET_three.json")
-		f2 := filepath.Join(dir, "20261210-120000_GET_two.json")
-		f1 := filepath.Join(dir, "20261211-120000_GET_one.json")
-		for idx, p := range []string{f3, f2, f1} {
-			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		// 3 日前・2 日前・1 日前のファイルを作成（MaxFiles=3 で新規含むため 3 日前が削除される）
+		ts3 := now.AddDate(0, 0, -3)
+		ts2 := now.AddDate(0, 0, -2)
+		ts1 := now.AddDate(0, 0, -1)
+		f3 := filepath.Join(dir, ts3.Format("20060102-150405")+"_GET_three.json")
+		f2 := filepath.Join(dir, ts2.Format("20060102-150405")+"_GET_two.json")
+		f1 := filepath.Join(dir, ts1.Format("20060102-150405")+"_GET_one.json")
+		for idx, item := range []struct {
+			path string
+			ts   time.Time
+		}{{f3, ts3}, {f2, ts2}, {f1, ts1}} {
+			_ = idx
+			if err := os.WriteFile(item.path, []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			ts := now.Add(-time.Duration(3-idx) * 24 * time.Hour)
-			if err := os.Chtimes(p, ts, ts); err != nil {
+			if err := os.Chtimes(item.path, item.ts, item.ts); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -175,7 +192,7 @@ func TestCleanupOldResponseFiles(t *testing.T) {
 		if err := os.WriteFile(unrelated, []byte("keep"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		sym := filepath.Join(dir, "20261201-000000_GET_sym.json")
+		sym := filepath.Join(dir, now.AddDate(0, 0, -10).Format("20060102-150405")+"_GET_sym.json")
 		_ = os.Symlink(unrelated, sym)
 
 		// 新規書き出し (MaxAgeDays=0 -> デフォルト7日, MaxFiles=3 -> 新規 + f1 + f2 が残る)
@@ -202,6 +219,45 @@ func TestCleanupOldResponseFiles(t *testing.T) {
 		}
 		if _, err := os.Lstat(sym); err != nil {
 			t.Fatalf("expected symlink %q untouched, got err: %v", sym, err)
+		}
+	})
+
+	t.Run("huge maxAgeDays does not overflow and excludeBase counts toward maxFiles", func(t *testing.T) {
+		dir := t.TempDir()
+
+		// 今書き出すファイルより「新しい」ModTime（1時間後）を持つ既存ファイルがあっても、
+		// excludeBase 含め合計最大 MaxFiles=2 件に収まること。また maxAgeDays=200000 で誤削除されないこと。
+		futureTS := now.Add(time.Hour)
+		newer1 := filepath.Join(dir, futureTS.Format("20060102-150405")+"_GET_newer1.json")
+		newer2 := filepath.Join(dir, futureTS.Add(time.Minute).Format("20060102-150405")+"_GET_newer2.json")
+		for _, p := range []string{newer1, newer2} {
+			if err := os.WriteFile(p, []byte("n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, futureTS, futureTS); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		saved, err := writeResponseBodyFile(responseBodyWriteOptions{
+			Dir:        dir,
+			Cleanup:    true,
+			MaxAgeDays: 200000,
+			MaxFiles:   2,
+		}, "GET", "fresh", "https://example.com", "application/json", "", false, []byte("{}"), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 2 {
+			t.Fatalf("expected exactly 2 files kept (saved + 1 newer), got %d", len(entries))
+		}
+		if _, err := os.Stat(saved); err != nil {
+			t.Fatalf("expected newly saved file kept, got err: %v", err)
 		}
 	})
 
@@ -514,5 +570,132 @@ func TestReadFileLimited(t *testing.T) {
 	}
 	if _, err := readFileLimited(path, 99); err == nil {
 		t.Fatal("expected error when file exceeds maxBytes")
+	}
+}
+
+type splitEOFReader struct {
+	chunks [][]byte
+	idx    int
+}
+
+func (s *splitEOFReader) Read(p []byte) (int, error) {
+	if s.idx >= len(s.chunks) {
+		return 0, io.EOF
+	}
+	n := copy(p, s.chunks[s.idx])
+	s.chunks[s.idx] = s.chunks[s.idx][n:]
+	if len(s.chunks[s.idx]) == 0 {
+		s.idx++
+	}
+	return n, nil
+}
+
+type singleReadEOFReader struct {
+	data []byte
+	done bool
+}
+
+func (s *singleReadEOFReader) Read(p []byte) (int, error) {
+	if s.done {
+		return 0, io.EOF
+	}
+	n := copy(p, s.data)
+	s.data = s.data[n:]
+	if len(s.data) == 0 {
+		s.done = true
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func TestReadResponseBodyStreamEOFAndChunkBoundaries(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	outDir := t.TempDir()
+
+	// 1. (n < 512, nil) の後に (0, io.EOF) を返すストリームで小サイズバイナリが確実にオフロードされる
+	smallBin := []byte{0x00, 0x01, 0x02, 0xff, 0xfe}
+	resSmallBin, err := readResponseBodyStream(
+		&splitEOFReader{chunks: [][]byte{smallBin}},
+		"application/octet-stream",
+		"",
+		"GET",
+		"SmallBinEOF",
+		"https://example.com",
+		262144,
+		1024*1024,
+		responseBodyWriteOptions{Dir: outDir},
+		now,
+	)
+	if err != nil {
+		t.Fatalf("stream small bin split EOF failed: %v", err)
+	}
+	if !resSmallBin.IsBinary || resSmallBin.BodyFile == "" || len(resSmallBin.InlineBytes) != 0 {
+		t.Fatalf("expected small bin offloaded on delayed EOF, got isBin=%v file=%q inline=%d", resSmallBin.IsBinary, resSmallBin.BodyFile, len(resSmallBin.InlineBytes))
+	}
+
+	// 2. (n < 512, nil) -> (0, io.EOF) で max_inline_bytes を超える小テキストも確実にオフロードされる
+	smallText := bytes.Repeat([]byte("T"), 200)
+	resSmallText, err := readResponseBodyStream(
+		&splitEOFReader{chunks: [][]byte{smallText}},
+		"text/plain",
+		"",
+		"GET",
+		"SmallTextEOF",
+		"https://example.com",
+		100,
+		1024*1024,
+		responseBodyWriteOptions{Dir: outDir},
+		now,
+	)
+	if err != nil {
+		t.Fatalf("stream small text split EOF failed: %v", err)
+	}
+	if resSmallText.IsBinary || resSmallText.BodyFile == "" || len(resSmallText.InlineBytes) != 0 {
+		t.Fatalf("expected small text exceeding inline limit offloaded on delayed EOF, got isBin=%v file=%q inline=%d", resSmallText.IsBinary, resSmallText.BodyFile, len(resSmallText.InlineBytes))
+	}
+
+	// 3. 513 バイト以上の UTF-8 テキストが 1 回の Read で (n, io.EOF) として返されても誤判定されない
+	utf8Text := strings.Repeat("a", 510) + "あ" + strings.Repeat("b", 50)
+	resSingleEOF, err := readResponseBodyStream(
+		&singleReadEOFReader{data: []byte(utf8Text)},
+		"text/plain; charset=utf-8",
+		"",
+		"GET",
+		"SingleEOFUTF8",
+		"https://example.com",
+		4096,
+		1024*1024,
+		responseBodyWriteOptions{Dir: outDir},
+		now,
+	)
+	if err != nil {
+		t.Fatalf("stream single read EOF UTF8 failed: %v", err)
+	}
+	if resSingleEOF.IsBinary || resSingleEOF.BodyFile != "" || string(resSingleEOF.InlineBytes) != utf8Text {
+		t.Fatalf("expected inline UTF-8 text on single-read EOF, got isBin=%v file=%q len=%d", resSingleEOF.IsBinary, resSingleEOF.BodyFile, len(resSingleEOF.InlineBytes))
+	}
+
+	// 4. dumpFailed 異常系（出力先に通常ファイルを指定した場合、警告が出て BodyFile/InlineBytes とも空になる）
+	plainFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(plainFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resDumpFail, err := readResponseBodyStream(
+		bytes.NewReader(bytes.Repeat([]byte("X"), 1024)),
+		"text/plain",
+		"",
+		"GET",
+		"DumpFail",
+		"https://example.com",
+		128,
+		1024*1024,
+		responseBodyWriteOptions{Dir: plainFile},
+		now,
+	)
+	if err != nil {
+		t.Fatalf("expected graceful warning on dump failure, got err: %v", err)
+	}
+	if resDumpFail.BodyFile != "" || len(resDumpFail.InlineBytes) != 0 || len(resDumpFail.Warnings) == 0 {
+		t.Fatalf("expected empty BodyFile/InlineBytes and warning on dump failure, got file=%q inline=%d warnings=%v", resDumpFail.BodyFile, len(resDumpFail.InlineBytes), resDumpFail.Warnings)
 	}
 }
