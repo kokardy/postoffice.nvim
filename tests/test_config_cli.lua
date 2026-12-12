@@ -28,6 +28,9 @@ return h.suite("config & cli", function(ctx)
     assert.equals({
       max_inline_bytes = 262144,
       output_dir = nil,
+      max_age_days = 7,
+      max_files = 100,
+      extra_extensions = {},
     }, config.options.response_body)
     assert.equals({
       body = "1",
@@ -55,6 +58,9 @@ return h.suite("config & cli", function(ctx)
       response_body = {
         max_inline_bytes = 65536,
         output_dir = "/tmp/custom-bodies",
+        max_age_days = 14,
+        max_files = 50,
+        extra_extensions = { ".html" },
       },
       response_keymaps = {
         close = "Q",
@@ -71,6 +77,9 @@ return h.suite("config & cli", function(ctx)
     assert.equals({
       max_inline_bytes = 65536,
       output_dir = "/tmp/custom-bodies",
+      max_age_days = 14,
+      max_files = 50,
+      extra_extensions = { ".html" },
     }, config.options.response_body)
     assert.equals("Q", config.options.response_keymaps.close)
     assert.equals("L", config.options.response_keymaps.next_view)
@@ -85,6 +94,9 @@ return h.suite("config & cli", function(ctx)
     assert.is_false(config.defaults.allow_collection_insecure)
     assert.equals(262144, config.defaults.response_body.max_inline_bytes)
     assert.is_nil(config.defaults.response_body.output_dir)
+    assert.equals(7, config.defaults.response_body.max_age_days)
+    assert.equals(100, config.defaults.response_body.max_files)
+    assert.equals({}, config.defaults.response_body.extra_extensions)
     config.setup({})
     assert.is_false(config.options.allow_collection_insecure)
     assert.equals("q", config.options.response_keymaps.close)
@@ -94,6 +106,9 @@ return h.suite("config & cli", function(ctx)
     assert.equals({
       max_inline_bytes = 262144,
       output_dir = nil,
+      max_age_days = 7,
+      max_files = 100,
+      extra_extensions = {},
     }, config.options.response_body)
   end)
 
@@ -231,6 +246,114 @@ exit 1
     end, 10), "run_async missing cli_path timed out")
     assert.is_nil(out3)
     assert.contains("指定された cli_path が実行可能ではありません", err3)
+  end)
+
+  ctx.it("postoffice.run forwards cache response-body-dir, cleanup, retention, and extra_extensions flags", function()
+    vim.notify = function() end
+    local postoffice = require("postoffice")
+    local treesitter = require("postoffice.treesitter")
+
+    local captured_file = tmp_dir .. "/captured-args-cache.txt"
+    local mock_cli = h.write_mock_script(
+      tmp_dir,
+      "capture-cli-cache",
+      string.format(
+        [[#!/usr/bin/env bash
+printf '%%s\n' "$@" >> %q
+printf '%%s\n' '---' >> %q
+printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","request":{"method":"GET","url":"https://example.com","headers":[]},"warnings":[]}\n'
+]],
+        captured_file,
+        captured_file
+      )
+    )
+
+    local toml_file = tmp_dir .. "/req-cache.toml"
+    h.write_file(toml_file, '[[request]]\nmethod = "GET"\nurl = "https://example.com"\n')
+    vim.cmd.edit(vim.fn.fnameescape(toml_file))
+    local bufnr = vim.api.nvim_get_current_buf()
+
+    local orig_get_request_index = treesitter.get_request_index
+    treesitter.get_request_index = function()
+      return 0, nil
+    end
+
+    local ok_exec, exec_err = pcall(function()
+      -- Default: stdpath("cache")/postoffice/responses + --response-body-cleanup + 7 days / 100 files
+      config.setup({ cli_path = mock_cli })
+      local done1, err1 = false, nil
+      postoffice.run(function(_, err)
+        err1 = err
+        done1 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done1
+      end, 10), "run with default response_body timed out")
+      assert.is_nil(err1)
+
+      local args_default = h.read_file(captured_file)
+      local expected_cache_dir = vim.fs.joinpath(vim.fn.stdpath("cache"), "postoffice", "responses")
+      assert.contains("--response-body-dir\n" .. expected_cache_dir, args_default)
+      assert.contains("--response-body-cleanup", args_default)
+      assert.contains("--response-body-max-age-days\n7", args_default)
+      assert.contains("--response-body-max-files\n100", args_default)
+      assert.is_nil(args_default:find("--response-body-extra-extensions", 1, true))
+
+      -- Custom output_dir + extra_extensions: no --response-body-cleanup
+      h.write_file(captured_file, "")
+      local custom_dir = tmp_dir .. "/custom-cache"
+      config.setup({
+        cli_path = mock_cli,
+        response_body = {
+          output_dir = custom_dir,
+          max_age_days = 3,
+          max_files = 25,
+          extra_extensions = { ".html", "svg" },
+        },
+      })
+      local done2, err2 = false, nil
+      postoffice.run(function(_, err)
+        err2 = err
+        done2 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done2
+      end, 10), "run with custom response_body timed out")
+      assert.is_nil(err2)
+
+      local args_custom = h.read_file(captured_file)
+      assert.contains("--response-body-dir\n" .. vim.fn.fnamemodify(custom_dir, ":p"), args_custom)
+      assert.is_nil(args_custom:find("--response-body-cleanup", 1, true))
+      assert.contains("--response-body-max-age-days\n3", args_custom)
+      assert.contains("--response-body-max-files\n25", args_custom)
+      assert.contains("--response-body-extra-extensions\n.html,svg", args_custom)
+
+      -- Whitespace-only output_dir falls back to default cache dir + cleanup
+      h.write_file(captured_file, "")
+      config.setup({
+        cli_path = mock_cli,
+        response_body = {
+          output_dir = "   ",
+        },
+      })
+      local done3, err3 = false, nil
+      postoffice.run(function(_, err)
+        err3 = err
+        done3 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done3
+      end, 10), "run with whitespace output_dir timed out")
+      assert.is_nil(err3)
+
+      local args_ws = h.read_file(captured_file)
+      assert.contains("--response-body-dir\n" .. expected_cache_dir, args_ws)
+      assert.contains("--response-body-cleanup", args_ws)
+    end)
+
+    treesitter.get_request_index = orig_get_request_index
+    h.delete_buf(bufnr)
+    assert.is_true(ok_exec, exec_err)
   end)
 
   ctx.it("postoffice.run and copy_curl forward --allow-collection-insecure only when enabled", function()

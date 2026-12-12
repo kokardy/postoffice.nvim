@@ -164,7 +164,11 @@ TOML テキストを元 `collection.json` と非破壊マージして JSON へ�
   - `--timeout <ms>`: リクエスト全体のタイムアウト（ミリ秒、デフォルト `30000`）
   - `--insecure`: TLS 証明書検証スキップフラグ（任意）
   - `--max-inline-body-bytes <bytes>`: レスポンスボディを JSON/Verbose へインライン表示する上限バイト数（デフォルト `262144`、`<= 0` で上限無効）
-  - `--response-body-dir <dir>`: バイナリまたはサイズ上限超過レスポンスボディの書き出し先ディレクトリ（任意、デフォルトは OS 一時ディレクトリ配下の `postoffice`）
+  - `--response-body-dir <dir>`: バイナリまたはサイズ上限超過レスポンスボディの書き出し先ディレクトリ（任意、デフォルトはユーザー専用キャッシュディレクトリ配下の `postoffice/responses`、`0700`・シンボリックリンク／所有者検証あり）
+  - `--response-body-cleanup`: `response-body-dir` 内の古いレスポンスファイルの自動クリーンアップを有効化（Lua 側はデフォルトキャッシュディレクトリ使用時のみ自動付与）
+  - `--response-body-max-age-days <days>`: 自動クリーンアップの最大保持日数（デフォルト `7`、`<= 0` で日数制限無効）
+  - `--response-body-max-files <count>`: 自動クリーンアップの最大保持件数（デフォルト `100`、`<= 0` で件数制限無効）
+  - `--response-body-extra-extensions <exts>`: デフォルトの拡張子ホワイトリストに追加で許可する拡張子のカンマ区切りリスト（例: `.html,.svg`）
 - **入力 (`stdin`)**: バッファ上の TOML テキスト
 - **出力 (`stdout`)**: 以下のレスポンス JSON
 
@@ -254,8 +258,8 @@ Go 標準の `net/http` に `net/http/httptrace.ClientTrace`、カスタム `htt
 - バイナリコンテンツ（画像・PDF・ZIP 等、または非 UTF-8 制御文字を含むデータ）の場合は `is_binary: true` として扱い、空でなければサイズに関わらず出力ディレクトリへ生バイト列のまま書き出し、`body_file` に保存先パスを返します。
 - テキストコンテンツでも `len(respBytes)` が `max_inline_bytes`（デフォルト `262144` bytes = 256 KB、`<= 0` で上限無効）を超えた場合は、受信した生バイト列そのままをファイルへ書き出し、`body` は空にして `body_file` に保存先パスを返します。Body / Verbose ビューではサイズ・Content-Type・`gf` で開ける保存先ファイルパスを案内します。
 - **出力先・ファイル命名規則**:
-  - 既定ディレクトリは OS 一時ディレクトリ配下の `postoffice`（`setup({ response_body = { output_dir = ... } })` で変更可能、未存在時は自動作成）。
-  - ファイル名は `<YYYYMMDD-HHMMSS>_<METHOD>_<リクエスト名(なければURLパス)>.<推定拡張子>`（サニタイズ済み、`Content-Disposition` または `Content-Type` から拡張子推定、同秒衝突時は `-1`, `-2` を付与）とします。
+  - 既定ディレクトリはユーザー専用キャッシュディレクトリ配下の `postoffice/responses`（Lua 側は `stdpath("cache")/postoffice/responses`、CLI 単体時は `os.UserCacheDir()` 配下、`setup({ response_body = { output_dir = ... } })` で変更可能、未存在時は `0700` で自動作成しシンボリックリンク・所有者・他ユーザー書き込み権限を検証）。
+  - ファイル名は `<YYYYMMDD-HHMMSS>_<METHOD>_<リクエスト名(なければURLパス)>.<推定拡張子>`（サニタイズ済み、`Content-Disposition` または `Content-Type` から拡張子推定、安全なホワイトリスト + `extra_extensions` 外は `.bin` / `.txt` へフォールバック、同秒衝突時は `-1`, `-2` を付与）とします。デフォルトキャッシュディレクトリ使用時は既定で 7 日 / 100 件を超えた古いキャッシュファイルを自動削除します。
 
 ---
 
@@ -359,6 +363,9 @@ require("postoffice").setup({
   response_body = {
     max_inline_bytes = 262144,
     output_dir = nil,
+    max_age_days = 7,
+    max_files = 100,
+    extra_extensions = {},
   },
 
   -- レスポンスバッファ内のローカルキーマップ
