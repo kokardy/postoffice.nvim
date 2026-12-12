@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,7 @@ type Options struct {
 	BaseDir                     string
 	TimeoutMS                   int
 	Insecure                    bool
+	AllowCollectionInsecure     bool
 	Context                     context.Context
 	SkipBodyMaterialization     bool
 	MaxInlineBodyBytes          int
@@ -297,11 +299,47 @@ func ResolveRequest(tomlText string, opts Options) (*ResolvedRequest, error) {
 	return prep.resolved, nil
 }
 
+// EffectiveInsecureSkipVerify は Options と protocol_profile_behavior.strict_ssl から
+// 最終的な TLS 検証スキップ可否および警告メッセージを返す。
+func EffectiveInsecureSkipVerify(opts Options, ppb *tomlconv.ProtocolProfileBehavior) (bool, string) {
+	if opts.Insecure {
+		return true, ""
+	}
+	if ppb != nil && ppb.StrictSSL != nil && !*ppb.StrictSSL {
+		if opts.AllowCollectionInsecure {
+			return true, "protocol_profile_behavior.strict_ssl = false により TLS 証明書検証が無効化されています"
+		}
+		return false, "protocol_profile_behavior.strict_ssl = false が指定されていますが、allow_collection_insecure が無効のため TLS 証明書検証を維持します"
+	}
+	return false, ""
+}
+
+func isTLSCertError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var unknownAuth x509.UnknownAuthorityError
+	var certInvalid x509.CertificateInvalidError
+	var hostErr x509.HostnameError
+	var sysRoots x509.SystemRootsError
+	var verifyErr *tls.CertificateVerificationError
+	if errors.As(err, &unknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &hostErr) ||
+		errors.As(err, &sysRoots) ||
+		errors.As(err, &verifyErr) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "tls: failed to verify certificate") ||
+		strings.Contains(msg, "x509: certificate")
+}
+
 func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuths []*auth.Config, folderPPBs []*tomlconv.ProtocolProfileBehavior, resolver *vars.Resolver, baseDir string, opts Options) (*ResolvedRequest, error) {
 	// 認証の継承解決（適用は URL/ヘッダ/ボディ構築後に行う）
 	effAuth := auth.ResolveEffective(toAuthConfig(req.Auth), folderAuths, toAuthConfig(doc.Collection.Auth))
 	effPPB := mergeProtocolProfileBehavior(doc.Collection.ProtocolProfileBehavior, folderPPBs, req.ProtocolProfileBehavior)
-	insecureSkipVerify := opts.Insecure || (effPPB != nil && effPPB.StrictSSL != nil && !*effPPB.StrictSSL)
+	insecureSkipVerify, strictSSLWarn := EffectiveInsecureSkipVerify(opts, effPPB)
 
 	// URL の展開（{{var}} + :path_variable）
 	pathVarMap := kvEntriesToMap(req.PathVariables)
@@ -360,6 +398,9 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 	}
 
 	var extraWarnings []string
+	if strictSSLWarn != "" {
+		extraWarnings = append(extraWarnings, strictSSLWarn)
+	}
 	if req.HasBody && req.Body != nil {
 		isPruneMethod := out.Method == http.MethodGet || out.Method == http.MethodHead
 		disableBodyPruning := effPPB != nil && effPPB.DisableBodyPruning != nil && *effPPB.DisableBodyPruning
@@ -489,6 +530,9 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		Insecure: insecureSkipVerify,
 	})
 	if err != nil {
+		if !insecureSkipVerify && strictSSLWarn != "" && isTLSCertError(err) {
+			return nil, fmt.Errorf("%w (%s)", err, strictSSLWarn)
+		}
 		return nil, err
 	}
 	out.AppliedAuth = appliedAuth
@@ -621,7 +665,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	}
 	followOriginalMethod := effPPB != nil && effPPB.FollowOriginalHttpMethod != nil && *effPPB.FollowOriginalHttpMethod
 	followAuthHeader := effPPB != nil && effPPB.FollowAuthorizationHeader != nil && *effPPB.FollowAuthorizationHeader
-	insecureSkipVerify := opts.Insecure || (effPPB != nil && effPPB.StrictSSL != nil && !*effPPB.StrictSSL)
+	insecureSkipVerify, strictSSLWarn := EffectiveInsecureSkipVerify(opts, effPPB)
 	disableCompression := isSystemHeaderDisabled(effPPB, "Accept-Encoding") && !resolved.ExplicitHeaderKeys["Accept-Encoding"]
 
 	// トレースログとタイミング計測
@@ -744,6 +788,9 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		resp, err = client.Do(req)
 	}
 	if err != nil {
+		if !insecureSkipVerify && strictSSLWarn != "" && isTLSCertError(err) {
+			return failWithPersist(fmt.Errorf("HTTP リクエストの実行に失敗しました: %w (%s)", err, strictSSLWarn))
+		}
 		return failWithPersist(fmt.Errorf("HTTP リクエストの実行に失敗しました: %w", err))
 	}
 	defer resp.Body.Close()

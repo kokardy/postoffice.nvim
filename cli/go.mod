@@ -1,6 +1,6 @@
 module github.com/kokardy/postoffice.nvim/cli
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.5.0

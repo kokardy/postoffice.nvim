@@ -7,7 +7,7 @@ Edit standalone `.toml` files or transparently open and save `*.postman_collecti
 ## Requirements
 
 - Neovim >= 0.10
-- Go >= 1.23 (for building the CLI binary)
+- Go >= 1.27.5 (for building the CLI binary)
 - Treesitter `toml` parser (`:TSInstall toml` or bundled parser)
 
 ## Installation
@@ -59,6 +59,9 @@ require("postoffice").setup({
   -- Skip TLS certificate verification (useful for local self-signed certs).
   insecure = false,
 
+  -- Allow protocol_profile_behavior.strict_ssl = false in collections/requests to skip TLS verification.
+  allow_collection_insecure = false,
+
   -- Directories to search for *.postman_environment.json files.
   -- When nil, searches the buffer directory, git root, and current working directory.
   env_search_dirs = nil,
@@ -95,6 +98,7 @@ require("postoffice").setup({
 | `split_direction` | `"vsplit" \| "split"` | `"vsplit"` | Window split direction when opening the response buffer (`botright vsplit` or `botright split`). |
 | `timeout_ms` | `number` | `30000` | HTTP request timeout in milliseconds passed to `--timeout`. |
 | `insecure` | `boolean` | `false` | When `true`, passes `--insecure` to skip TLS certificate verification for both `:PostofficeRun` and `:PostofficeCopyCurl`. |
+| `allow_collection_insecure` | `boolean` | `false` | When `true`, passes `--allow-collection-insecure` so `protocol_profile_behavior.strict_ssl = false` in a collection/folder/request can skip TLS certificate verification (emits a warning on `:PostofficeRun` and includes `-k` in `:PostofficeCopyCurl`). When `false` (default), `strict_ssl = false` is ignored (with a warning on `:PostofficeRun`, and without `-k` in `:PostofficeCopyCurl`). |
 | `env_search_dirs` | `string[] \| nil` | `nil` | List of directories to scan for `*.postman_environment.json`. When `nil`, scans the active buffer's directory, the nearest `.git` project root, and `getcwd()`. |
 | `response_body` | `table` | `{ max_inline_bytes = 262144, max_response_bytes = 52428800, output_dir = nil, max_age_days = 7, max_files = 100, extra_extensions = {} }` | Response body streaming and offloading settings. Streams in 32 KB chunks with a hard `max_response_bytes` cap (50 MB default). Text responses larger than `max_inline_bytes` (`<= 0` disables inline limit) and non-empty binary responses are streamed directly to `output_dir` (defaults to `stdpath("cache")/postoffice/responses` with `0700`, symlink/ownership checks, and automatic cleanup after `max_age_days` days or `max_files` files). Extensions are restricted to a safe allowlist plus `extra_extensions`. |
 | `response_keymaps` | `table` | See above | Buffer-local normal-mode keymaps bound in the response window (`body`, `headers`, `request`, `verbose`, `next_view`, `prev_view`, `close`). |

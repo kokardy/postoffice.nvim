@@ -52,6 +52,9 @@ function M.copy(bufnr, mask_secrets, on_done)
   if config.options.insecure then
     table.insert(args, "--insecure")
   end
+  if config.options.allow_collection_insecure then
+    table.insert(args, "--allow-collection-insecure")
+  end
   if mask_secrets then
     table.insert(args, "--mask-secrets")
   end

@@ -6,7 +6,7 @@ $CliDir = Join-Path $PluginRoot 'cli'
 $BinDir = Join-Path $PluginRoot 'bin'
 
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    Write-Error "Error: 'go' command not found. Please install Go (1.23+)."
+    Write-Error "Error: 'go' command not found. Please install Go (1.27.5+)."
     exit 1
 }
 

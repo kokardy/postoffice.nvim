@@ -100,6 +100,24 @@ disable_body_pruning = true
 user-agent = true
 accept-encoding = true
 `
+	// AllowCollectionInsecure=false (デフォルト) かつ Insecure=false では strict_ssl=false でも -k を付けない
+	cmdDenied, err := Generate(ppbTOML, httpexec.Options{Index: 0, Insecure: false, AllowCollectionInsecure: false}, false)
+	if err != nil {
+		t.Fatalf("Generate PPB denied failed: %v", err)
+	}
+	if strings.Contains(cmdDenied, " -k") {
+		t.Fatalf("expected no -k flag when AllowCollectionInsecure=false, got:\n%s", cmdDenied)
+	}
+
+	// AllowCollectionInsecure=true 時は strict_ssl=false により -k を付ける
+	cmdAllowed, err := Generate(ppbTOML, httpexec.Options{Index: 0, Insecure: false, AllowCollectionInsecure: true}, false)
+	if err != nil {
+		t.Fatalf("Generate PPB allowed failed: %v", err)
+	}
+	if !strings.Contains(cmdAllowed, " -k") {
+		t.Fatalf("expected -k flag when AllowCollectionInsecure=true, got:\n%s", cmdAllowed)
+	}
+
 	cmd, err := Generate(ppbTOML, httpexec.Options{Index: 0, Insecure: true}, false)
 	if err != nil {
 		t.Fatalf("Generate PPB failed: %v", err)
