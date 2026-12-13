@@ -363,3 +363,42 @@ accessToken = "static-tok"
 		t.Fatalf("expected static accessToken applied, got %q", gotAuth)
 	}
 }
+
+func TestScriptTruncationWarningsPropagated(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	tomlText := `
+[[request]]
+method = "GET"
+url = "` + srv.URL + `/ok"
+
+[request.scripts]
+prerequest = '''
+for (var i = 0; i < 250; i++) {
+  console.log("pre", i);
+}
+'''
+test = '''
+for (var i = 0; i < 550; i++) {
+  pm.test("t" + i, function() {});
+}
+'''
+`
+	res, err := Execute(tomlText, Options{Index: 0})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if len(res.ConsoleLogs) != 200 {
+		t.Fatalf("expected 200 console logs, got %d", len(res.ConsoleLogs))
+	}
+	if len(res.Tests) != 500 {
+		t.Fatalf("expected 500 tests, got %d", len(res.Tests))
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "console ログが上限") || !strings.Contains(joined, "pm.test の件数が上限") {
+		t.Fatalf("expected both console and test truncation warnings in RunResult.Warnings, got: %v", res.Warnings)
+	}
+}
