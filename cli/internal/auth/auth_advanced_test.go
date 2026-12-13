@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -672,7 +673,11 @@ func TestApplyDigest(t *testing.T) {
 	})
 
 	t.Run("challenge without qop ignores configured qop", func(t *testing.T) {
-		if got := chooseDigestQop("", "auth"); got != "" {
+		got, err := chooseDigestQop("", "auth")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "" {
 			t.Fatalf("expected empty qop when challenge omits qop, got %q", got)
 		}
 	})
@@ -1315,6 +1320,309 @@ func TestOAuth2ClientCredentialsRedirectAndSchemeSecurity(t *testing.T) {
 			if strings.Contains(err.Error(), "super-secret-path-token") {
 				t.Fatalf("%s: secret leaked in error: %v", tc.name, err)
 			}
+		}
+	})
+}
+
+func TestDigestAlgorithmDowngradeAndQopValidation(t *testing.T) {
+	doChallenge := func(t *testing.T, cfgAlg string, headers []string) (hits int32, gotAuth string, status int, err error) {
+		t.Helper()
+		var hitCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := hitCount.Add(1)
+			if n == 1 {
+				for _, h := range headers {
+					w.Header().Add("WWW-Authenticate", h)
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			gotAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		rt := NewChallengeRoundTripper(http.DefaultTransport, &Config{
+			Type: "digest",
+			Params: map[string]string{
+				"username":  "alice",
+				"password":  "secret",
+				"algorithm": cfgAlg,
+			},
+		}, vars.NewResolver(nil, nil, nil, nil))
+
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/protected", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := (&http.Client{Transport: rt}).Do(req)
+		if resp != nil {
+			status = resp.StatusCode
+			_ = resp.Body.Close()
+		}
+		return hitCount.Load(), gotAuth, status, err
+	}
+
+	t.Run("rejects downgrade from SHA-256 variants to MD5 variants", func(t *testing.T) {
+		for _, cfgAlg := range []string{"SHA-256", "SHA-256-SESS"} {
+			for _, srvAlg := range []string{"MD5", "MD5-sess"} {
+				hits, _, _, err := doChallenge(t, cfgAlg, []string{
+					fmt.Sprintf(`Digest realm="r", nonce="n1", qop="auth", algorithm=%s`, srvAlg),
+				})
+				if err == nil {
+					t.Fatalf("cfgAlg=%s srvAlg=%s: expected downgrade error, got nil", cfgAlg, srvAlg)
+				}
+				if hits != 1 {
+					t.Fatalf("cfgAlg=%s srvAlg=%s: expected 1 hit (no retry), got %d", cfgAlg, srvAlg, hits)
+				}
+			}
+		}
+	})
+
+	t.Run("allows SHA-256 and SHA-256-sess when SHA-256 is configured", func(t *testing.T) {
+		for _, srvAlg := range []string{"SHA-256", "SHA-256-sess"} {
+			hits, gotAuth, status, err := doChallenge(t, "SHA-256", []string{
+				fmt.Sprintf(`Digest realm="r", nonce="n1", qop="auth", algorithm=%s`, srvAlg),
+			})
+			if err != nil || status != http.StatusOK || hits != 2 {
+				t.Fatalf("srvAlg=%s: expected success on retry, got hits=%d status=%d err=%v", srvAlg, hits, status, err)
+			}
+			if !strings.Contains(gotAuth, "algorithm="+srvAlg) {
+				t.Fatalf("srvAlg=%s: expected algorithm=%s in Authorization header, got %s", srvAlg, srvAlg, gotAuth)
+			}
+		}
+	})
+
+	t.Run("allows MD5 and SHA-256 when configured algorithm is empty or MD5", func(t *testing.T) {
+		for _, cfgAlg := range []string{"", "MD5"} {
+			for _, srvAlg := range []string{"MD5", "SHA-256"} {
+				hits, _, status, err := doChallenge(t, cfgAlg, []string{
+					fmt.Sprintf(`Digest realm="r", nonce="n1", qop="auth", algorithm=%s`, srvAlg),
+				})
+				if err != nil || status != http.StatusOK || hits != 2 {
+					t.Fatalf("cfgAlg=%q srvAlg=%s: expected success, got hits=%d status=%d err=%v", cfgAlg, srvAlg, hits, status, err)
+				}
+			}
+		}
+	})
+
+	t.Run("prefers SHA-256 across multiple WWW-Authenticate Digest headers regardless of order", func(t *testing.T) {
+		headerOrders := [][]string{
+			{
+				`Digest realm="r", nonce="n-md5", qop="auth", algorithm=MD5`,
+				`Digest realm="r", nonce="n-sha", qop="auth", algorithm=SHA-256`,
+			},
+			{
+				`Digest realm="r", nonce="n-sha", qop="auth", algorithm=SHA-256`,
+				`Digest realm="r", nonce="n-md5", qop="auth", algorithm=MD5`,
+			},
+		}
+		for _, cfgAlg := range []string{"SHA-256", ""} {
+			for idx, hdrs := range headerOrders {
+				hits, gotAuth, status, err := doChallenge(t, cfgAlg, hdrs)
+				if err != nil || status != http.StatusOK || hits != 2 {
+					t.Fatalf("cfgAlg=%q order=%d: expected success, got hits=%d status=%d err=%v", cfgAlg, idx, hits, status, err)
+				}
+				if !strings.Contains(gotAuth, "algorithm=SHA-256") || !strings.Contains(gotAuth, `nonce="n-sha"`) {
+					t.Fatalf("cfgAlg=%q order=%d: expected SHA-256 challenge selected, got %s", cfgAlg, idx, gotAuth)
+				}
+			}
+		}
+	})
+
+	t.Run("rejects unsupported server algorithm", func(t *testing.T) {
+		hits, _, _, err := doChallenge(t, "", []string{
+			`Digest realm="r", nonce="n1", qop="auth", algorithm=SHA-512`,
+		})
+		if err == nil {
+			t.Fatal("expected unsupported algorithm error, got nil")
+		}
+		if hits != 1 {
+			t.Fatalf("expected 1 hit (no retry), got %d", hits)
+		}
+	})
+
+	t.Run("chooseDigestQop enforces auth/auth-int allowlist", func(t *testing.T) {
+		validCases := []struct {
+			serverQop string
+			prefQop   string
+			want      string
+		}{
+			{"", "", ""},
+			{"auth, auth-int", "", "auth"},
+			{"auth, auth-int", "auth-int", "auth-int"},
+			{"evil, auth-int", "", "auth-int"},
+			{"auth, auth-int", "evil", "auth"},
+		}
+		for _, tc := range validCases {
+			got, err := chooseDigestQop(tc.serverQop, tc.prefQop)
+			if err != nil || got != tc.want {
+				t.Fatalf("chooseDigestQop(%q, %q) = (%q, %v), want (%q, nil)", tc.serverQop, tc.prefQop, got, err, tc.want)
+			}
+		}
+
+		for _, invalidQop := range []string{"evil", "auth-conf", "auth\r\nX-Injected: 1", ", ,"} {
+			if got, err := chooseDigestQop(invalidQop, ""); err == nil {
+				t.Fatalf("chooseDigestQop(%q) succeeded with %q, expected error", invalidQop, got)
+			}
+		}
+	})
+
+	t.Run("rejects invalid server qop in roundTripDigest and BuildDigestAuthorization", func(t *testing.T) {
+		for _, badQop := range []string{"evil\r\nX-Injected: 1", "auth-conf"} {
+			hits, _, _, err := doChallenge(t, "SHA-256", []string{
+				fmt.Sprintf(`Digest realm="r", nonce="n1", qop="%s", algorithm=SHA-256`, badQop),
+			})
+			if err == nil {
+				t.Fatalf("server qop=%q: expected error, got nil", badQop)
+			}
+			if hits != 1 {
+				t.Fatalf("server qop=%q: expected 1 hit (no retry), got %d", badQop, hits)
+			}
+		}
+
+		if _, _, err := BuildDigestAuthorization(DigestParams{
+			Username: "u",
+			Password: "p",
+			Realm:    "r",
+			Nonce:    "n",
+			Qop:      "evil\r\nX-Injected: 1",
+		}); err == nil {
+			t.Fatal("expected BuildDigestAuthorization to reject invalid Qop")
+		}
+	})
+
+	t.Run("splits multiple Digest challenges in a single combined WWW-Authenticate header", func(t *testing.T) {
+		combined := []string{
+			`Basic realm="b", Digest realm="r1", nonce="n-sha", qop="auth, auth-int", algorithm=SHA-256, Digest realm="r2", nonce="n-md5", qop="auth", algorithm=MD5`,
+			`Digest realm="r2", nonce="n-md5", qop="auth", algorithm=MD5, Digest realm="r1", nonce="n-sha", qop="auth, auth-int", algorithm=SHA-256`,
+		}
+		for _, cfgAlg := range []string{"SHA-256", ""} {
+			for idx, hdr := range combined {
+				hits, gotAuth, status, err := doChallenge(t, cfgAlg, []string{hdr})
+				if err != nil || status != http.StatusOK || hits != 2 {
+					t.Fatalf("cfgAlg=%q combined[%d]: expected success, got hits=%d status=%d err=%v", cfgAlg, idx, hits, status, err)
+				}
+				if !strings.Contains(gotAuth, `realm="r1"`) || !strings.Contains(gotAuth, `nonce="n-sha"`) || !strings.Contains(gotAuth, "algorithm=SHA-256") {
+					t.Fatalf("cfgAlg=%q combined[%d]: expected r1/SHA-256 challenge without parameter mixing, got %s", cfgAlg, idx, gotAuth)
+				}
+			}
+		}
+	})
+
+	t.Run("rejects implicit MD5 omitted algorithm under SHA-256 and prefers explicit SHA-256", func(t *testing.T) {
+		hits, _, _, err := doChallenge(t, "SHA-256", []string{
+			`Digest realm="r", nonce="n-implicit", qop="auth"`,
+		})
+		if err == nil || hits != 1 {
+			t.Fatalf("expected omitted algorithm rejected under SHA-256 with 1 hit, got hits=%d err=%v", hits, err)
+		}
+
+		hits, gotAuth, status, err := doChallenge(t, "SHA-256", []string{
+			`Digest realm="r-imp", nonce="n-imp", qop="auth"`,
+			`Digest realm="r-sha", nonce="n-sha", qop="auth", algorithm=SHA-256`,
+		})
+		if err != nil || status != http.StatusOK || hits != 2 {
+			t.Fatalf("expected fallback to explicit SHA-256 challenge, got hits=%d status=%d err=%v", hits, status, err)
+		}
+		if !strings.Contains(gotAuth, `nonce="n-sha"`) || !strings.Contains(gotAuth, "algorithm=SHA-256") {
+			t.Fatalf("expected explicit SHA-256 challenge selected, got %s", gotAuth)
+		}
+	})
+
+	t.Run("rejects stripping -SESS when -SESS is explicitly configured", func(t *testing.T) {
+		for _, tc := range []struct {
+			cfgAlg string
+			hdr    string
+		}{
+			{"SHA-256-SESS", `Digest realm="r", nonce="n1", qop="auth", algorithm=SHA-256`},
+			{"SHA-256-SESS", `Digest realm="r", nonce="n1", qop="auth"`},
+			{"MD5-SESS", `Digest realm="r", nonce="n1", qop="auth", algorithm=MD5`},
+			{"MD5-SESS", `Digest realm="r", nonce="n1", qop="auth"`},
+		} {
+			hits, _, _, err := doChallenge(t, tc.cfgAlg, []string{tc.hdr})
+			if err == nil || hits != 1 {
+				t.Fatalf("cfgAlg=%s hdr=%q: expected -SESS downgrade rejection with 1 hit, got hits=%d err=%v", tc.cfgAlg, tc.hdr, hits, err)
+			}
+		}
+	})
+
+	t.Run("handles mixed-case cfgAlg, unsupported cfgAlg, direct applyDigest, and auth-int retry", func(t *testing.T) {
+		// 小文字混在 sha-256 -> md5 ダウングレード拒否
+		if hits, _, _, err := doChallenge(t, "sha-256", []string{
+			`Digest realm="r", nonce="n1", qop="auth", algorithm=md5`,
+		}); err == nil || hits != 1 {
+			t.Fatalf("expected lowercase sha-256 -> md5 rejected with 1 hit, got hits=%d err=%v", hits, err)
+		}
+
+		// ユーザー指定が未対応アルゴリズムの場合も拒否
+		if hits, _, _, err := doChallenge(t, "SHA-512", []string{
+			`Digest realm="r", nonce="n1", qop="auth", algorithm=SHA-256`,
+		}); err == nil || hits != 1 {
+			t.Fatalf("expected unsupported cfgAlg SHA-512 rejected with 1 hit, got hits=%d err=%v", hits, err)
+		}
+
+		// nonce 事前設定の直接 applyDigest パスでも不正 qop / algorithm を拒否
+		for _, params := range []map[string]string{
+			{"username": "u", "password": "p", "nonce": "pre", "qop": "auth-conf"},
+			{"username": "u", "password": "p", "nonce": "pre", "algorithm": "SHA-512"},
+		} {
+			if _, err := ApplyWithContext(&Config{Type: "digest", Params: params}, nil, RequestContext{Method: "GET", URL: "https://example.com/"}); err == nil {
+				t.Fatalf("expected direct applyDigest to reject %+v", params)
+			}
+		}
+
+		// qop="auth-int" のみのサーバーに対してボディハッシュ付きリトライが成功すること
+		var hits atomic.Int32
+		var gotAuth string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := hits.Add(1)
+			if n == 1 {
+				w.Header().Set("WWW-Authenticate", `Digest realm="api", nonce="nonce-int", qop="auth-int", algorithm=SHA-256`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			gotAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		rt := NewChallengeRoundTripper(http.DefaultTransport, &Config{
+			Type: "digest",
+			Params: map[string]string{
+				"username":  "alice",
+				"password":  "secret",
+				"algorithm": "SHA-256",
+				"cnonce":    "fixedcnonce",
+			},
+		}, vars.NewResolver(nil, nil, nil, nil))
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/upload", strings.NewReader(`{"hello":"world"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := (&http.Client{Transport: rt}).Do(req)
+		if err != nil {
+			t.Fatalf("auth-int challenge retry failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || hits.Load() != 2 || !strings.Contains(gotAuth, "qop=auth-int") {
+			t.Fatalf("unexpected auth-int retry result: status=%d hits=%d auth=%s", resp.StatusCode, hits.Load(), gotAuth)
+		}
+		_, wantResp, err := BuildDigestAuthorization(DigestParams{
+			Username:  "alice",
+			Password:  "secret",
+			Realm:     "api",
+			Nonce:     "nonce-int",
+			Algorithm: "SHA-256",
+			Qop:       "auth-int",
+			NC:        "00000001",
+			CNonce:    "fixedcnonce",
+			Method:    http.MethodPost,
+			URI:       "/upload",
+			Body:      []byte(`{"hello":"world"}`),
+		})
+		if err != nil || !strings.Contains(gotAuth, `response="`+wantResp+`"`) {
+			t.Fatalf("expected auth-int body digest match %s, got %s (err=%v)", wantResp, gotAuth, err)
 		}
 	})
 }

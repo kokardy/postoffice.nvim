@@ -98,8 +98,14 @@ func (c *challengeRoundTripper) roundTripDigest(req *http.Request) (*http.Respon
 		return resp, err
 	}
 
-	chParams, ok := parseDigestChallenge(resp.Header.Values("WWW-Authenticate"))
-	if !ok || chParams["nonce"] == "" {
+	rawChallenges := parseDigestChallenges(resp.Header.Values("WWW-Authenticate"))
+	var digestCandidates []map[string]string
+	for _, ch := range rawChallenges {
+		if ch["nonce"] != "" {
+			digestCandidates = append(digestCandidates, ch)
+		}
+	}
+	if len(digestCandidates) == 0 {
 		return resp, nil
 	}
 
@@ -119,19 +125,19 @@ func (c *challengeRoundTripper) roundTripDigest(req *http.Request) (*http.Respon
 		addSecret(c.resolver, username)
 	}
 
+	chParams, alg, qop, err := selectDigestChallenge(digestCandidates, cfgAlg, cfgQop)
+	if err != nil {
+		return nil, err
+	}
+
 	realm := chParams["realm"]
 	if realm == "" {
 		realm = cfgRealm
-	}
-	alg := chParams["algorithm"]
-	if alg == "" {
-		alg = cfgAlg
 	}
 	opaque := chParams["opaque"]
 	if opaque == "" {
 		opaque = cfgOpaque
 	}
-	qop := chooseDigestQop(chParams["qop"], cfgQop)
 
 	var bodyBytes []byte
 	if qop == "auth-int" && req.GetBody != nil {
@@ -266,34 +272,111 @@ func drainAndClose(body io.ReadCloser) {
 	_ = body.Close()
 }
 
-func chooseDigestQop(serverQop, preferredQop string) string {
-	if strings.TrimSpace(serverQop) == "" {
-		return ""
+func resolveDigestAlgorithm(serverAlg, configuredAlg string) (string, error) {
+	cfgTrim := strings.TrimSpace(configuredAlg)
+	cfgUpper := strings.ToUpper(cfgTrim)
+	if cfgUpper != "" && !isSupportedDigestAlgorithm(cfgUpper) {
+		return "", fmt.Errorf("digest: 未対応の algorithm です: %q", cfgTrim)
 	}
-	offered := make([]string, 0, 2)
-	for _, part := range strings.Split(serverQop, ",") {
-		opt := strings.ToLower(strings.TrimSpace(part))
-		if opt != "" {
-			offered = append(offered, opt)
+
+	srvTrim := strings.TrimSpace(serverAlg)
+	srvUpper := strings.ToUpper(srvTrim)
+	if srvUpper == "" {
+		// RFC 7616 Section 3.3 に従い、algorithm 省略時は暗黙の MD5 として扱う
+		if strings.HasPrefix(cfgUpper, "SHA-256") || strings.HasSuffix(cfgUpper, "-SESS") {
+			return "", fmt.Errorf("digest: 設定されたアルゴリズム (%s) に対してサーバーが algorithm を省略したためダウングレードとして拒否しました", cfgUpper)
 		}
+		return cfgTrim, nil
+	}
+	if !isSupportedDigestAlgorithm(srvUpper) {
+		return "", fmt.Errorf("digest: サーバーが未対応の algorithm を提示しました: %q", srvTrim)
+	}
+	if strings.HasPrefix(cfgUpper, "SHA-256") && strings.HasPrefix(srvUpper, "MD5") {
+		return "", fmt.Errorf("digest: 設定されたアルゴリズム (%s) から弱いアルゴリズム (%s) へのダウングレードを拒否しました", cfgUpper, srvUpper)
+	}
+	if strings.HasSuffix(cfgUpper, "-SESS") && !strings.HasSuffix(srvUpper, "-SESS") {
+		return "", fmt.Errorf("digest: 設定されたアルゴリズム (%s) から非セッションアルゴリズム (%s) へのダウングレードを拒否しました", cfgUpper, srvUpper)
+	}
+	return srvTrim, nil
+}
+
+func selectDigestChallenge(challenges []map[string]string, cfgAlg, cfgQop string) (map[string]string, string, string, error) {
+	cfgUpper := strings.ToUpper(strings.TrimSpace(cfgAlg))
+	var bestCh map[string]string
+	var bestAlg, bestQop string
+	bestScore := -1
+	var firstErr error
+
+	for _, ch := range challenges {
+		alg, err := resolveDigestAlgorithm(ch["algorithm"], cfgAlg)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		qop, err := chooseDigestQop(ch["qop"], cfgQop)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+
+		effUpper := strings.ToUpper(strings.TrimSpace(alg))
+		if effUpper == "" {
+			effUpper = "MD5"
+		}
+		score := 0
+		if strings.TrimSpace(ch["algorithm"]) != "" {
+			score++
+		}
+		if strings.HasPrefix(effUpper, "SHA-256") {
+			score += 2
+		}
+		if cfgUpper != "" && effUpper == cfgUpper {
+			score += 4
+		}
+		if score > bestScore {
+			bestScore = score
+			bestCh = ch
+			bestAlg = alg
+			bestQop = qop
+		}
+	}
+
+	if bestCh == nil {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("digest: 有効な認証チャレンジが見つかりませんでした")
+		}
+		return nil, "", "", firstErr
+	}
+	return bestCh, bestAlg, bestQop, nil
+}
+
+func chooseDigestQop(serverQop, preferredQop string) (string, error) {
+	trimmed := strings.TrimSpace(serverQop)
+	if trimmed == "" {
+		return "", nil
+	}
+	offered := parseAllowedDigestQops(trimmed)
+	if len(offered) == 0 {
+		return "", fmt.Errorf("digest: サーバーが未対応の qop を提示しました: %q", trimmed)
 	}
 	pref := strings.ToLower(strings.TrimSpace(preferredQop))
 	if pref != "" {
 		for _, opt := range offered {
 			if opt == pref {
-				return opt
+				return opt, nil
 			}
 		}
 	}
 	for _, opt := range offered {
 		if opt == "auth" {
-			return "auth"
+			return "auth", nil
 		}
 	}
-	if len(offered) > 0 {
-		return offered[0]
-	}
-	return ""
+	return offered[0], nil
 }
 
 func parseNTLMChallenge(headers []string) (string, bool) {
@@ -311,86 +394,104 @@ func parseNTLMChallenge(headers []string) (string, bool) {
 	return "", false
 }
 
-func parseDigestChallenge(headers []string) (map[string]string, bool) {
+func parseDigestChallenges(headers []string) []map[string]string {
+	var challenges []map[string]string
 	for _, h := range headers {
-		rest := findDigestPrefix(h)
-		if rest == "" {
-			continue
-		}
-		params := make(map[string]string)
-		i := 0
-		for i < len(rest) {
-			for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == ',') {
-				i++
-			}
-			if i >= len(rest) {
-				break
-			}
-			eqIdx := strings.IndexByte(rest[i:], '=')
-			if eqIdx < 0 {
-				break
-			}
-			key := strings.ToLower(strings.TrimSpace(rest[i : i+eqIdx]))
-			i += eqIdx + 1
-			for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t') {
-				i++
-			}
-			if i >= len(rest) {
-				break
-			}
-			var val string
-			if rest[i] == '"' {
-				i++
-				var b strings.Builder
-				escaped := false
-				for i < len(rest) {
-					ch := rest[i]
-					i++
-					if escaped {
-						b.WriteByte(ch)
-						escaped = false
-						continue
-					}
-					if ch == '\\' {
-						escaped = true
-						continue
-					}
-					if ch == '"' {
-						break
-					}
-					b.WriteByte(ch)
-				}
-				val = b.String()
-			} else {
-				start := i
-				for i < len(rest) && rest[i] != ',' {
-					i++
-				}
-				val = strings.TrimSpace(rest[start:i])
-			}
-			if key != "" {
-				params[key] = val
-			}
-		}
-		if len(params) > 0 {
-			return params, true
-		}
+		challenges = append(challenges, parseDigestChallengesFromHeader(h)...)
 	}
-	return nil, false
+	return challenges
 }
 
-func findDigestPrefix(h string) string {
-	trimmed := strings.TrimSpace(h)
-	if len(trimmed) >= 7 && strings.EqualFold(trimmed[:7], "Digest ") {
-		return strings.TrimSpace(trimmed[7:])
+func parseDigestChallengesFromHeader(h string) []map[string]string {
+	var challenges []map[string]string
+	var current map[string]string
+
+	flushCurrent := func() {
+		if len(current) > 0 {
+			challenges = append(challenges, current)
+		}
+		current = nil
 	}
-	lower := strings.ToLower(h)
-	idx := strings.Index(lower, "digest ")
-	if idx < 0 {
-		return ""
+
+	i := 0
+	for i < len(h) {
+		for i < len(h) && (h[i] == ' ' || h[i] == '\t' || h[i] == ',') {
+			i++
+		}
+		if i >= len(h) {
+			break
+		}
+
+		tokStart := i
+		for i < len(h) && h[i] != ' ' && h[i] != '\t' && h[i] != '=' && h[i] != ',' && h[i] != '"' {
+			i++
+		}
+		token := h[tokStart:i]
+		for i < len(h) && (h[i] == ' ' || h[i] == '\t') {
+			i++
+		}
+		if i >= len(h) {
+			break
+		}
+
+		// "=" で始まらず、かつ "," でもない場合は新しい認証スキーム（例: "Digest realm=...", "Basic realm=..."）の開始
+		if h[i] != '=' {
+			if h[i] == ',' {
+				// token68 のみのスキーム（例: "Negotiate, Digest ..."）は現在の Digest ブロックを区切って次へ進む
+				flushCurrent()
+				i++
+				continue
+			}
+			flushCurrent()
+			if strings.EqualFold(token, "Digest") {
+				current = make(map[string]string)
+			}
+			continue
+		}
+
+		// auth-param ("key=value")
+		i++ // skip '='
+		for i < len(h) && (h[i] == ' ' || h[i] == '\t') {
+			i++
+		}
+		var val string
+		if i < len(h) && h[i] == '"' {
+			i++
+			var b strings.Builder
+			escaped := false
+			for i < len(h) {
+				ch := h[i]
+				i++
+				if escaped {
+					b.WriteByte(ch)
+					escaped = false
+					continue
+				}
+				if ch == '\\' {
+					escaped = true
+					continue
+				}
+				if ch == '"' {
+					break
+				}
+				b.WriteByte(ch)
+			}
+			val = b.String()
+		} else {
+			start := i
+			for i < len(h) && h[i] != ',' {
+				i++
+			}
+			val = strings.TrimSpace(h[start:i])
+		}
+
+		if current != nil {
+			if key := strings.ToLower(strings.TrimSpace(token)); key != "" {
+				current[key] = val
+			}
+		}
 	}
-	if idx > 0 && h[idx-1] != ' ' && h[idx-1] != ',' {
-		return ""
-	}
-	return strings.TrimSpace(h[idx+7:])
+
+	flushCurrent()
+	return challenges
 }
