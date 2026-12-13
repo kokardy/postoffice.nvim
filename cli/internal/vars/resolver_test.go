@@ -1,6 +1,7 @@
 package vars
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -325,4 +326,37 @@ func TestEmptySecretAndRFC3986Variants(t *testing.T) {
 			t.Fatalf("expected all encoded forms masked for %q, got %q", sample, masked)
 		}
 	}
+}
+
+func TestUUIDAndRandIntFailClosed(t *testing.T) {
+	uuidRe := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	u1, u2 := newUUIDv4(), newUUIDv4()
+	if !uuidRe.MatchString(u1) || !uuidRe.MatchString(u2) || u1 == u2 {
+		t.Fatalf("unexpected newUUIDv4 outputs: u1=%q u2=%q", u1, u2)
+	}
+	for i := 0; i < 16; i++ {
+		n := randInt(10, 20)
+		if n < 10 || n > 20 {
+			t.Fatalf("randInt(10, 20) out of bounds: %d", n)
+		}
+	}
+
+	orig := randRead
+	defer func() { randRead = orig }()
+	randRead = func([]byte) (int, error) {
+		return 0, errors.New("mock entropy failure")
+	}
+
+	assertPanics := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatalf("%s: expected panic when randRead fails, got none", name)
+			}
+		}()
+		fn()
+	}
+
+	assertPanics("newUUIDv4", func() { _ = newUUIDv4() })
+	assertPanics("randInt", func() { _ = randInt(10, 20) })
 }

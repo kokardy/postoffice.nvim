@@ -61,13 +61,15 @@ func (c RequestContext) nonce(byteLen int) string {
 	return randomHex(byteLen)
 }
 
+var randRead = rand.Read
+
 func randomHex(byteLen int) string {
 	if byteLen <= 0 {
 		byteLen = 16
 	}
 	b := make([]byte, byteLen)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("%x", time.Now().UnixNano())
+	if _, err := randRead(b); err != nil {
+		panic(fmt.Errorf("auth: 暗号学的乱数の生成に失敗しました: %w", err))
 	}
 	return hex.EncodeToString(b)
 }

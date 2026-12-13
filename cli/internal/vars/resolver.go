@@ -540,12 +540,12 @@ func (r *Resolver) evalDynamic(name string) (string, bool) {
 	}
 }
 
+var randRead = rand.Read
+
 func newUUIDv4() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		now := uint64(time.Now().UnixNano())
-		binary.BigEndian.PutUint64(b[:8], now)
-		binary.BigEndian.PutUint64(b[8:], now^0x5a5a5a5a5a5a5a5a)
+	if _, err := randRead(b[:]); err != nil {
+		panic(fmt.Errorf("vars: 暗号学的乱数の生成に失敗しました: %w", err))
 	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
@@ -558,8 +558,8 @@ func randInt(minVal, maxVal int) int {
 		return minVal
 	}
 	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return minVal
+	if _, err := randRead(b[:]); err != nil {
+		panic(fmt.Errorf("vars: 暗号学的乱数の生成に失敗しました: %w", err))
 	}
 	n := binary.BigEndian.Uint32(b[:])
 	return minVal + int(n%uint32(maxVal-minVal+1))

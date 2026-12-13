@@ -2,8 +2,10 @@ package savedresp
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -448,4 +450,25 @@ func TestSaveMasksSensitiveHeadersAndEmitsWarning(t *testing.T) {
 			t.Fatalf("header[%d] should remain intact: got %q, want %q", i, savedAlreadyMasked.Request.Headers[i].Value, wantVal)
 		}
 	}
+}
+
+func TestNewUUIDv4FormatAndFailClosed(t *testing.T) {
+	uuidRe := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	u1, u2 := newUUIDv4(), newUUIDv4()
+	if !uuidRe.MatchString(u1) || !uuidRe.MatchString(u2) || u1 == u2 {
+		t.Fatalf("unexpected newUUIDv4 outputs: u1=%q u2=%q", u1, u2)
+	}
+
+	orig := randRead
+	defer func() { randRead = orig }()
+	randRead = func([]byte) (int, error) {
+		return 0, errors.New("mock entropy failure")
+	}
+
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected newUUIDv4 to panic on randRead failure")
+		}
+	}()
+	_ = newUUIDv4()
 }

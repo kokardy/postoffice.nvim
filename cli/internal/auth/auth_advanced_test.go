@@ -8,11 +8,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1625,4 +1627,53 @@ func TestDigestAlgorithmDowngradeAndQopValidation(t *testing.T) {
 			t.Fatalf("expected auth-int body digest match %s, got %s (err=%v)", wantResp, gotAuth, err)
 		}
 	})
+}
+
+func TestCryptoRandFailClosedAndFormat(t *testing.T) {
+	uuidRe := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	hexRe := regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+	// 正常系: フォーマット・一意性の確認
+	h1, h2 := randomHex(16), randomHex(16)
+	if !hexRe.MatchString(h1) || !hexRe.MatchString(h2) || h1 == h2 {
+		t.Fatalf("unexpected randomHex outputs: h1=%q h2=%q", h1, h2)
+	}
+	u1, u2 := newEdgeGridUUIDv4(), newEdgeGridUUIDv4()
+	if !uuidRe.MatchString(u1) || !uuidRe.MatchString(u2) || u1 == u2 {
+		t.Fatalf("unexpected newEdgeGridUUIDv4 outputs: u1=%q u2=%q", u1, u2)
+	}
+
+	ch := &NTLMChallenge{ServerChallenge: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}
+	msg1, err := BuildNTLMType3Message(ch, "alice", "pass", "", "WS", time.Now(), nil)
+	if err != nil || msg1 == "" {
+		t.Fatalf("BuildNTLMType3Message 1 failed: err=%v msg=%q", err, msg1)
+	}
+	msg2, err := BuildNTLMType3Message(ch, "alice", "pass", "", "WS", time.Now(), nil)
+	if err != nil || msg2 == "" || msg1 == msg2 {
+		t.Fatalf("expected distinct NTLM Type3 messages, got msg1=%q msg2=%q err=%v", msg1, msg2, err)
+	}
+
+	// 異常系: randRead 失敗時にタイムスタンプへフォールバックせずパニック/エラーで失敗すること
+	orig := randRead
+	defer func() { randRead = orig }()
+	randRead = func([]byte) (int, error) {
+		return 0, errors.New("mock entropy failure")
+	}
+
+	assertPanics := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatalf("%s: expected panic when randRead fails, got none", name)
+			}
+		}()
+		fn()
+	}
+
+	assertPanics("randomHex", func() { _ = randomHex(16) })
+	assertPanics("newEdgeGridUUIDv4", func() { _ = newEdgeGridUUIDv4() })
+
+	if msgErr, err := BuildNTLMType3Message(ch, "alice", "pass", "", "WS", time.Now(), nil); err == nil || msgErr != "" {
+		t.Fatalf("expected BuildNTLMType3Message error on randRead failure, got msg=%q err=%v", msgErr, err)
+	}
 }

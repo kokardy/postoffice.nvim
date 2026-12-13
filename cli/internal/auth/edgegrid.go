@@ -1,15 +1,12 @@
 package auth
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/vars"
 )
@@ -161,10 +158,8 @@ func buildEdgeGridHeaders(headersToSignRaw string, headers []HeaderKV) string {
 
 func newEdgeGridUUIDv4() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		now := uint64(time.Now().UnixNano())
-		binary.BigEndian.PutUint64(b[:8], now)
-		binary.BigEndian.PutUint64(b[8:], now^0x5a5a5a5a5a5a5a5a)
+	if _, err := randRead(b[:]); err != nil {
+		panic(fmt.Errorf("edgegrid: 暗号学的乱数の生成に失敗しました: %w", err))
 	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
