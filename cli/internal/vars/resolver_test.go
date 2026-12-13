@@ -1,6 +1,7 @@
 package vars
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -324,5 +325,64 @@ func TestEmptySecretAndRFC3986Variants(t *testing.T) {
 		if strings.Contains(masked, "b") || !strings.HasSuffix(masked, "=********") {
 			t.Fatalf("expected all encoded forms masked for %q, got %q", sample, masked)
 		}
+	}
+}
+
+func TestUUIDAndRandIntFailClosed(t *testing.T) {
+	// NOTE: パッケージグローバル変数 randRead を差し替えるため t.Parallel() とは併用しないこと
+	uuidRe := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	u1, u2 := newUUIDv4(), newUUIDv4()
+	if !uuidRe.MatchString(u1) || !uuidRe.MatchString(u2) || u1 == u2 {
+		t.Fatalf("unexpected newUUIDv4 outputs: u1=%q u2=%q", u1, u2)
+	}
+	for i := 0; i < 16; i++ {
+		n := randInt(10, 20)
+		if n < 10 || n > 20 {
+			t.Fatalf("randInt(10, 20) out of bounds: %d", n)
+		}
+	}
+
+	r := NewResolver(nil, nil, nil, nil)
+	if guid, _ := r.Expand("{{$guid}}"); !uuidRe.MatchString(guid) {
+		t.Fatalf("expected valid UUID from Expand({{$guid}}), got %q", guid)
+	}
+
+	orig := randRead
+	defer func() { randRead = orig }()
+
+	assertPanics := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if rec := recover(); rec == nil {
+				t.Fatalf("%s: expected panic when randRead fails, got none", name)
+			}
+		}()
+		fn()
+	}
+
+	for _, tc := range []struct {
+		name string
+		fn   func([]byte) (int, error)
+	}{
+		{
+			name: "error",
+			fn:   func([]byte) (int, error) { return 0, errors.New("mock entropy failure") },
+		},
+		{
+			name: "short_read",
+			fn: func(b []byte) (int, error) {
+				if len(b) > 1 {
+					return len(b) - 1, nil
+				}
+				return 0, nil
+			},
+		},
+	} {
+		randRead = tc.fn
+		assertPanics(tc.name+"/newUUIDv4", func() { _ = newUUIDv4() })
+		assertPanics(tc.name+"/randInt", func() { _ = randInt(10, 20) })
+		assertPanics(tc.name+"/Expand($guid)", func() { _, _ = NewResolver(nil, nil, nil, nil).Expand("{{$guid}}") })
+		assertPanics(tc.name+"/Expand($randomInt)", func() { _, _ = NewResolver(nil, nil, nil, nil).Expand("{{$randomInt}}") })
+		assertPanics(tc.name+"/Expand($randomEmail)", func() { _, _ = NewResolver(nil, nil, nil, nil).Expand("{{$randomEmail}}") })
 	}
 }

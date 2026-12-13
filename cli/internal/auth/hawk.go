@@ -69,7 +69,11 @@ func applyHawk(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, err
 	}
 	n := strings.TrimSpace(nonce)
 	if n == "" {
-		n = ctx.nonce(4)
+		var nErr error
+		n, nErr = ctx.nonce(4)
+		if nErr != nil {
+			return nil, nErr
+		}
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(ctx.Method))

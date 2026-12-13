@@ -8,11 +8,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1625,4 +1627,147 @@ func TestDigestAlgorithmDowngradeAndQopValidation(t *testing.T) {
 			t.Fatalf("expected auth-int body digest match %s, got %s (err=%v)", wantResp, gotAuth, err)
 		}
 	})
+}
+
+func TestCryptoRandFailClosedAndFormat(t *testing.T) {
+	// NOTE: パッケージグローバル変数 randRead を差し替えるため t.Parallel() とは併用しないこと
+	uuidRe := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	hexRe := regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+	// 正常系: フォーマット・一意性の確認
+	h1, err := randomHex(16)
+	if err != nil {
+		t.Fatalf("randomHex 1 failed: %v", err)
+	}
+	h2, err := randomHex(16)
+	if err != nil {
+		t.Fatalf("randomHex 2 failed: %v", err)
+	}
+	if !hexRe.MatchString(h1) || !hexRe.MatchString(h2) || h1 == h2 {
+		t.Fatalf("unexpected randomHex outputs: h1=%q h2=%q", h1, h2)
+	}
+
+	u1, err := newEdgeGridUUIDv4()
+	if err != nil {
+		t.Fatalf("newEdgeGridUUIDv4 1 failed: %v", err)
+	}
+	u2, err := newEdgeGridUUIDv4()
+	if err != nil {
+		t.Fatalf("newEdgeGridUUIDv4 2 failed: %v", err)
+	}
+	if !uuidRe.MatchString(u1) || !uuidRe.MatchString(u2) || u1 == u2 {
+		t.Fatalf("unexpected newEdgeGridUUIDv4 outputs: u1=%q u2=%q", u1, u2)
+	}
+
+	ch := &NTLMChallenge{ServerChallenge: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}
+	msg1, err := BuildNTLMType3Message(ch, "alice", "pass", "", "WS", time.Now(), nil)
+	if err != nil || msg1 == "" {
+		t.Fatalf("BuildNTLMType3Message 1 failed: err=%v msg=%q", err, msg1)
+	}
+	msg2, err := BuildNTLMType3Message(ch, "alice", "pass", "", "WS", time.Now(), []byte{1, 2, 3}) // len != 8 は乱数生成へフォールバックせず乱数生成を行う
+	if err != nil || msg2 == "" || msg1 == msg2 {
+		t.Fatalf("expected distinct NTLM Type3 messages, got msg1=%q msg2=%q err=%v", msg1, msg2, err)
+	}
+
+	// 異常系: randRead のエラー返却および部分読み取り (n < len(b)) の双方でタイムスタンプ等へフォールバックせず error 返却すること
+	orig := randRead
+	defer func() { randRead = orig }()
+
+	failureModes := []struct {
+		name string
+		fn   func([]byte) (int, error)
+	}{
+		{
+			name: "error",
+			fn: func([]byte) (int, error) {
+				return 0, errors.New("mock entropy failure")
+			},
+		},
+		{
+			name: "short_read",
+			fn: func(b []byte) (int, error) {
+				if len(b) > 1 {
+					return len(b) - 1, nil
+				}
+				return 0, nil
+			},
+		},
+	}
+
+	for _, fm := range failureModes {
+		randRead = fm.fn
+
+		if got, err := randomHex(16); err == nil || got != "" {
+			t.Fatalf("%s randomHex: expected error, got got=%q err=%v", fm.name, got, err)
+		}
+		if got, err := newEdgeGridUUIDv4(); err == nil || got != "" {
+			t.Fatalf("%s newEdgeGridUUIDv4: expected error, got got=%q err=%v", fm.name, got, err)
+		}
+
+		for _, cc := range [][]byte{nil, {1, 2, 3}} {
+			if msgErr, err := BuildNTLMType3Message(ch, "alice", "pass", "", "WS", time.Now(), cc); err == nil || msgErr != "" {
+				t.Fatalf("%s BuildNTLMType3Message(len=%d): expected error, got msg=%q err=%v", fm.name, len(cc), msgErr, err)
+			}
+		}
+
+		if _, _, err := BuildDigestAuthorization(DigestParams{
+			Username:  "alice",
+			Password:  "secret",
+			Realm:     "api",
+			Nonce:     "srvnonce",
+			Algorithm: "SHA-256",
+			Qop:       "auth",
+			Method:    "GET",
+			URI:       "/v1",
+		}); err == nil {
+			t.Fatalf("%s BuildDigestAuthorization: expected error when randRead fails", fm.name)
+		}
+
+		publicConfigs := []struct {
+			name string
+			cfg  *Config
+		}{
+			{
+				name: "hawk",
+				cfg: &Config{
+					Type: "hawk",
+					Params: map[string]string{
+						"authId":    "id",
+						"authKey":   "key",
+						"algorithm": "sha256",
+						"timestamp": "1700000000",
+					},
+				},
+			},
+			{
+				name: "oauth1",
+				cfg: &Config{
+					Type: "oauth1",
+					Params: map[string]string{
+						"consumerKey":    "ck",
+						"consumerSecret": "cs",
+						"timestamp":      "1700000000",
+					},
+				},
+			},
+			{
+				name: "edgegrid",
+				cfg: &Config{
+					Type: "edgegrid",
+					Params: map[string]string{
+						"accessToken":  "at",
+						"clientToken":  "ct",
+						"clientSecret": "cs",
+						"baseUri":      "https://api.example.com",
+						"timestamp":    "20260101T12:00:00+0000",
+					},
+				},
+			},
+		}
+		for _, tc := range publicConfigs {
+			if _, err := ApplyWithContext(tc.cfg, nil, RequestContext{Method: "GET", URL: "https://api.example.com/res"}); err == nil {
+				t.Fatalf("%s ApplyWithContext(%s): expected error when randRead fails", fm.name, tc.name)
+			}
+		}
+	}
 }

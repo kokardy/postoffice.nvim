@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/md5"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -140,8 +139,8 @@ func BuildNTLMType3Message(ch *NTLMChallenge, username, password, domain, workst
 	if len(clientChallenge) == 8 {
 		copy(cc[:], clientChallenge)
 	} else {
-		if _, err := rand.Read(cc[:]); err != nil {
-			binary.LittleEndian.PutUint64(cc[:], uint64(now.UnixNano()))
+		if err := fillRandomBytes(cc[:], "ntlm: クライアントチャレンジ"); err != nil {
+			return "", err
 		}
 	}
 

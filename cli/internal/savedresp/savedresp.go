@@ -152,8 +152,13 @@ func Save(sourcePath string, index int, itemID string, input SaveInput) (*SavedR
 			}
 		}
 
+		respID, idErr := newUUIDv4()
+		if idErr != nil {
+			return idErr
+		}
+
 		respMap := map[string]any{
-			"id":              newUUIDv4(),
+			"id":              respID,
 			"name":            name,
 			"originalRequest": origReq,
 			"status":          statusPhrase,
@@ -677,11 +682,19 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-func newUUIDv4() string {
+var randRead = rand.Read
+
+func newUUIDv4() (string, error) {
 	var b [16]byte
-	_, _ = rand.Read(b[:])
+	n, err := randRead(b[:])
+	if err != nil {
+		return "", fmt.Errorf("savedresp: 暗号学的乱数の生成に失敗しました: %w", err)
+	}
+	if n != len(b) {
+		return "", fmt.Errorf("savedresp: 暗号学的乱数の読み取りが不足しました (%d/%d bytes)", n, len(b))
+	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
-		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }

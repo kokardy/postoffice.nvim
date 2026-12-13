@@ -52,24 +52,37 @@ func (c RequestContext) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (c RequestContext) nonce(byteLen int) string {
+func (c RequestContext) nonce(byteLen int) (string, error) {
 	if c.Nonce != nil {
 		if n := c.Nonce(); n != "" {
-			return n
+			return n, nil
 		}
 	}
 	return randomHex(byteLen)
 }
 
-func randomHex(byteLen int) string {
+var randRead = rand.Read
+
+func fillRandomBytes(b []byte, label string) error {
+	n, err := randRead(b)
+	if err != nil {
+		return fmt.Errorf("%s の暗号学的乱数生成に失敗しました: %w", label, err)
+	}
+	if n != len(b) {
+		return fmt.Errorf("%s の暗号学的乱数読み取りが不足しました (%d/%d bytes)", label, n, len(b))
+	}
+	return nil
+}
+
+func randomHex(byteLen int) (string, error) {
 	if byteLen <= 0 {
 		byteLen = 16
 	}
 	b := make([]byte, byteLen)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("%x", time.Now().UnixNano())
+	if err := fillRandomBytes(b, "auth: 乱数"); err != nil {
+		return "", err
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }
 
 // ResolveEffective は request -> 最も近い親 folder -> 上位 folder -> collection の順で有効な認証を解決する。
