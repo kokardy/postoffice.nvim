@@ -14,6 +14,9 @@ local M = {}
 ---@class PostofficeDiagnosticsConfig
 ---@field enabled boolean
 
+---@class PostofficeScriptsConfig
+---@field enabled boolean|"ask"
+
 ---@class PostofficeResponseBodyConfig
 ---@field max_inline_bytes integer
 ---@field max_response_bytes integer
@@ -28,8 +31,10 @@ local M = {}
 ---@field timeout_ms number
 ---@field insecure boolean
 ---@field allow_collection_insecure boolean
+---@field allow_external_files boolean
 ---@field env_search_dirs? string[]
 ---@field diagnostics PostofficeDiagnosticsConfig
+---@field scripts PostofficeScriptsConfig
 ---@field response_body PostofficeResponseBodyConfig
 ---@field response_keymaps PostofficeResponseKeymaps
 
@@ -40,9 +45,13 @@ M.defaults = {
   timeout_ms = 30000,
   insecure = false,
   allow_collection_insecure = false,
+  allow_external_files = false,
   env_search_dirs = nil,
   diagnostics = {
     enabled = true,
+  },
+  scripts = {
+    enabled = "ask",
   },
   response_body = {
     max_inline_bytes = 262144,

@@ -163,6 +163,9 @@ TOML テキストを元 `collection.json` と非破壊マージして JSON へ�
   - `--base-dir <dir>`: `body.mode = "file"` や `formdata` の相対ファイルパス解決基準ディレクトリ（任意、デフォルトはカレントディレクトリ）
   - `--timeout <ms>`: リクエスト全体のタイムアウト（ミリ秒、デフォルト `30000`）
   - `--insecure`: TLS 証明書検証スキップフラグ（任意）
+  - `--allow-collection-insecure`: コレクション側の `strict_ssl = false` による TLS 検証スキップを許可するフラグ（任意）
+  - `--allow-external-files`: `base_dir` 外（絶対パス・`..`・外部 symlink）へのファイルボディ／`formdata` 参照を許可するフラグ（任意）
+  - `--disable-scripts`: `prerequest` / `test` スクリプト実行をスキップするフラグ（任意）
   - `--max-inline-body-bytes <bytes>`: レスポンスボディを JSON/Verbose へインライン表示する上限バイト数（デフォルト `262144`、`<= 0` でインライン上限無効）
   - `--max-response-bytes <bytes>`: レスポンスボディ全体のストリーミング読み取り上限バイト数（デフォルト `52428800` = 50 MB、`<= 0` 指定時は既定 50 MB を適用）
   - `--response-body-dir <dir>`: バイナリまたはサイズ上限超過レスポンスボディの書き出し先ディレクトリ（任意、デフォルトはユーザー専用キャッシュディレクトリ配下の `postoffice/responses`、`0700`・シンボリックリンク／所有者検証あり）
@@ -222,6 +225,8 @@ TOML テキストを元 `collection.json` と非破壊マージして JSON へ�
   - `--env <path>`: アクティブ環境 JSON パス（任意）
   - `--globals <path>`: Globals JSON パス（任意）
   - `--base-dir <dir>`: ファイルボディ相対パス解決用ディレクトリ（任意）
+  - `--allow-external-files`: `base_dir` 外へのファイル参照を許可するフラグ（任意）
+  - `--allow-side-effects`: `curl` 生成時に `prerequest` スクリプト実行および OAuth2 トークン取得通信を許可するフラグ（任意、デフォルト無効）
   - `--mask-secrets`: `type: "secret"` の変数値を `********` にマスクして出力するフラグ（任意）
 - **入力 (`stdin`)**: バッファ上の TOML テキスト
 - **出力 (`stdout`)**: シェルエスケープ済みの `curl` コマンド文字列（複数行または整形済み）
@@ -358,6 +363,17 @@ require("postoffice").setup({
 
   -- TLS 検証スキップ（自己署名証明書開発環境向け）
   insecure = false,
+
+  -- コレクション側の strict_ssl = false 許可
+  allow_collection_insecure = false,
+
+  -- base_dir 外のファイル参照許可
+  allow_external_files = false,
+
+  -- スクリプト実行ポリシー ("ask" | true | false)
+  scripts = {
+    enabled = "ask",
+  },
 
   -- 環境ファイルを探索する追加ディレクトリ（nil 時は編集中ファイルから上位探索）
   env_search_dirs = nil,

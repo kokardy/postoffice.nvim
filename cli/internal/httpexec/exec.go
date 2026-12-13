@@ -42,6 +42,10 @@ type Options struct {
 	TimeoutMS                   int
 	Insecure                    bool
 	AllowCollectionInsecure     bool
+	AllowExternalFiles          bool
+	DisableScripts              bool
+	DisableNetworkAuth          bool
+	AllowCurlSideEffects        bool
 	Context                     context.Context
 	SkipBodyMaterialization     bool
 	MaxInlineBodyBytes          int
@@ -93,6 +97,8 @@ type ResolvedRequest struct {
 	isBinaryBody       bool
 	payloadErr         error
 	hasCachedPayload   bool
+	baseDir            string
+	allowExternalFiles bool
 }
 
 // Timings は通信各フェーズの所要時間（ミリ秒）。
@@ -233,6 +239,7 @@ type preparedRequest struct {
 	allTests      []script.TestResult
 	allLogs       []script.ConsoleLog
 	allScriptErrs []string
+	extraWarnings []string
 }
 
 func prepareRequest(tomlText string, opts Options) (*preparedRequest, error) {
@@ -249,27 +256,32 @@ func prepareRequest(tomlText string, opts Options) (*preparedRequest, error) {
 
 	preScripts := collectPhaseScripts(execCtx.doc.Collection.Scripts, execCtx.folderScripts, reqCopy.Scripts, true)
 	if len(preScripts) > 0 {
-		reqState := buildScriptRequestState(reqCopy)
-		preRunner := script.NewRunner(script.RunOptions{
-			EventName:   "prerequest",
-			RequestName: reqCopy.Name,
-			RequestID:   reqCopy.ID,
-			Resolver:    execCtx.resolver,
-			Request:     reqState,
-		})
-		for _, code := range preScripts {
-			preRunner.Run(code)
+		if opts.DisableScripts {
+			prep.extraWarnings = append(prep.extraWarnings, "スクリプト実行が無効のため prerequest スクリプトをスキップしました")
+		} else {
+			reqState := buildScriptRequestState(reqCopy)
+			preRunner := script.NewRunner(script.RunOptions{
+				EventName:   "prerequest",
+				RequestName: reqCopy.Name,
+				RequestID:   reqCopy.ID,
+				Resolver:    execCtx.resolver,
+				Request:     reqState,
+			})
+			for _, code := range preScripts {
+				preRunner.Run(code)
+			}
+			applyScriptRequestMutations(&prep.reqCopy, reqState)
+			prep.allTests = append(prep.allTests, preRunner.Tests...)
+			prep.allLogs = append(prep.allLogs, preRunner.MaskedConsoleLogs()...)
+			prep.allScriptErrs = append(prep.allScriptErrs, preRunner.MaskedScriptErrors()...)
 		}
-		applyScriptRequestMutations(&prep.reqCopy, reqState)
-		prep.allTests = append(prep.allTests, preRunner.Tests...)
-		prep.allLogs = append(prep.allLogs, preRunner.MaskedConsoleLogs()...)
-		prep.allScriptErrs = append(prep.allScriptErrs, preRunner.MaskedScriptErrors()...)
 	}
 
 	resolved, err := resolveFromContext(execCtx.doc, prep.reqCopy, execCtx.folderAuths, execCtx.folderPPBs, execCtx.resolver, execCtx.baseDir, opts)
 	if err != nil {
 		return prep, err
 	}
+	resolved.Warnings = mergeWarnings(resolved.Warnings, prep.extraWarnings)
 	prep.resolved = resolved
 	return prep, nil
 }
@@ -376,6 +388,8 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		ProtocolProfileBehavior: effPPB,
 		EffectiveAuth:           effAuth,
 		Resolver:                resolver,
+		baseDir:                 baseDir,
+		allowExternalFiles:      opts.AllowExternalFiles,
 	}
 
 	hasHeader := func(name string) bool {
@@ -437,9 +451,13 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 					ct, _ := resolver.Expand(fd.ContentType)
 					if fd.File != "" {
 						fPath, _ := resolver.Expand(fd.File)
+						safePath, pathErr := resolveFilePathWithinBaseDir(baseDir, fPath, opts.AllowExternalFiles)
+						if pathErr != nil {
+							return nil, pathErr
+						}
 						out.FormParts = append(out.FormParts, ResolvedFormPart{
 							Key:         fk,
-							FilePath:    resolveRelPath(baseDir, fPath),
+							FilePath:    safePath,
 							ContentType: ct,
 						})
 					} else {
@@ -474,7 +492,11 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 				}
 			case "file":
 				fPath, _ := resolver.Expand(req.Body.Src)
-				out.FileSrc = resolveRelPath(baseDir, fPath)
+				safePath, pathErr := resolveFilePathWithinBaseDir(baseDir, fPath, opts.AllowExternalFiles)
+				if pathErr != nil {
+					return nil, pathErr
+				}
+				out.FileSrc = safePath
 			}
 		}
 	}
@@ -521,13 +543,14 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		timeout = 30 * time.Second
 	}
 	appliedAuth, err := auth.ApplyWithContext(effAuth, resolver, auth.RequestContext{
-		Method:   out.Method,
-		URL:      out.URL,
-		Headers:  ctxHeaders,
-		Body:     bodyBytes,
-		Context:  opts.Context,
-		Timeout:  timeout,
-		Insecure: insecureSkipVerify,
+		Method:         out.Method,
+		URL:            out.URL,
+		Headers:        ctxHeaders,
+		Body:           bodyBytes,
+		Context:        opts.Context,
+		Timeout:        timeout,
+		Insecure:       insecureSkipVerify,
+		DisableNetwork: opts.DisableNetworkAuth,
 	})
 	if err != nil {
 		if !insecureSkipVerify && strictSSLWarn != "" && isTLSCertError(err) {
@@ -875,66 +898,70 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	// test スクリプト実行 (Collection -> Folder -> Request)
 	testScripts := collectPhaseScripts(execCtx.doc.Collection.Scripts, execCtx.folderScripts, reqCopy.Scripts, false)
 	if len(testScripts) > 0 {
-		respStatus := strings.TrimSpace(strings.TrimPrefix(resp.Status, fmt.Sprintf("%d", resp.StatusCode)))
-		if respStatus == "" {
-			respStatus = http.StatusText(resp.StatusCode)
-		}
-		scriptRespHeaders := make([]script.Header, 0, len(respHeaders))
-		for _, h := range respHeaders {
-			scriptRespHeaders = append(scriptRespHeaders, script.Header{Key: h.Key, Value: h.Value})
-		}
-		scriptReqHeaders := make([]script.Header, 0, len(execHeaders))
-		for _, h := range execHeaders {
-			scriptReqHeaders = append(scriptReqHeaders, script.Header{Key: h.Key, Value: h.Value})
-		}
-		testReqState := &script.RequestState{
-			Method:   resolved.Method,
-			URL:      resolved.URL,
-			Headers:  scriptReqHeaders,
-			BodyMode: resolved.BodyMode,
-			BodyRaw:  resolved.RawBody,
-		}
-		var scriptBody []byte
-		if bodyFile != "" {
-			if !isBin && streamed.SizeBytes <= defaultMaxScriptResponseBodyBytes {
-				loaded, loadErr := readFileLimited(bodyFile, defaultMaxScriptResponseBodyBytes)
-				if loadErr != nil {
-					bodyWarnings = append(bodyWarnings, fmt.Sprintf("test スクリプト用レスポンスファイルの読み込みに失敗しました: %v", loadErr))
-				} else {
-					scriptBody = loaded
+		if opts.DisableScripts {
+			bodyWarnings = append(bodyWarnings, "スクリプト実行が無効のため test スクリプトをスキップしました")
+		} else {
+			respStatus := strings.TrimSpace(strings.TrimPrefix(resp.Status, fmt.Sprintf("%d", resp.StatusCode)))
+			if respStatus == "" {
+				respStatus = http.StatusText(resp.StatusCode)
+			}
+			scriptRespHeaders := make([]script.Header, 0, len(respHeaders))
+			for _, h := range respHeaders {
+				scriptRespHeaders = append(scriptRespHeaders, script.Header{Key: h.Key, Value: h.Value})
+			}
+			scriptReqHeaders := make([]script.Header, 0, len(execHeaders))
+			for _, h := range execHeaders {
+				scriptReqHeaders = append(scriptReqHeaders, script.Header{Key: h.Key, Value: h.Value})
+			}
+			testReqState := &script.RequestState{
+				Method:   resolved.Method,
+				URL:      resolved.URL,
+				Headers:  scriptReqHeaders,
+				BodyMode: resolved.BodyMode,
+				BodyRaw:  resolved.RawBody,
+			}
+			var scriptBody []byte
+			if bodyFile != "" {
+				if !isBin && streamed.SizeBytes <= defaultMaxScriptResponseBodyBytes {
+					loaded, loadErr := readFileLimited(bodyFile, defaultMaxScriptResponseBodyBytes)
+					if loadErr != nil {
+						bodyWarnings = append(bodyWarnings, fmt.Sprintf("test スクリプト用レスポンスファイルの読み込みに失敗しました: %v", loadErr))
+					} else {
+						scriptBody = loaded
+					}
+				} else if streamed.SizeBytes > 0 {
+					bodyWarnings = append(bodyWarnings, fmt.Sprintf("バイナリまたは %d bytes を超えるオフロード済みレスポンスのため、test スクリプトでの pm.response.text()/json() 用ボディ読み込みを省略しました", defaultMaxScriptResponseBodyBytes))
 				}
-			} else if streamed.SizeBytes > 0 {
-				bodyWarnings = append(bodyWarnings, fmt.Sprintf("バイナリまたは %d bytes を超えるオフロード済みレスポンスのため、test スクリプトでの pm.response.text()/json() 用ボディ読み込みを省略しました", defaultMaxScriptResponseBodyBytes))
+			} else if len(streamed.InlineBytes) > 0 {
+				if int64(len(streamed.InlineBytes)) <= defaultMaxScriptResponseBodyBytes {
+					scriptBody = streamed.InlineBytes
+				} else {
+					bodyWarnings = append(bodyWarnings, fmt.Sprintf("レスポンスボディが %d bytes を超えたため、test スクリプトでの pm.response.text()/json() 用ボディ読み込みを省略しました", defaultMaxScriptResponseBodyBytes))
+				}
 			}
-		} else if len(streamed.InlineBytes) > 0 {
-			if int64(len(streamed.InlineBytes)) <= defaultMaxScriptResponseBodyBytes {
-				scriptBody = streamed.InlineBytes
-			} else {
-				bodyWarnings = append(bodyWarnings, fmt.Sprintf("レスポンスボディが %d bytes を超えたため、test スクリプトでの pm.response.text()/json() 用ボディ読み込みを省略しました", defaultMaxScriptResponseBodyBytes))
-			}
-		}
 
-		testRunner := script.NewRunner(script.RunOptions{
-			EventName:   "test",
-			RequestName: reqCopy.Name,
-			RequestID:   reqCopy.ID,
-			Resolver:    execCtx.resolver,
-			Request:     testReqState,
-			Response: &script.ResponseInfo{
-				Code:         resp.StatusCode,
-				Status:       respStatus,
-				ResponseTime: timings.TotalMS,
-				ResponseSize: int(streamed.SizeBytes),
-				Headers:      scriptRespHeaders,
-				Body:         scriptBody,
-			},
-		})
-		for _, code := range testScripts {
-			testRunner.Run(code)
+			testRunner := script.NewRunner(script.RunOptions{
+				EventName:   "test",
+				RequestName: reqCopy.Name,
+				RequestID:   reqCopy.ID,
+				Resolver:    execCtx.resolver,
+				Request:     testReqState,
+				Response: &script.ResponseInfo{
+					Code:         resp.StatusCode,
+					Status:       respStatus,
+					ResponseTime: timings.TotalMS,
+					ResponseSize: int(streamed.SizeBytes),
+					Headers:      scriptRespHeaders,
+					Body:         scriptBody,
+				},
+			})
+			for _, code := range testScripts {
+				testRunner.Run(code)
+			}
+			allTests = append(allTests, testRunner.Tests...)
+			allLogs = append(allLogs, testRunner.MaskedConsoleLogs()...)
+			allScriptErrs = append(allScriptErrs, testRunner.MaskedScriptErrors()...)
 		}
-		allTests = append(allTests, testRunner.Tests...)
-		allLogs = append(allLogs, testRunner.MaskedConsoleLogs()...)
-		allScriptErrs = append(allScriptErrs, testRunner.MaskedScriptErrors()...)
 	}
 
 	// Current Value ローカル永続化
@@ -974,7 +1001,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		},
 		Verbose:          tl.String(),
 		VerboseBodyRange: tl.responseBodyRange(),
-		Warnings:         mergeWarnings(resolved.Warnings, execCtx.resolver.Warnings(), bodyWarnings),
+		Warnings:         mergeWarnings(resolved.Warnings, prep.extraWarnings, execCtx.resolver.Warnings(), bodyWarnings),
 		Tests:            allTests,
 		ConsoleLogs:      allLogs,
 		ScriptErrors:     allScriptErrs,
@@ -1100,11 +1127,15 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 		if r.FileSrc == "" {
 			return nil, "", "", true, fmt.Errorf("body.mode = \"file\" の src が指定されていません")
 		}
-		b, readErr := readFileLimited(r.FileSrc, defaultMaxRequestBodyBytes)
-		if readErr != nil {
-			return nil, "", "", true, fmt.Errorf("送信ファイルの読み込みに失敗しました (%s): %w", r.FileSrc, readErr)
+		safeSrc, pathErr := resolveFilePathWithinBaseDir(r.baseDir, r.FileSrc, r.allowExternalFiles)
+		if pathErr != nil {
+			return nil, "", "", true, pathErr
 		}
-		return b, "", fmt.Sprintf("<file %s: %d bytes>", r.FileSrc, len(b)), true, nil
+		b, readErr := readFileLimited(safeSrc, defaultMaxRequestBodyBytes)
+		if readErr != nil {
+			return nil, "", "", true, fmt.Errorf("送信ファイルの読み込みに失敗しました (%s): %w", safeSrc, readErr)
+		}
+		return b, "", fmt.Sprintf("<file %s: %d bytes>", safeSrc, len(b)), true, nil
 	case "formdata":
 		var buf bytes.Buffer
 		w := multipart.NewWriter(&buf)
@@ -1113,13 +1144,17 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 		for _, p := range r.FormParts {
 			if p.FilePath != "" {
 				hasFile = true
+				safePartPath, pathErr := resolveFilePathWithinBaseDir(r.baseDir, p.FilePath, r.allowExternalFiles)
+				if pathErr != nil {
+					return nil, "", "", true, pathErr
+				}
 				remaining := defaultMaxRequestBodyBytes - totalFileBytes
 				if remaining < 0 {
 					remaining = 0
 				}
-				fData, readErr := readFileLimited(p.FilePath, remaining)
+				fData, readErr := readFileLimited(safePartPath, remaining)
 				if readErr != nil {
-					return nil, "", "", true, fmt.Errorf("formdata ファイルの読み込みに失敗しました (%s): %w", p.FilePath, readErr)
+					return nil, "", "", true, fmt.Errorf("formdata ファイルの読み込みに失敗しました (%s): %w", safePartPath, readErr)
 				}
 				totalFileBytes += int64(len(fData))
 				partHeader := make(textproto.MIMEHeader)
@@ -1560,6 +1595,80 @@ func resolveRelPath(baseDir, p string) string {
 		return p
 	}
 	return filepath.Join(baseDir, p)
+}
+
+func isPathWithinDir(baseDir, targetPath string) bool {
+	rel, err := filepath.Rel(baseDir, targetPath)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
+func resolveFilePathWithinBaseDir(baseDir, rawPath string, allowExternal bool) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", nil
+	}
+	if allowExternal {
+		return resolveRelPath(baseDir, trimmed), nil
+	}
+	if strings.TrimSpace(baseDir) == "" {
+		if wd, err := os.Getwd(); err == nil {
+			baseDir = wd
+		}
+	}
+	absBase, err := filepath.Abs(filepath.Clean(baseDir))
+	if err != nil {
+		return "", fmt.Errorf("base_dir の解決に失敗しました: %w", err)
+	}
+	evalBase := absBase
+	if eb, eErr := filepath.EvalSymlinks(absBase); eErr == nil {
+		evalBase = eb
+	}
+
+	var candidate string
+	if filepath.IsAbs(trimmed) {
+		candidate = filepath.Clean(trimmed)
+	} else {
+		candidate = filepath.Join(absBase, trimmed)
+	}
+	absCandidate, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", fmt.Errorf("ファイルパスの解決に失敗しました (%s): %w", trimmed, err)
+	}
+	if !isPathWithinDir(absBase, absCandidate) && !isPathWithinDir(evalBase, absCandidate) {
+		return "", fmt.Errorf("base_dir 外のファイル参照はデフォルトで拒否されています: %s (許可するには allow_external_files = true を設定してください)", trimmed)
+	}
+
+	if evalTarget, eErr := filepath.EvalSymlinks(absCandidate); eErr == nil {
+		if !isPathWithinDir(evalBase, evalTarget) {
+			return "", fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", trimmed)
+		}
+	} else if errors.Is(eErr, os.ErrNotExist) {
+		parent := filepath.Dir(absCandidate)
+		for {
+			if evalParent, pErr := filepath.EvalSymlinks(parent); pErr == nil {
+				if !isPathWithinDir(evalBase, evalParent) {
+					return "", fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", trimmed)
+				}
+				break
+			}
+			next := filepath.Dir(parent)
+			if next == parent {
+				break
+			}
+			parent = next
+		}
+	}
+
+	return absCandidate, nil
 }
 
 func mergeWarnings(groups ...[]string) []string {

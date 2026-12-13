@@ -86,6 +86,10 @@ Optional setup function. Calling it merges `{opts}` deeply with defaults: >lua
     timeout_ms = 30000,
     insecure = false,
     allow_collection_insecure = false,
+    allow_external_files = false,
+    scripts = {
+      enabled = "ask",
+    },
     env_search_dirs = nil,
     response_body = {
       max_inline_bytes = 262144,
@@ -136,6 +140,22 @@ Options: ~
     `false` (default), `strict_ssl = false` is ignored (emitting a warning in
     `:PostofficeRun` and omitting `-k` in `:PostofficeCopyCurl`), keeping TLS
     verification enabled.
+
+                                        *postoffice-config-allow_external_files*
+`allow_external_files` (boolean, default: `false`)
+    When `true`, passes `--allow-external-files` so `body.mode = "file"` and
+    `formdata` can read files outside `base_dir` (absolute paths, `..`, or
+    symlinks escaping `base_dir`). When `false` (default), external file
+    references are rejected.
+
+                                                   *postoffice-config-scripts*
+`scripts` (table)
+    Controls `prerequest` / `test` script execution:
+      `enabled`  `"ask"`  `"ask"` prompts via `vim.ui.select` when a buffer
+                          contains scripts; `true` always runs scripts;
+                          `false` always passes `--disable-scripts`.
+    `:PostofficeCopyCurl` disables `prerequest` scripts and OAuth2 network
+    token fetches by default.
 
                                           *postoffice-config-env_search_dirs*
 `env_search_dirs` (string[] | nil, default: `nil`)

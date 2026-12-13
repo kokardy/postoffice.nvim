@@ -184,10 +184,11 @@ function M.reset_postoffice_state()
 
   config.setup({})
   env._buf_envs = {}
-  env._default_env = nil
+  env._scope_default_envs = {}
   saved_responses._last_context = nil
   if package.loaded["postoffice"] then
     package.loaded["postoffice"]._run_seq = 0
+    package.loaded["postoffice"]._script_trust = {}
   end
 
   response.close()

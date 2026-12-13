@@ -23,8 +23,10 @@ return h.suite("config & cli", function(ctx)
     assert.equals(30000, config.options.timeout_ms)
     assert.is_false(config.options.insecure)
     assert.is_false(config.options.allow_collection_insecure)
+    assert.is_false(config.options.allow_external_files)
     assert.is_nil(config.options.env_search_dirs)
     assert.equals({ enabled = true }, config.options.diagnostics)
+    assert.equals({ enabled = "ask" }, config.options.scripts)
     assert.equals({
       max_inline_bytes = 262144,
       max_response_bytes = 52428800,
@@ -52,8 +54,12 @@ return h.suite("config & cli", function(ctx)
       timeout_ms = 5000,
       insecure = true,
       allow_collection_insecure = true,
+      allow_external_files = true,
       env_search_dirs = { "/tmp/envs" },
       diagnostics = {
+        enabled = false,
+      },
+      scripts = {
         enabled = false,
       },
       response_body = {
@@ -74,8 +80,10 @@ return h.suite("config & cli", function(ctx)
     assert.equals(5000, config.options.timeout_ms)
     assert.is_true(config.options.insecure)
     assert.is_true(config.options.allow_collection_insecure)
+    assert.is_true(config.options.allow_external_files)
     assert.equals({ "/tmp/envs" }, config.options.env_search_dirs)
     assert.equals({ enabled = false }, config.options.diagnostics)
+    assert.equals({ enabled = false }, config.options.scripts)
     assert.equals({
       max_inline_bytes = 65536,
       max_response_bytes = 10485760,
@@ -95,6 +103,8 @@ return h.suite("config & cli", function(ctx)
     assert.equals("vsplit", config.defaults.split_direction)
     assert.is_true(config.defaults.diagnostics.enabled)
     assert.is_false(config.defaults.allow_collection_insecure)
+    assert.is_false(config.defaults.allow_external_files)
+    assert.equals("ask", config.defaults.scripts.enabled)
     assert.equals(262144, config.defaults.response_body.max_inline_bytes)
     assert.is_nil(config.defaults.response_body.output_dir)
     assert.equals(7, config.defaults.response_body.max_age_days)
@@ -102,6 +112,8 @@ return h.suite("config & cli", function(ctx)
     assert.equals({}, config.defaults.response_body.extra_extensions)
     config.setup({})
     assert.is_false(config.options.allow_collection_insecure)
+    assert.is_false(config.options.allow_external_files)
+    assert.equals({ enabled = "ask" }, config.options.scripts)
     assert.equals("q", config.options.response_keymaps.close)
     assert.equals("vsplit", config.options.split_direction)
     assert.equals(30000, config.options.timeout_ms)
@@ -452,6 +464,212 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
 
     treesitter.get_request_index = orig_get_request_index
     h.delete_buf(bufnr)
+    assert.is_true(ok_exec, exec_err)
+  end)
+
+  ctx.it("postoffice.run and copy_curl handle scripts.enabled ask/true/false and allow_external_files", function()
+    vim.notify = function() end
+    local postoffice = require("postoffice")
+    local curl = require("postoffice.curl")
+    local treesitter = require("postoffice.treesitter")
+
+    local captured_file = tmp_dir .. "/captured-sec-args.txt"
+    local mock_cli = h.write_mock_script(
+      tmp_dir,
+      "capture-sec-cli",
+      string.format(
+        [[#!/usr/bin/env bash
+printf '%%s\n' "$@" >> %q
+printf '%%s\n' '---' >> %q
+printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","request":{"method":"GET","url":"https://example.com","headers":[]},"warnings":[]}\n'
+]],
+        captured_file,
+        captured_file
+      )
+    )
+
+    local plain_toml = tmp_dir .. "/plain.toml"
+    local scripted_toml = tmp_dir .. "/scripted.toml"
+    h.write_file(plain_toml, '[[request]]\nmethod = "GET"\nurl = "https://example.com"\n')
+    h.write_file(
+      scripted_toml,
+      '[[request]]\nmethod = "GET"\nurl = "https://example.com"\n\n[request.scripts]\nprerequest = "pm.variables.set(\\"x\\", \\"1\\");"\n'
+    )
+
+    local orig_get_request_index = treesitter.get_request_index
+    local orig_ui_select = vim.ui.select
+    treesitter.get_request_index = function()
+      return 0, nil
+    end
+
+    local created_bufs = {}
+    local ok_exec, exec_err = pcall(function()
+      -- 1. scripts.enabled = "ask" on plain buffer: no prompt, passes --disable-scripts
+      vim.cmd.edit(vim.fn.fnameescape(plain_toml))
+      local plain_buf = vim.api.nvim_get_current_buf()
+      table.insert(created_bufs, plain_buf)
+
+      local select_calls = 0
+      vim.ui.select = function(_, _, _)
+        select_calls = select_calls + 1
+      end
+      config.setup({ cli_path = mock_cli })
+      local done1, err1 = false, nil
+      postoffice.run(function(_, err)
+        err1 = err
+        done1 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done1
+      end, 10))
+      assert.is_nil(err1)
+      assert.equals(0, select_calls)
+      local plain_args = h.read_file(captured_file)
+      assert.contains("--disable-scripts", plain_args)
+      assert.is_nil(plain_args:find("--allow-external-files", 1, true))
+
+      -- 2. scripts.enabled = "ask" on scripted buffer: cancel aborts execution
+      vim.cmd.edit(vim.fn.fnameescape(scripted_toml))
+      local scripted_buf = vim.api.nvim_get_current_buf()
+      table.insert(created_bufs, scripted_buf)
+
+      h.write_file(captured_file, "")
+      vim.ui.select = function(_, _, on_choice)
+        select_calls = select_calls + 1
+        on_choice(nil)
+      end
+      local done_cancel, err_cancel = false, nil
+      postoffice.run(function(_, err)
+        err_cancel = err
+        done_cancel = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done_cancel
+      end, 10))
+      assert.equals("キャンセルされました", err_cancel)
+      assert.equals(1, select_calls)
+      assert.equals("", h.read_file(captured_file))
+
+      -- 3. "ask" allow_session remembers trust for subsequent runs
+      vim.ui.select = function(choices, _, on_choice)
+        select_calls = select_calls + 1
+        on_choice(choices[1]) -- allow_session
+      end
+      local done2, err2 = false, nil
+      postoffice.run(function(_, err)
+        err2 = err
+        done2 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done2
+      end, 10))
+      assert.is_nil(err2)
+      assert.equals(2, select_calls)
+      assert.is_nil(h.read_file(captured_file):find("--disable-scripts", 1, true))
+
+      -- 2nd run uses cached trust without prompting again
+      h.write_file(captured_file, "")
+      local done3, err3 = false, nil
+      postoffice.run(function(_, err)
+        err3 = err
+        done3 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done3
+      end, 10))
+      assert.is_nil(err3)
+      assert.equals(2, select_calls)
+      assert.is_nil(h.read_file(captured_file):find("--disable-scripts", 1, true))
+
+      -- 4. Reset trust and test deny_session
+      h.reset_postoffice_state()
+      config.setup({ cli_path = mock_cli })
+      h.write_file(captured_file, "")
+      vim.ui.select = function(choices, _, on_choice)
+        select_calls = select_calls + 1
+        on_choice(choices[4]) -- deny_session
+      end
+      local done4, err4 = false, nil
+      postoffice.run(function(_, err)
+        err4 = err
+        done4 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done4
+      end, 10))
+      assert.is_nil(err4)
+      assert.equals(3, select_calls)
+      assert.contains("--disable-scripts", h.read_file(captured_file))
+
+      -- 2nd run uses cached deny without prompting
+      h.write_file(captured_file, "")
+      local done5, err5 = false, nil
+      postoffice.run(function(_, err)
+        err5 = err
+        done5 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done5
+      end, 10))
+      assert.is_nil(err5)
+      assert.equals(3, select_calls)
+      assert.contains("--disable-scripts", h.read_file(captured_file))
+
+      -- 5. scripts.enabled = false / true and allow_external_files = true across run and copy_curl
+      h.write_file(captured_file, "")
+      config.setup({
+        cli_path = mock_cli,
+        allow_external_files = true,
+        scripts = { enabled = false },
+      })
+      local done6, err6 = false, nil
+      postoffice.run(function(_, err)
+        err6 = err
+        done6 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done6
+      end, 10))
+      assert.is_nil(err6)
+      local args6 = h.read_file(captured_file)
+      assert.contains("--disable-scripts", args6)
+      assert.contains("--allow-external-files", args6)
+
+      h.write_file(captured_file, "")
+      config.setup({
+        cli_path = mock_cli,
+        allow_external_files = true,
+        scripts = { enabled = true },
+      })
+      local done7, err7 = false, nil
+      postoffice.run(function(_, err)
+        err7 = err
+        done7 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done7
+      end, 10))
+      assert.is_nil(err7)
+      local done8, err8 = false, nil
+      curl.copy(scripted_buf, false, function(_, err)
+        err8 = err
+        done8 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done8
+      end, 10))
+      assert.is_nil(err8)
+      local args78 = h.read_file(captured_file)
+      assert.is_nil(args78:find("--disable-scripts", 1, true))
+      local _, ext_count = args78:gsub("%-%-allow%-external%-files", "")
+      assert.equals(2, ext_count)
+    end)
+
+    vim.ui.select = orig_ui_select
+    treesitter.get_request_index = orig_get_request_index
+    for _, b in ipairs(created_bufs) do
+      h.delete_buf(b)
+    end
     assert.is_true(ok_exec, exec_err)
   end)
 end)

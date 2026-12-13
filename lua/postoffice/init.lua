@@ -12,7 +12,22 @@ local treesitter = require("postoffice.treesitter")
 
 local M = {
   _run_seq = 0,
+  _script_trust = {},
 }
+
+---@param toml_text string
+---@return boolean
+local function buffer_has_scripts(toml_text)
+  for line in toml_text:gmatch("[^\r\n]+") do
+    local trimmed = line:match("^%s*(.-)%s*$")
+    if trimmed ~= "" and not vim.startswith(trimmed, "#") then
+      if trimmed:match("^%[.*%.scripts%]$") or trimmed:match("^scripts%.[%w_]+%s*=") then
+        return true
+      end
+    end
+  end
+  return false
+end
 
 ---@param opts? table
 function M.setup(opts)
@@ -75,6 +90,10 @@ function M.run(on_done)
 
   if config.options.allow_collection_insecure then
     table.insert(args, "--allow-collection-insecure")
+  end
+
+  if config.options.allow_external_files then
+    table.insert(args, "--allow-external-files")
   end
 
   local rb_cfg = type(config.options.response_body) == "table" and config.options.response_body or {}
@@ -160,46 +179,116 @@ function M.run(on_done)
     }
   end
 
-  M._run_seq = (M._run_seq or 0) + 1
-  local seq = M._run_seq
+  local function execute_run(disable_scripts)
+    local run_args = vim.deepcopy(args)
+    if disable_scripts then
+      table.insert(run_args, "--disable-scripts")
+    end
 
-  response.show_loading()
+    M._run_seq = (M._run_seq or 0) + 1
+    local seq = M._run_seq
 
-  cli.run_async(args, toml_text, function(stdout, err)
-    if seq ~= M._run_seq then
+    response.show_loading()
+
+    cli.run_async(run_args, toml_text, function(stdout, err)
+      if seq ~= M._run_seq then
+        if on_done then
+          on_done(nil, "後続のリクエストにより上書きされました")
+        end
+        return
+      end
+
+      if err or not stdout then
+        local msg = "HTTP リクエストの実行に失敗しました: " .. (err or "unknown error")
+        vim.notify(msg, vim.log.levels.ERROR)
+        if on_done then
+          on_done(nil, msg)
+        end
+        return
+      end
+
+      local ok, data = pcall(vim.json.decode, stdout)
+      if not ok or type(data) ~= "table" then
+        local msg = "CLI レスポンスの JSON パースに失敗しました"
+        vim.notify(msg, vim.log.levels.ERROR)
+        if on_done then
+          on_done(nil, msg)
+        end
+        return
+      end
+
+      if type(data.warnings) == "table" and #data.warnings > 0 then
+        vim.notify(table.concat(data.warnings, "\n"), vim.log.levels.WARN)
+      end
+
+      saved_responses.set_last_context(run_ctx)
+      response.show(data)
       if on_done then
-        on_done(nil, "後続のリクエストにより上書きされました")
+        on_done(data, nil)
+      end
+    end)
+  end
+
+  local scripts_cfg = type(config.options.scripts) == "table" and config.options.scripts or {}
+  local mode = scripts_cfg.enabled
+  if mode == nil then
+    mode = "ask"
+  end
+
+  if mode == true then
+    execute_run(false)
+    return
+  end
+  if mode == false then
+    execute_run(true)
+    return
+  end
+
+  -- mode == "ask"
+  if not buffer_has_scripts(toml_text) then
+    execute_run(true)
+    return
+  end
+
+  local trust_key = source_path or ("buf:" .. tostring(bufnr))
+  local cached_trust = M._script_trust[trust_key]
+  if cached_trust == true then
+    execute_run(false)
+    return
+  end
+  if cached_trust == false then
+    execute_run(true)
+    return
+  end
+
+  local choices = {
+    { id = "allow_session", label = "スクリプト実行を許可（このセッション中は記憶）" },
+    { id = "allow_once", label = "今回のみスクリプト実行を許可" },
+    { id = "deny_once", label = "スクリプトを無効にして実行" },
+    { id = "deny_session", label = "スクリプトを無効にして実行（このセッション中は記憶）" },
+  }
+  vim.ui.select(choices, {
+    prompt = "このコレクションには prerequest/test スクリプトが含まれています。実行を許可しますか？",
+    format_item = function(item)
+      return item.label
+    end,
+  }, function(choice)
+    if not choice then
+      if on_done then
+        on_done(nil, "キャンセルされました")
       end
       return
     end
-
-    if err or not stdout then
-      local msg = "HTTP リクエストの実行に失敗しました: " .. (err or "unknown error")
-      vim.notify(msg, vim.log.levels.ERROR)
-      if on_done then
-        on_done(nil, msg)
-      end
-      return
-    end
-
-    local ok, data = pcall(vim.json.decode, stdout)
-    if not ok or type(data) ~= "table" then
-      local msg = "CLI レスポンスの JSON パースに失敗しました"
-      vim.notify(msg, vim.log.levels.ERROR)
-      if on_done then
-        on_done(nil, msg)
-      end
-      return
-    end
-
-    if type(data.warnings) == "table" and #data.warnings > 0 then
-      vim.notify(table.concat(data.warnings, "\n"), vim.log.levels.WARN)
-    end
-
-    saved_responses.set_last_context(run_ctx)
-    response.show(data)
-    if on_done then
-      on_done(data, nil)
+    if choice.id == "allow_session" then
+      M._script_trust[trust_key] = true
+      execute_run(false)
+    elseif choice.id == "allow_once" then
+      execute_run(false)
+    elseif choice.id == "deny_once" then
+      execute_run(true)
+    else
+      M._script_trust[trust_key] = false
+      execute_run(true)
     end
   end)
 end
