@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/postman"
@@ -287,5 +288,41 @@ func TestSecretMetadataPreservedAcrossSaveAndReloadAfterUnset(t *testing.T) {
 	}
 	if masked := r2.Mask("Authorization: Bearer reloaded-secret-val"); masked != "Authorization: Bearer ********" {
 		t.Fatalf("secret set after reload was not masked: %q", masked)
+	}
+}
+
+func TestEmptySecretAndRFC3986Variants(t *testing.T) {
+	env := &postman.Environment{
+		Values: []postman.EnvVar{
+			{Key: "empty_sec", Value: "", Type: "secret", Enabled: true},
+			{Key: "rfc_sec", Value: "a b+c", Type: "secret", Enabled: true},
+		},
+	}
+	r := NewResolver(nil, nil, nil, env)
+
+	// 空のシークレット変数を展開しても、非シークレット接頭辞が誤マスクされないこと
+	expandedEmpty, usedEmpty := r.Expand("prefix-{{empty_sec}}")
+	if !usedEmpty || expandedEmpty != "prefix-" {
+		t.Fatalf("expected usedSecret=true and \"prefix-\" for empty secret, got (%q, %v)", expandedEmpty, usedEmpty)
+	}
+	pathResult := r.ExpandURLPathVars("https://example.com/:p", map[string]string{"p": "prefix-{{empty_sec}}"})
+	if got := r.Mask(pathResult); got != "https://example.com/prefix-" {
+		t.Fatalf("empty secret should not cause non-secret prefix masking, got %q", got)
+	}
+
+	// 空白と予約文字の両方を含むシークレットについて QueryEscape / RFC3986(%20) / PathEscape がすべてマスクされること
+	if _, used := r.Expand("{{rfc_sec}}"); !used {
+		t.Fatal("expected used=true for non-empty secret")
+	}
+	for _, sample := range []string{
+		"raw=a b+c",
+		"query=a+b%2Bc",
+		"rfc3986=a%20b%2Bc",
+		"path=a%20b+c",
+	} {
+		masked := r.Mask(sample)
+		if strings.Contains(masked, "b") || !strings.HasSuffix(masked, "=********") {
+			t.Fatalf("expected all encoded forms masked for %q, got %q", sample, masked)
+		}
 	}
 }

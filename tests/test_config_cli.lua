@@ -1072,4 +1072,86 @@ exit 2
     end
     assert.is_true(ok_exec, exec_err)
   end)
+
+  ctx.it("curl.copy preserves + and \" registers and notifies :PostofficeCopyCurl! hint when unmasked", function()
+    local curl = require("postoffice.curl")
+    local treesitter = require("postoffice.treesitter")
+    local orig_get_request_index = treesitter.get_request_index
+    local orig_setreg = vim.fn.setreg
+
+    local mock_cli = h.write_mock_script(
+      tmp_dir,
+      "curl-notify-cli",
+      [[#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = "--mask-secrets" ]; then
+    printf "curl -g -H 'Authorization: Bearer ********' 'https://example.com'\n"
+    exit 0
+  fi
+done
+printf "curl -g -H 'Authorization: Bearer raw-tok' 'https://example.com'\n"
+]]
+    )
+    config.setup({ cli_path = mock_cli })
+
+    local toml_file = tmp_dir .. "/curl-copy-msg.toml"
+    h.write_file(toml_file, '[[request]]\nmethod = "GET"\nurl = "https://example.com"\n')
+    vim.cmd.edit(vim.fn.fnameescape(toml_file))
+    local bufnr = vim.api.nvim_get_current_buf()
+
+    local notifications = {}
+    vim.notify = function(msg, level)
+      table.insert(notifications, { msg = msg, level = level })
+    end
+    local reg_writes = {}
+    vim.fn.setreg = function(reg, val)
+      table.insert(reg_writes, { reg = reg, val = val })
+    end
+    treesitter.get_request_index = function()
+      return 0, nil
+    end
+
+    local ok, test_err = pcall(function()
+      -- 非マスク (:PostofficeCopyCurl): + と " 両方へ書き込み、:PostofficeCopyCurl! を案内
+      local done1, out1, err1 = false, nil, nil
+      curl.copy(bufnr, false, function(cmd, err)
+        out1 = cmd
+        err1 = err
+        done1 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done1
+      end, 10))
+      assert.is_nil(err1)
+      assert.contains("Bearer raw-tok", out1)
+      assert.equals(2, #reg_writes)
+      assert.equals("+", reg_writes[1].reg)
+      assert.equals('"', reg_writes[2].reg)
+      assert.contains(":PostofficeCopyCurl!", notifications[1].msg)
+
+      -- マスク済み (:PostofficeCopyCurl!): secret マスク済み通知
+      reg_writes = {}
+      notifications = {}
+      local done2, out2, err2 = false, nil, nil
+      curl.copy(bufnr, true, function(cmd, err)
+        out2 = cmd
+        err2 = err
+        done2 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done2
+      end, 10))
+      assert.is_nil(err2)
+      assert.contains("********", out2)
+      assert.equals(2, #reg_writes)
+      assert.contains("secret マスク済み", notifications[1].msg)
+    end)
+
+    vim.fn.setreg = orig_setreg
+    treesitter.get_request_index = orig_get_request_index
+    h.delete_buf(bufnr)
+    if not ok then
+      error(test_err, 0)
+    end
+  end)
 end)

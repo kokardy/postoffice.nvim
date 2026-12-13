@@ -373,16 +373,18 @@ func TestSaveMasksSensitiveHeadersAndEmitsWarning(t *testing.T) {
 			{Key: "Content-Type", Value: "application/json"},
 			{Key: "Set-Cookie", Value: "session=super-secret-cookie; HttpOnly"},
 			{Key: "X-Auth-Token", Value: "resp-auth-tok"},
+			{Key: "x-access-token", Value: "resp-access-tok"},
 		},
 		Body: `{"ok":true}`,
 		Request: httpexec.RequestSummary{
 			Method: "GET",
 			URL:    "https://example.com/auth",
 			Headers: []httpexec.KV{
-				{Key: "Authorization", Value: "Bearer raw-secret-jwt"},
+				{Key: "authorization", Value: "Bearer raw-secret-jwt"},
 				{Key: "Proxy-Authorization", Value: "Basic dXNlcjpwYXNz"},
 				{Key: "Cookie", Value: "sid=secret-sid"},
 				{Key: "X-API-Key", Value: "secret-api-key"},
+				{Key: "api-key", Value: "legacy-api-key"},
 				{Key: "X-Request-Id", Value: "req-123"},
 			},
 		},
@@ -391,7 +393,7 @@ func TestSaveMasksSensitiveHeadersAndEmitsWarning(t *testing.T) {
 		t.Fatalf("Save failed: %v", err)
 	}
 
-	if len(saved.Warnings) == 0 || !strings.Contains(saved.Warnings[0], "Authorization") || !strings.Contains(saved.Warnings[0], "Set-Cookie") {
+	if len(saved.Warnings) == 0 || !strings.Contains(saved.Warnings[0], "Authorization") || !strings.Contains(saved.Warnings[0], "Set-Cookie") || !strings.Contains(saved.Warnings[0], "Api-Key") || !strings.Contains(saved.Warnings[0], "X-Access-Token") {
 		t.Fatalf("expected warning mentioning masked sensitive headers, got: %v", saved.Warnings)
 	}
 
@@ -400,7 +402,7 @@ func TestSaveMasksSensitiveHeadersAndEmitsWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	rawText := string(rawBytes)
-	for _, secret := range []string{"super-secret-cookie", "resp-auth-tok", "raw-secret-jwt", "dXNlcjpwYXNz", "secret-sid", "secret-api-key"} {
+	for _, secret := range []string{"super-secret-cookie", "resp-auth-tok", "resp-access-tok", "raw-secret-jwt", "dXNlcjpwYXNz", "secret-sid", "secret-api-key", "legacy-api-key"} {
 		if strings.Contains(rawText, secret) {
 			t.Fatalf("sensitive header value %q leaked into saved collection.json:\n%s", secret, rawText)
 		}
@@ -409,7 +411,13 @@ func TestSaveMasksSensitiveHeadersAndEmitsWarning(t *testing.T) {
 		t.Fatalf("expected non-sensitive headers preserved in collection.json:\n%s", rawText)
 	}
 
-	// すでにマスク済みのヘッダを再保存した場合は警告を出さないこと
+	// すでにマスク済みのヘッダ（各種認証スキーム含む）を再保存した場合はそのまま保持され警告を出さないこと
+	digestMasked := `Digest username="alice", realm="r", nonce="n", uri="/", response="********"`
+	awsMasked := `AWS4-HMAC-SHA256 Credential=AKIA/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=********`
+	oauthMasked := `OAuth oauth_consumer_key="ck", oauth_signature="********"`
+	hawkMasked := `Hawk id="dh37fgj492je", ts="1353832234", nonce="j4h3g2", mac="********"`
+	egMasked := `EG1-HMAC-SHA256 client_token=ct;access_token=at;timestamp=t;nonce=n;signature=********`
+
 	savedAlreadyMasked, err := Save(colPath, 0, "req-sec", SaveInput{
 		Name:       "AlreadyMasked",
 		StatusCode: 200,
@@ -418,6 +426,13 @@ func TestSaveMasksSensitiveHeadersAndEmitsWarning(t *testing.T) {
 			URL:    "https://example.com/auth",
 			Headers: []httpexec.KV{
 				{Key: "Authorization", Value: "Bearer ********"},
+				{Key: "Authorization", Value: "NTLM ********"},
+				{Key: "Authorization", Value: "CustomToken ********"},
+				{Key: "Authorization", Value: digestMasked},
+				{Key: "Authorization", Value: awsMasked},
+				{Key: "Authorization", Value: oauthMasked},
+				{Key: "Authorization", Value: hawkMasked},
+				{Key: "Authorization", Value: egMasked},
 				{Key: "X-API-Key", Value: "********"},
 			},
 		},
@@ -427,5 +442,10 @@ func TestSaveMasksSensitiveHeadersAndEmitsWarning(t *testing.T) {
 	}
 	if len(savedAlreadyMasked.Warnings) != 0 {
 		t.Fatalf("expected no warning when sensitive headers are already masked, got: %v", savedAlreadyMasked.Warnings)
+	}
+	for i, wantVal := range []string{"Bearer ********", "NTLM ********", "CustomToken ********", digestMasked, awsMasked, oauthMasked, hawkMasked, egMasked, "********"} {
+		if savedAlreadyMasked.Request.Headers[i].Value != wantVal {
+			t.Fatalf("header[%d] should remain intact: got %q, want %q", i, savedAlreadyMasked.Request.Headers[i].Value, wantVal)
+		}
 	}
 }

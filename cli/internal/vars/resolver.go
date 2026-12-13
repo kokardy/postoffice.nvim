@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -436,13 +437,22 @@ func (r *Resolver) ExpandURLPathVars(rawURL string, pathVars map[string]string) 
 			return m
 		}
 		expandedVal, usedSec := r.Expand(val)
-		if usedSec {
+		if usedSec && r.Mask(expandedVal) != expandedVal {
 			r.registerSecretValue(expandedVal)
 		}
 		return lead + expandedVal
 	})
 
 	return prefix + replacedPath + suffix
+}
+
+func (r *Resolver) addQuotedVariant(val string) {
+	if quoted := strconv.Quote(val); len(quoted) >= 2 {
+		inner := quoted[1 : len(quoted)-1]
+		if inner != "" && inner != val {
+			r.secrets[inner] = struct{}{}
+		}
+	}
 }
 
 func (r *Resolver) registerSecretValue(val string) {
@@ -452,15 +462,23 @@ func (r *Resolver) registerSecretValue(val string) {
 	r.secrets[val] = struct{}{}
 	if q := url.QueryEscape(val); q != "" && q != val {
 		r.secrets[q] = struct{}{}
+		if rfc3986 := strings.ReplaceAll(q, "+", "%20"); rfc3986 != "" && rfc3986 != val && rfc3986 != q {
+			r.secrets[rfc3986] = struct{}{}
+		}
 	}
 	if p := url.PathEscape(val); p != "" && p != val {
 		r.secrets[p] = struct{}{}
 	}
+	r.addQuotedVariant(val)
 }
 
 // AddSecret は実行中に派生した機密文字列（認証ヘッダ値など）をマスク対象に追加登録する。
 func (r *Resolver) AddSecret(val string) {
-	r.registerSecretValue(val)
+	if val == "" {
+		return
+	}
+	r.secrets[val] = struct{}{}
+	r.addQuotedVariant(val)
 }
 
 // Mask は登録された機密値をすべて ******** に置換する。

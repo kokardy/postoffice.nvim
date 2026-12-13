@@ -374,11 +374,17 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		ev, vSec := resolver.Expand(q.Value)
 		qKeyEsc := url.QueryEscape(ek)
 		qValEsc := url.QueryEscape(ev)
-		if kSec {
+		if kSec && resolver.Mask(ek) != ek {
 			resolver.AddSecret(qKeyEsc)
+			if rfc := strings.ReplaceAll(qKeyEsc, "+", "%20"); rfc != qKeyEsc {
+				resolver.AddSecret(rfc)
+			}
 		}
-		if vSec {
+		if vSec && resolver.Mask(ev) != ev {
 			resolver.AddSecret(qValEsc)
+			if rfc := strings.ReplaceAll(qValEsc, "+", "%20"); rfc != qValEsc {
+				resolver.AddSecret(rfc)
+			}
 		}
 		extraQuery = append(extraQuery, qKeyEsc+"="+qValEsc)
 	}
@@ -454,11 +460,19 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 					}
 					uk, kSec := resolver.Expand(u.Key)
 					uv, vSec := resolver.Expand(u.Value)
-					if kSec {
-						resolver.AddSecret(url.QueryEscape(uk))
+					if kSec && resolver.Mask(uk) != uk {
+						qKeyEsc := url.QueryEscape(uk)
+						resolver.AddSecret(qKeyEsc)
+						if rfc := strings.ReplaceAll(qKeyEsc, "+", "%20"); rfc != qKeyEsc {
+							resolver.AddSecret(rfc)
+						}
 					}
-					if vSec {
-						resolver.AddSecret(url.QueryEscape(uv))
+					if vSec && resolver.Mask(uv) != uv {
+						qValEsc := url.QueryEscape(uv)
+						resolver.AddSecret(qValEsc)
+						if rfc := strings.ReplaceAll(qValEsc, "+", "%20"); rfc != qValEsc {
+							resolver.AddSecret(rfc)
+						}
 					}
 					out.URLEncoded = append(out.URLEncoded, KV{Key: uk, Value: uv})
 				}
@@ -2203,12 +2217,20 @@ func isRedirectStatus(code int) bool {
 	}
 }
 
+type maskedError struct {
+	msg string
+	err error
+}
+
+func (e *maskedError) Error() string { return e.msg }
+func (e *maskedError) Unwrap() error { return e.err }
+
 func maskResolverError(r *vars.Resolver, err error) error {
 	if err == nil || r == nil {
 		return err
 	}
 	if masked := r.Mask(err.Error()); masked != err.Error() {
-		return errors.New(masked)
+		return &maskedError{msg: masked, err: err}
 	}
 	return err
 }

@@ -222,6 +222,31 @@ func isSensitiveHeaderKey(key string) bool {
 	}
 }
 
+func isAlreadyMaskedAuthValue(trimmed string) bool {
+	if sp := strings.IndexByte(trimmed, ' '); sp > 0 && sp < len(trimmed)-1 {
+		scheme := trimmed[:sp]
+		rest := strings.TrimSpace(trimmed[sp+1:])
+		if rest == "********" && !strings.ContainsAny(scheme, "=\t") {
+			return true
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.HasPrefix(lower, "digest "):
+		return strings.Contains(lower, `response="********"`)
+	case strings.HasPrefix(lower, "aws4-hmac-sha256 "):
+		return strings.Contains(lower, "signature=********")
+	case strings.HasPrefix(lower, "oauth "):
+		return strings.Contains(lower, `oauth_signature="********"`)
+	case strings.HasPrefix(lower, "hawk "):
+		return strings.Contains(lower, `mac="********"`)
+	case strings.HasPrefix(lower, "eg1-hmac-sha256 "):
+		return strings.Contains(lower, "signature=********")
+	default:
+		return false
+	}
+}
+
 func sanitizeSensitiveHeaderValue(key, val string) (string, bool) {
 	if !isSensitiveHeaderKey(key) {
 		return val, false
@@ -230,7 +255,8 @@ func sanitizeSensitiveHeaderValue(key, val string) (string, bool) {
 	if trimmed == "" || trimmed == "********" {
 		return val, false
 	}
-	if strings.EqualFold(trimmed, "bearer ********") || strings.EqualFold(trimmed, "basic ********") {
+	lowerKey := strings.ToLower(strings.TrimSpace(key))
+	if (lowerKey == "authorization" || lowerKey == "proxy-authorization") && isAlreadyMaskedAuthValue(trimmed) {
 		return val, false
 	}
 	return "********", true

@@ -152,7 +152,7 @@ vim.keymap.set("n", "<leader>po", "<cmd>PostofficeOpen<CR>", { desc = "Postoffic
 | `:PostofficeRun` | Execute the `[[request]]` at the cursor position asynchronously and display the response |
 | `:PostofficeEnv` | Open `vim.ui.select` to switch or clear the active `*.postman_environment.json` |
 | `:PostofficeCopyCurl` | Copy the request under cursor as a runnable `curl` command to registers (`+` and `"`) |
-| `:PostofficeCopyCurl!` | Copy the `curl` command with `type: "secret"` variables masked as `********` |
+| `:PostofficeCopyCurl!` | Copy the `curl` command with sensitive values and `type: "secret"` variables masked as `********` |
 | `:PostofficeResponse` | Toggle the latest response split window |
 
 ## Transparent Editing (`postoffice://`)
@@ -250,11 +250,12 @@ Disabled entries (`enabled: false`) are skipped during resolution, so disabling 
 
 ### Secret Protection (`type: "secret"`)
 
-Variables marked with `"type": "secret"` in Environment or Globals JSON are tracked as sensitive values:
+Variables marked with `"type": "secret"` in Environment or Globals JSON, as well as authentication credentials (`bearer`, `basic`, `apikey`, and `oauth2` tokens), are tracked as sensitive values:
 
-- **Response Window**: Secret values (and derived auth header values such as `Basic ...` or `Bearer ...`) are masked by literal matching as `********` in both the `Request` and `Verbose` views.
+- **Response Window & Error Output**: Secret values (including URL/path-encoded forms and derived auth header values such as `Basic ...`, `Bearer ...`, `Digest ...`, or `AWS4-HMAC-SHA256 ...`) are masked as `********` across `Request`, `Verbose`, and CLI error messages.
 - **`:PostofficeCopyCurl`**: Generates a directly runnable `curl` command with expanded values and copies it to registers `+` and `"`.
-- **`:PostofficeCopyCurl!`**: Passes `--mask-secrets` to mask literal secret values (and derived auth header values) as `********` before copying to registers `+` and `"`. Note that URL-encoded secret values (for example, `a+b` encoded as `a%2Bb` in query parameters or form bodies) can survive literal-string masking and remain visible in URLs or `curl` output, so inspect and redact encoded values manually before sharing.
+- **`:PostofficeCopyCurl!`**: Passes `--mask-secrets` to mask literal, URL/form-encoded, and authentication credential secrets as `********` before copying to registers `+` and `"`.
+- **`:PostofficeSaveResponse`**: Automatically masks sensitive request/response headers (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, `API-Key`, `X-Auth-Token`, `X-Access-Token`) as `********` and warns before writing to `collection.json` (remember to review response bodies manually before committing saved responses).
 
 ## Response Window
 
