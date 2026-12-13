@@ -9,10 +9,28 @@ import (
 	"strings"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/httpexec"
+	"github.com/kokardy/postoffice.nvim/cli/internal/vars"
 )
 
+type curlMaskedError struct {
+	msg string
+	err error
+}
+
+func (e *curlMaskedError) Error() string { return e.msg }
+func (e *curlMaskedError) Unwrap() error { return e.err }
+
 // Generate は TOML テキストと指定インデックスからシェルエスケープ済みの curl コマンド文字列を生成する。
-func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string, error) {
+func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out string, retErr error) {
+	var resolver *vars.Resolver
+	defer func() {
+		if retErr != nil && resolver != nil {
+			if masked := resolver.Mask(retErr.Error()); masked != retErr.Error() {
+				retErr = &curlMaskedError{msg: masked, err: retErr}
+			}
+		}
+	}()
+
 	shellKind, err := resolveShell(opts.CurlShell)
 	if err != nil {
 		return "", err
@@ -27,7 +45,14 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 	if err != nil {
 		return "", err
 	}
+	resolver = resolved.Resolver
 
+	alwaysMask := func(s string) string {
+		if resolved.Resolver == nil {
+			return s
+		}
+		return resolved.Resolver.Mask(s)
+	}
 	mask := func(s string) string {
 		if !maskSecrets || resolved.Resolver == nil {
 			return s
@@ -69,7 +94,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 		method = "GET"
 	}
 	if !isValidHTTPToken(method) {
-		return "", fmt.Errorf("不正な HTTP メソッドのため curl コマンドを生成できません: %q", method)
+		return "", fmt.Errorf("不正な HTTP メソッドのため curl コマンドを生成できません: %q", alwaysMask(method))
 	}
 	if method != "GET" || resolved.BodyMode != "" {
 		parts = append(parts, "-X "+quote(method))
@@ -84,7 +109,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 			}
 			canon := textproto.CanonicalMIMEHeaderKey(k)
 			if !isValidHTTPToken(canon) {
-				return "", fmt.Errorf("不正なシステムヘッダ名のため curl コマンドを生成できません: %q", k)
+				return "", fmt.Errorf("不正なシステムヘッダ名のため curl コマンドを生成できません: %q", alwaysMask(k))
 			}
 			dshDisabled[canon] = true
 			if resolved.ExplicitHeaderKeys != nil && resolved.ExplicitHeaderKeys[canon] {
@@ -152,15 +177,15 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 	hasCT := false
 	for _, h := range resolved.Headers {
 		if !isValidHTTPToken(h.Key) {
-			return "", fmt.Errorf("不正なヘッダ名のため curl コマンドを生成できません: %q", h.Key)
+			return "", fmt.Errorf("不正なヘッダ名のため curl コマンドを生成できません: %q", alwaysMask(h.Key))
 		}
 		if hasForbiddenControl(h.Value, true, false) {
-			return "", fmt.Errorf("ヘッダ値 (%s) に不正な制御文字または改行が含まれています", h.Key)
+			return "", fmt.Errorf("ヘッダ値 (%s) に不正な制御文字または改行が含まれています", alwaysMask(h.Key))
 		}
 		keyOut := mask(h.Key)
 		valOut := mask(h.Value)
 		if !isValidHTTPToken(keyOut) || hasForbiddenControl(valOut, true, false) {
-			return "", fmt.Errorf("マスク後ヘッダ (%s) が不正です", h.Key)
+			return "", fmt.Errorf("マスク後ヘッダ (%s) が不正です", alwaysMask(h.Key))
 		}
 		if strings.EqualFold(h.Key, "Content-Type") {
 			hasCT = true
@@ -218,29 +243,29 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 		} else {
 			for _, fd := range resolved.FormParts {
 				if fd.Key == "" || strings.ContainsAny(fd.Key, "=;\"") || hasForbiddenControl(fd.Key, false, false) {
-					return "", fmt.Errorf("formdata のキー名が不正です: %q", fd.Key)
+					return "", fmt.Errorf("formdata のキー名が不正です: %q", alwaysMask(fd.Key))
 				}
 				keyOut := mask(fd.Key)
 				if keyOut == "" || strings.ContainsAny(keyOut, "=;\"") || hasForbiddenControl(keyOut, false, false) {
-					return "", fmt.Errorf("formdata のキー名が不正です: %q", fd.Key)
+					return "", fmt.Errorf("formdata のキー名が不正です: %q", alwaysMask(fd.Key))
 				}
 				ctOut := ""
 				if fd.ContentType != "" {
 					if strings.ContainsAny(fd.ContentType, ";\",") || hasForbiddenControl(fd.ContentType, false, false) {
-						return "", fmt.Errorf("formdata の Content-Type が不正です: %q", fd.ContentType)
+						return "", fmt.Errorf("formdata の Content-Type が不正です: %q", alwaysMask(fd.ContentType))
 					}
 					ctOut = mask(fd.ContentType)
 					if strings.ContainsAny(ctOut, ";\",") || hasForbiddenControl(ctOut, false, false) {
-						return "", fmt.Errorf("formdata の Content-Type が不正です: %q", fd.ContentType)
+						return "", fmt.Errorf("formdata の Content-Type が不正です: %q", alwaysMask(fd.ContentType))
 					}
 				}
 				if fd.FilePath != "" {
 					if hasForbiddenControl(fd.FilePath, false, false) || strings.ContainsAny(fd.FilePath, ";\",") {
-						return "", fmt.Errorf("formdata のファイルパスに使用できない文字が含まれています: %q", fd.FilePath)
+						return "", fmt.Errorf("formdata のファイルパスに使用できない文字が含まれています: %q", alwaysMask(fd.FilePath))
 					}
 					fileOut := mask(fd.FilePath)
 					if hasForbiddenControl(fileOut, false, false) || strings.ContainsAny(fileOut, ";\",") {
-						return "", fmt.Errorf("formdata のファイルパスに使用できない文字が含まれています: %q", fd.FilePath)
+						return "", fmt.Errorf("formdata のファイルパスに使用できない文字が含まれています: %q", alwaysMask(fd.FilePath))
 					}
 					val := fmt.Sprintf("%s=@%s", keyOut, fileOut)
 					if ctOut != "" {
@@ -275,7 +300,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 		parts = append(parts, "--data-binary "+quote("@"+fileOut))
 	}
 
-	if err := validateURL(resolved.URL); err != nil {
+	if err := validateURL(resolved.URL, alwaysMask); err != nil {
 		return "", err
 	}
 	maskedURL := mask(resolved.URL)
@@ -315,12 +340,15 @@ func resolveShell(shell string) (string, error) {
 	}
 }
 
-func validateURL(rawURL string) error {
+func validateURL(rawURL string, mask func(string) string) error {
+	if mask == nil {
+		mask = func(s string) string { return s }
+	}
 	if rawURL == "" {
 		return fmt.Errorf("URL が空です")
 	}
 	if strings.HasPrefix(rawURL, "-") {
-		return fmt.Errorf("'-' で始まる URL は拒否されました: %q", rawURL)
+		return fmt.Errorf("'-' で始まる URL は拒否されました: %q", mask(rawURL))
 	}
 	if hasForbiddenControl(rawURL, false, false) || strings.ContainsAny(rawURL, " \t") {
 		return fmt.Errorf("URL に不正な空白・制御文字または改行が含まれています")
@@ -331,10 +359,10 @@ func validateURL(rawURL string) error {
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return fmt.Errorf("http / https 以外の URL スキームはサポートされていません: %q", u.Scheme)
+		return fmt.Errorf("http / https 以外の URL スキームはサポートされていません: %q", mask(u.Scheme))
 	}
 	if u.Hostname() == "" {
-		return fmt.Errorf("URL にホスト名が含まれていません: %q", rawURL)
+		return fmt.Errorf("URL にホスト名が含まれていません: %q", mask(rawURL))
 	}
 	return nil
 }

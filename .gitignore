@@ -22,6 +22,7 @@ doc/tags
 .env
 .env.*
 *.postman_environment.local.json
+*.postman_globals.local.json
 
 # Build artifacts
 bin/

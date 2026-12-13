@@ -610,6 +610,18 @@ function M.save_latest(_bufnr, name)
     end
 
     vim.notify("レスポンスを保存しました: " .. trimmed, vim.log.levels.INFO)
+    local ok_dec, decoded = pcall(vim.json.decode, stdout)
+    if ok_dec and type(decoded) == "table" and type(decoded.warnings) == "table" and #decoded.warnings > 0 then
+      local msgs = {}
+      for _, w in ipairs(decoded.warnings) do
+        if type(w) == "string" and w ~= "" then
+          table.insert(msgs, w)
+        end
+      end
+      if #msgs > 0 then
+        vim.notify(table.concat(msgs, "\n"), vim.log.levels.WARN)
+      end
+    end
   end
 
   if type(name) == "string" and vim.trim(name) ~= "" then

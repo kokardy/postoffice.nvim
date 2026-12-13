@@ -433,4 +433,47 @@ printf '{"id":"saved-1","name":"My Snapshot"}\n'
     local decoded = vim.json.decode(recorded.stdin)
     assert.equals("orig-body", decoded.body)
   end)
+
+  ctx.it("save_latest emits warning notification when CLI returns warnings", function()
+    local cli = require("postoffice.cli")
+    local orig_run_sync = cli.run_sync
+    local notifications = {}
+    vim.notify = function(msg, level)
+      table.insert(notifications, { msg = msg, level = level })
+    end
+
+    local col_path = tmp_dir .. "/warn.postman_collection.json"
+    h.write_file(col_path, "{}\n")
+    local buf = make_buf({
+      "[[request]]",
+      'id = "warn-req"',
+      'url = "https://example.com/warn"',
+    }, col_path)
+
+    cli.run_sync = function()
+      return '{"id":"saved-1","warnings":["機密ヘッダ (Authorization) を自動マスクして保存しました"]}', nil
+    end
+
+    response.show({
+      status_code = 200,
+      status_text = "200 OK",
+      body = "ok",
+      headers = {},
+      request = { method = "GET", url = "https://example.com/warn", headers = {} },
+    })
+    saved_responses.set_last_context({
+      source_path = col_path,
+      req_idx = 0,
+      req_id = "warn-req",
+    })
+
+    saved_responses.save_latest(buf, "WarnCase")
+    cli.run_sync = orig_run_sync
+
+    assert.is_true(#notifications >= 2)
+    assert.contains("レスポンスを保存しました: WarnCase", notifications[1].msg)
+    assert.equals(vim.log.levels.INFO, notifications[1].level)
+    assert.contains("Authorization", notifications[2].msg)
+    assert.equals(vim.log.levels.WARN, notifications[2].level)
+  end)
 end)
