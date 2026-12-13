@@ -114,6 +114,8 @@ func runExec(args []string) {
 	timeoutMS := fs.Int("timeout", 30000, "timeout in milliseconds")
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
 	allowCollectionInsecure := fs.Bool("allow-collection-insecure", false, "allow collection strict_ssl=false to skip TLS verification")
+	allowExternalFiles := fs.Bool("allow-external-files", false, "allow file/formdata references outside base-dir")
+	disableScripts := fs.Bool("disable-scripts", false, "disable prerequest and test script execution")
 	maxInlineBodyBytes := fs.Int("max-inline-body-bytes", 262144, "max inline response body size in bytes (<=0 disables limit)")
 	maxResponseBodyBytes := fs.Int64("max-response-bytes", 52428800, "max total response body size in bytes (<=0 uses default 50MB)")
 	responseBodyDir := fs.String("response-body-dir", "", "directory to write large or binary response bodies")
@@ -170,6 +172,8 @@ func runExec(args []string) {
 		TimeoutMS:                   *timeoutMS,
 		Insecure:                    *insecure,
 		AllowCollectionInsecure:     *allowCollectionInsecure,
+		AllowExternalFiles:          *allowExternalFiles,
+		DisableScripts:              *disableScripts,
 		MaxInlineBodyBytes:          optMaxInline,
 		MaxResponseBodyBytes:        optMaxResponse,
 		ResponseBodyDir:             *responseBodyDir,
@@ -200,6 +204,8 @@ func runCurl(args []string) {
 	baseDir := fs.String("base-dir", "", "base directory for relative paths")
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
 	allowCollectionInsecure := fs.Bool("allow-collection-insecure", false, "allow collection strict_ssl=false to skip TLS verification")
+	allowExternalFiles := fs.Bool("allow-external-files", false, "allow file/formdata references outside base-dir")
+	allowSideEffects := fs.Bool("allow-side-effects", false, "allow prerequest scripts and OAuth2 network fetches during curl generation")
 	maskSecrets := fs.Bool("mask-secrets", false, "mask secret values")
 	if err := fs.Parse(args); err != nil {
 		exitErr("INVALID_ARGS", err.Error(), 1)
@@ -222,6 +228,8 @@ func runCurl(args []string) {
 		BaseDir:                 *baseDir,
 		Insecure:                *insecure,
 		AllowCollectionInsecure: *allowCollectionInsecure,
+		AllowExternalFiles:      *allowExternalFiles,
+		AllowCurlSideEffects:    *allowSideEffects,
 	}, *maskSecrets)
 	if err != nil {
 		exitErrFrom("CURL_ERROR", err, 2)

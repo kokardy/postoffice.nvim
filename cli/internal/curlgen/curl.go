@@ -12,6 +12,10 @@ import (
 // Generate は TOML テキストと指定インデックスからシェルエスケープ済みの curl コマンド文字列を生成する。
 func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string, error) {
 	opts.SkipBodyMaterialization = true
+	if !opts.AllowCurlSideEffects {
+		opts.DisableScripts = true
+		opts.DisableNetworkAuth = true
+	}
 	resolved, err := httpexec.ResolveRequest(tomlText, opts)
 	if err != nil {
 		return "", err

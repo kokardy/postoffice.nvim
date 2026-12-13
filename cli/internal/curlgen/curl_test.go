@@ -1,10 +1,14 @@
 package curlgen
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/httpexec"
@@ -396,7 +400,7 @@ nonce = "n1"
 	})
 
 	t.Run("lazy body skips reading file when auth does not require body", func(t *testing.T) {
-		tomlText := `
+		tomlAbs := `
 [[request]]
 method = "POST"
 url = "https://api.example.com/upload"
@@ -409,12 +413,41 @@ src = "/nonexistent/path/to/huge-file.bin"
 type = "bearer"
 token = "{{sec_val}}"
 `
-		out, err := Generate(tomlText, httpexec.Options{Index: 0, EnvPath: envPath}, true)
-		if err != nil {
-			t.Fatalf("expected curl Generate not to read file for bearer auth, got err: %v", err)
+		// デフォルトでは baseDir 外の絶対パスが拒否される
+		if _, err := Generate(tomlAbs, httpexec.Options{Index: 0, BaseDir: dir, EnvPath: envPath}, true); err == nil {
+			t.Fatal("expected external absolute path rejected when AllowExternalFiles=false")
 		}
-		if !strings.Contains(out, "--data-binary '@/nonexistent/path/to/huge-file.bin'") {
-			t.Fatalf("unexpected file curl output:\n%s", out)
+
+		// AllowExternalFiles=true 時はファイル読み込みをスキップして生成される
+		outAllowed, err := Generate(tomlAbs, httpexec.Options{Index: 0, BaseDir: dir, EnvPath: envPath, AllowExternalFiles: true}, true)
+		if err != nil {
+			t.Fatalf("expected curl Generate with AllowExternalFiles=true not to read file, got err: %v", err)
+		}
+		if !strings.Contains(outAllowed, "--data-binary '@/nonexistent/path/to/huge-file.bin'") {
+			t.Fatalf("unexpected file curl output:\n%s", outAllowed)
+		}
+
+		// baseDir 内の未存在相対パスはデフォルトでもファイル読み込みをスキップして生成される
+		tomlRel := `
+[[request]]
+method = "POST"
+url = "https://api.example.com/upload"
+
+[request.body]
+mode = "file"
+src = "nonexistent-huge-file.bin"
+
+[request.auth]
+type = "bearer"
+token = "{{sec_val}}"
+`
+		outRel, err := Generate(tomlRel, httpexec.Options{Index: 0, BaseDir: dir, EnvPath: envPath}, true)
+		if err != nil {
+			t.Fatalf("expected curl Generate for relative path inside baseDir not to read file, got err: %v", err)
+		}
+		wantRel := filepath.Join(dir, "nonexistent-huge-file.bin")
+		if !strings.Contains(outRel, "--data-binary '@"+wantRel+"'") {
+			t.Fatalf("unexpected relative file curl output:\n%s", outRel)
 		}
 	})
 
@@ -581,6 +614,20 @@ pm.environment.set("api_key", "rotated-pre-secret");
 		StateDir:   stateDir,
 	}
 
+	// デフォルト (AllowCurlSideEffects=false) では prerequest スクリプトを実行しない
+	safeCmd, err := Generate(tomlText, opts, false)
+	if err != nil {
+		t.Fatalf("Generate default failed: %v", err)
+	}
+	if strings.Contains(safeCmd, "v2/users") || strings.Contains(safeCmd, "rotated-pre-secret") {
+		t.Fatalf("expected prerequest not executed by default in curlgen, got:\n%s", safeCmd)
+	}
+	if !strings.Contains(safeCmd, "'https://api.example.com/old'") {
+		t.Fatalf("expected original URL preserved when side effects disabled, got:\n%s", safeCmd)
+	}
+
+	// AllowCurlSideEffects=true を指定した場合のみ prerequest が実行され、状態は永続化されない
+	opts.AllowCurlSideEffects = true
 	unmasked, err := Generate(tomlText, opts, false)
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
@@ -653,5 +700,54 @@ a = "1"
 	}
 	if strings.Contains(cmd, "content-type") {
 		t.Fatalf("expected content-type excluded from AWSv4 SignedHeaders, got:\n%s", cmd)
+	}
+}
+
+func TestGenerateCurlSkipsOAuth2NetworkFetchByDefault(t *testing.T) {
+	var tokenHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			tokenHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "curl-oauth-tok",
+				"token_type":   "Bearer",
+			})
+		}
+	}))
+	defer srv.Close()
+
+	tomlText := `
+[[request]]
+method = "GET"
+url = "https://api.example.com/data"
+
+[request.auth]
+type = "oauth2"
+grant_type = "client_credentials"
+accessTokenUrl = "` + srv.URL + `/token"
+clientId = "cid"
+clientSecret = "csec"
+`
+	safeCmd, err := Generate(tomlText, httpexec.Options{Index: 0}, true)
+	if err != nil {
+		t.Fatalf("Generate default failed: %v", err)
+	}
+	if tokenHits.Load() != 0 {
+		t.Fatalf("expected 0 OAuth2 token requests by default, got %d", tokenHits.Load())
+	}
+	if strings.Contains(safeCmd, "Authorization") {
+		t.Fatalf("expected no Authorization header fetched by default, got:\n%s", safeCmd)
+	}
+
+	sideCmd, err := Generate(tomlText, httpexec.Options{Index: 0, AllowCurlSideEffects: true}, false)
+	if err != nil {
+		t.Fatalf("Generate with AllowCurlSideEffects failed: %v", err)
+	}
+	if tokenHits.Load() != 1 {
+		t.Fatalf("expected 1 OAuth2 token request with AllowCurlSideEffects=true, got %d", tokenHits.Load())
+	}
+	if !strings.Contains(sideCmd, "Authorization: Bearer curl-oauth-tok") {
+		t.Fatalf("expected fetched OAuth2 header in curl output, got:\n%s", sideCmd)
 	}
 }

@@ -416,6 +416,64 @@ filter = "open"
 		}
 	})
 
+	t.Run("disable-scripts and allow-external-files flags", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b := make([]byte, 1024)
+			n, _ := r.Body.Read(b)
+			_, _ = w.Write([]byte("body=" + string(b[:n]) + ",hdr=" + r.Header.Get("X-Pre")))
+		}))
+		defer srv.Close()
+
+		outerDir := t.TempDir()
+		baseDir := filepath.Join(outerDir, "work")
+		if err := os.MkdirAll(baseDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		extFile := filepath.Join(outerDir, "ext.txt")
+		if err := os.WriteFile(extFile, []byte("ext-data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		tomlScripted := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `"
+
+[request.body]
+mode = "file"
+src = "../ext.txt"
+
+[request.scripts]
+prerequest = '''
+pm.request.headers.add({ key: "X-Pre", value: "ran" });
+'''
+`
+		// allow-external-files なしではエラー
+		_, stderr1, code1 := runCLI(t, tomlScripted, "run", "--index", "0", "--base-dir", baseDir, "--disable-scripts")
+		if code1 != 2 || !strings.Contains(stderr1, "allow_external_files") {
+			t.Fatalf("expected external file rejection, code=%d stderr=%s", code1, stderr1)
+		}
+
+		// allow-external-files + disable-scripts で実行するとボディ送信され、prerequest はスキップされる
+		stdout2, stderr2, code2 := runCLI(t, tomlScripted, "run", "--index", "0", "--base-dir", baseDir, "--allow-external-files", "--disable-scripts")
+		if code2 != 0 {
+			t.Fatalf("expected success with flags, code=%d stderr=%s", code2, stderr2)
+		}
+		var res struct {
+			Body     string   `json:"body"`
+			Warnings []string `json:"warnings"`
+		}
+		if err := json.Unmarshal([]byte(stdout2), &res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Body != "body=ext-data,hdr=" {
+			t.Fatalf("expected body=ext-data and empty hdr, got %q", res.Body)
+		}
+		if len(res.Warnings) == 0 {
+			t.Fatalf("expected script skip warning, got none")
+		}
+	})
+
 	t.Run("execution errors", func(t *testing.T) {
 		_, stderr, code := runCLI(t, "[[request]]\nurl = \"http://127.0.0.1:1\"", "run", "--index", "5")
 		if code != 2 {
@@ -490,6 +548,34 @@ body = '{"name":"alice"}'
 		}
 		if strings.Contains(maskedOut, "curl-secret-val") || !strings.Contains(maskedOut, "Bearer ********") {
 			t.Fatalf("expected masked secret in curl output:\n%s", maskedOut)
+		}
+	})
+
+	t.Run("curl allow-side-effects flag", func(t *testing.T) {
+		tomlInput := `
+[[request]]
+method = "GET"
+url = "https://example.com/orig"
+
+[request.scripts]
+prerequest = '''
+pm.request.url = "https://example.com/mutated";
+'''
+`
+		outDefault, stderrDefault, codeDefault := runCLI(t, tomlInput, "curl", "--index", "0")
+		if codeDefault != 0 {
+			t.Fatalf("curl default failed: %s", stderrDefault)
+		}
+		if !strings.Contains(outDefault, "https://example.com/orig") || strings.Contains(outDefault, "mutated") {
+			t.Fatalf("expected prerequest skipped by default in curl, got:\n%s", outDefault)
+		}
+
+		outSide, stderrSide, codeSide := runCLI(t, tomlInput, "curl", "--index", "0", "--allow-side-effects")
+		if codeSide != 0 {
+			t.Fatalf("curl --allow-side-effects failed: %s", stderrSide)
+		}
+		if !strings.Contains(outSide, "https://example.com/mutated") {
+			t.Fatalf("expected prerequest applied with --allow-side-effects, got:\n%s", outSide)
 		}
 	})
 

@@ -4,8 +4,8 @@ local M = {}
 
 ---@type table<integer, string|nil>
 M._buf_envs = {}
----@type string|nil
-M._default_env = nil
+---@type table<string, string|nil>
+M._scope_default_envs = {}
 
 ---@param bufnr integer
 ---@return string
@@ -43,6 +43,13 @@ local function find_search_root(start_dir)
     return vim.fs.dirname(git_dir)
   end
   return start_dir
+end
+
+---@param bufnr integer
+---@return string
+function M.get_scope_root(bufnr)
+  local base_dir = M.get_base_dir(bufnr)
+  return find_search_root(base_dir)
 end
 
 ---@param dir string
@@ -150,18 +157,19 @@ function M.get_active_env(bufnr)
   if val ~= nil then
     return val
   end
-  return M._default_env
+  return M._scope_default_envs[M.get_scope_root(bufnr)]
 end
 
 ---@param bufnr integer
 ---@param env_path string|nil
 function M.set_active_env(bufnr, env_path)
+  local scope = M.get_scope_root(bufnr)
   if env_path == nil then
     M._buf_envs[bufnr] = ""
-    M._default_env = nil
+    M._scope_default_envs[scope] = nil
   else
     M._buf_envs[bufnr] = env_path
-    M._default_env = env_path
+    M._scope_default_envs[scope] = env_path
   end
   pcall(function()
     require("postoffice.diagnostics").refresh_all()

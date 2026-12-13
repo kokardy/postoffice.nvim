@@ -33,15 +33,16 @@ type QueryKV struct {
 
 // RequestContext は署名・トークン生成時に参照するリクエストコンテキストを表す。
 type RequestContext struct {
-	Method   string
-	URL      string
-	Headers  []HeaderKV
-	Body     []byte
-	Context  context.Context
-	Timeout  time.Duration
-	Insecure bool
-	Now      func() time.Time
-	Nonce    func() string
+	Method         string
+	URL            string
+	Headers        []HeaderKV
+	Body           []byte
+	Context        context.Context
+	Timeout        time.Duration
+	Insecure       bool
+	DisableNetwork bool
+	Now            func() time.Time
+	Nonce          func() string
 }
 
 func (c RequestContext) now() time.Time {

@@ -79,6 +79,9 @@ func applyOAuth2(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 		}
 		grantType, _ := expandParam(r, grantTypeRaw)
 		if strings.EqualFold(strings.TrimSpace(grantType), "client_credentials") {
+			if ctx.DisableNetwork {
+				return nil, nil
+			}
 			tok, tt, err := fetchOAuth2ClientCredentials(cfg, r, ctx)
 			if err != nil {
 				return nil, err

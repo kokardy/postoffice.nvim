@@ -12,7 +12,123 @@ local treesitter = require("postoffice.treesitter")
 
 local M = {
   _run_seq = 0,
+  _script_trust = {},
 }
+
+---@param line string
+---@param ml_delim "'''"|'"""'|nil
+---@return string active_code, "'''"|'"""'|nil next_ml_delim
+local function extract_toml_code_for_line(line, ml_delim)
+  local i = 1
+  local n = #line
+  local in_single = nil ---@type "'"|'"'|nil
+  local parts = {}
+
+  while i <= n do
+    local ch = line:sub(i, i)
+    if ml_delim == "'''" then
+      if line:sub(i, i + 2) == "'''" then
+        local j = i + 3
+        while j <= n and line:sub(j, j) == "'" do
+          j = j + 1
+        end
+        i = (j - i <= 5) and j or (i + 3)
+        ml_delim = nil
+      else
+        i = i + 1
+      end
+    elseif ml_delim == '"""' then
+      if ch == "\\" then
+        i = (i < n) and (i + 2) or (i + 1)
+      elseif line:sub(i, i + 2) == '"""' then
+        local j = i + 3
+        while j <= n and line:sub(j, j) == '"' do
+          j = j + 1
+        end
+        i = (j - i <= 5) and j or (i + 3)
+        ml_delim = nil
+      else
+        i = i + 1
+      end
+    elseif in_single == '"' then
+      if ch == "\\" then
+        i = (i < n) and (i + 2) or (i + 1)
+      elseif ch == '"' then
+        in_single = nil
+        i = i + 1
+      else
+        i = i + 1
+      end
+    elseif in_single == "'" then
+      if ch == "'" then
+        in_single = nil
+      end
+      i = i + 1
+    else
+      if line:sub(i, i + 2) == '"""' then
+        ml_delim = '"""'
+        i = i + 3
+      elseif line:sub(i, i + 2) == "'''" then
+        ml_delim = "'''"
+        i = i + 3
+      elseif ch == '"' then
+        in_single = '"'
+        i = i + 1
+      elseif ch == "'" then
+        in_single = "'"
+        i = i + 1
+      elseif ch == "#" then
+        break
+      else
+        table.insert(parts, ch)
+        i = i + 1
+      end
+    end
+  end
+
+  return table.concat(parts), ml_delim
+end
+
+---@param key_part string
+---@return string
+local function unquote_toml_key(key_part)
+  local trimmed = key_part:match("^%s*(.-)%s*$")
+  if (#trimmed >= 2 and vim.startswith(trimmed, '"') and vim.endswith(trimmed, '"'))
+    or (#trimmed >= 2 and vim.startswith(trimmed, "'") and vim.endswith(trimmed, "'"))
+  then
+    return trimmed:sub(2, -2)
+  end
+  return trimmed
+end
+
+---@param toml_text string
+---@return boolean
+local function buffer_has_scripts(toml_text)
+  local ml_delim = nil
+  for line in (toml_text .. "\n"):gmatch("(.-)\r?\n") do
+    local code
+    code, ml_delim = extract_toml_code_for_line(line, ml_delim)
+    local trimmed = code:match("^%s*(.-)%s*$")
+    if trimmed ~= "" then
+      local table_inner = trimmed:match("^%[(.-)%]$")
+      if table_inner then
+        local last_seg = table_inner:match("([^.]+)$") or ""
+        if unquote_toml_key(last_seg) == "scripts" then
+          return true
+        end
+      elseif trimmed:match("^scripts%s*%.%s*[^=]+=")
+        or trimmed:match('^"scripts"%s*%.%s*[^=]+=')
+        or trimmed:match("^'scripts'%s*%.%s*[^=]+=")
+        or trimmed:match("^scripts%s*=%s*{")
+        or trimmed:match('^"scripts"%s*=%s*{')
+        or trimmed:match("^'scripts'%s*=%s*{")
+      then
+        return true
+      end
+    end
+  end
+  return false
+end
 
 ---@param opts? table
 function M.setup(opts)
@@ -75,6 +191,10 @@ function M.run(on_done)
 
   if config.options.allow_collection_insecure then
     table.insert(args, "--allow-collection-insecure")
+  end
+
+  if config.options.allow_external_files then
+    table.insert(args, "--allow-external-files")
   end
 
   local rb_cfg = type(config.options.response_body) == "table" and config.options.response_body or {}
@@ -160,46 +280,120 @@ function M.run(on_done)
     }
   end
 
-  M._run_seq = (M._run_seq or 0) + 1
-  local seq = M._run_seq
+  local function execute_run(disable_scripts)
+    local run_args = vim.deepcopy(args)
+    if disable_scripts then
+      table.insert(run_args, "--disable-scripts")
+    end
 
-  response.show_loading()
+    M._run_seq = (M._run_seq or 0) + 1
+    local seq = M._run_seq
 
-  cli.run_async(args, toml_text, function(stdout, err)
-    if seq ~= M._run_seq then
+    response.show_loading()
+
+    cli.run_async(run_args, toml_text, function(stdout, err)
+      if seq ~= M._run_seq then
+        if on_done then
+          on_done(nil, "後続のリクエストにより上書きされました")
+        end
+        return
+      end
+
+      if err or not stdout then
+        local msg = "HTTP リクエストの実行に失敗しました: " .. (err or "unknown error")
+        vim.notify(msg, vim.log.levels.ERROR)
+        if on_done then
+          on_done(nil, msg)
+        end
+        return
+      end
+
+      local ok, data = pcall(vim.json.decode, stdout)
+      if not ok or type(data) ~= "table" then
+        local msg = "CLI レスポンスの JSON パースに失敗しました"
+        vim.notify(msg, vim.log.levels.ERROR)
+        if on_done then
+          on_done(nil, msg)
+        end
+        return
+      end
+
+      if type(data.warnings) == "table" and #data.warnings > 0 then
+        vim.notify(table.concat(data.warnings, "\n"), vim.log.levels.WARN)
+      end
+
+      saved_responses.set_last_context(run_ctx)
+      response.show(data)
       if on_done then
-        on_done(nil, "後続のリクエストにより上書きされました")
+        on_done(data, nil)
+      end
+    end)
+  end
+
+  local scripts_cfg = type(config.options.scripts) == "table" and config.options.scripts or {}
+  local mode = scripts_cfg.enabled
+  if mode == nil then
+    mode = "ask"
+  end
+
+  if mode == true then
+    execute_run(false)
+    return
+  end
+  if mode == false then
+    execute_run(true)
+    return
+  end
+
+  -- mode == "ask"
+  if not buffer_has_scripts(toml_text) then
+    execute_run(true)
+    return
+  end
+
+  local trust_key = source_path or ("buf:" .. tostring(bufnr))
+  local cached_trust = M._script_trust[trust_key]
+  if cached_trust == true then
+    execute_run(false)
+    return
+  end
+  if cached_trust == false then
+    execute_run(true)
+    return
+  end
+
+  local choices = {
+    { id = "allow_session", label = "スクリプト実行を許可（このセッション中は記憶）" },
+    { id = "allow_once", label = "今回のみスクリプト実行を許可" },
+    { id = "deny_once", label = "スクリプトを無効にして実行" },
+    { id = "deny_session", label = "スクリプトを無効にして実行（このセッション中は記憶）" },
+  }
+  vim.ui.select(choices, {
+    prompt = "このコレクションには prerequest/test スクリプトが含まれています。実行を許可しますか？",
+    format_item = function(item)
+      return item.label
+    end,
+  }, function(choice)
+    if not choice then
+      if on_done then
+        on_done(nil, "キャンセルされました")
       end
       return
     end
-
-    if err or not stdout then
-      local msg = "HTTP リクエストの実行に失敗しました: " .. (err or "unknown error")
-      vim.notify(msg, vim.log.levels.ERROR)
+    if choice.id == "allow_session" then
+      M._script_trust[trust_key] = true
+      execute_run(false)
+    elseif choice.id == "allow_once" then
+      execute_run(false)
+    elseif choice.id == "deny_once" then
+      execute_run(true)
+    elseif choice.id == "deny_session" then
+      M._script_trust[trust_key] = false
+      execute_run(true)
+    else
       if on_done then
-        on_done(nil, msg)
+        on_done(nil, "キャンセルされました")
       end
-      return
-    end
-
-    local ok, data = pcall(vim.json.decode, stdout)
-    if not ok or type(data) ~= "table" then
-      local msg = "CLI レスポンスの JSON パースに失敗しました"
-      vim.notify(msg, vim.log.levels.ERROR)
-      if on_done then
-        on_done(nil, msg)
-      end
-      return
-    end
-
-    if type(data.warnings) == "table" and #data.warnings > 0 then
-      vim.notify(table.concat(data.warnings, "\n"), vim.log.levels.WARN)
-    end
-
-    saved_responses.set_last_context(run_ctx)
-    response.show(data)
-    if on_done then
-      on_done(data, nil)
     end
   end)
 end

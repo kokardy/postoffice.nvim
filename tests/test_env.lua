@@ -120,6 +120,67 @@ return h.suite("env", function(ctx)
     assert.equals(env_b, env.get_active_env(buf2))
   end)
 
+  ctx.it("scopes default environment per git root so different repos do not share envs", function()
+    local repo_a = tmp_dir .. "/repo_a"
+    local repo_b = tmp_dir .. "/repo_b"
+    vim.fn.mkdir(repo_a .. "/.git", "p")
+    vim.fn.mkdir(repo_a .. "/sub", "p")
+    vim.fn.mkdir(repo_b .. "/.git", "p")
+
+    local env_a = repo_a .. "/prod.postman_environment.json"
+    local col_a1 = repo_a .. "/sub/req1.toml"
+    local col_a2 = repo_a .. "/req2.toml"
+    local col_b1 = repo_b .. "/untrusted.toml"
+    h.write_file(env_a, '{"name":"Prod"}\n')
+    h.write_file(col_a1, '[[request]]\nurl = "https://a1"\n')
+    h.write_file(col_a2, '[[request]]\nurl = "https://a2"\n')
+    h.write_file(col_b1, '[[request]]\nurl = "https://b1"\n')
+
+    vim.cmd.edit(vim.fn.fnameescape(col_a1))
+    local buf_a1 = vim.api.nvim_get_current_buf()
+    table.insert(bufs, buf_a1)
+    vim.cmd.edit(vim.fn.fnameescape(col_a2))
+    local buf_a2 = vim.api.nvim_get_current_buf()
+    table.insert(bufs, buf_a2)
+    vim.cmd.edit(vim.fn.fnameescape(col_b1))
+    local buf_b1 = vim.api.nvim_get_current_buf()
+    table.insert(bufs, buf_b1)
+
+    env.set_active_env(buf_a1, env_a)
+    assert.equals(env_a, env.get_active_env(buf_a1))
+    assert.equals(env_a, env.get_active_env(buf_a2))
+    assert.is_nil(env.get_active_env(buf_b1))
+
+    -- Non-git directories isolate by base_dir and do not share with git repos
+    local nongit_a = tmp_dir .. "/nongit_a"
+    local nongit_b = tmp_dir .. "/nongit_b"
+    vim.fn.mkdir(nongit_a, "p")
+    vim.fn.mkdir(nongit_b, "p")
+    local env_ng = nongit_a .. "/dev.postman_environment.json"
+    local col_ng_a = nongit_a .. "/a.toml"
+    local col_ng_b = nongit_b .. "/b.toml"
+    h.write_file(env_ng, '{"name":"NG"}\n')
+    h.write_file(col_ng_a, '[[request]]\nurl = "https://nga"\n')
+    h.write_file(col_ng_b, '[[request]]\nurl = "https://ngb"\n')
+
+    vim.cmd.edit(vim.fn.fnameescape(col_ng_a))
+    local buf_nga = vim.api.nvim_get_current_buf()
+    table.insert(bufs, buf_nga)
+    vim.cmd.edit(vim.fn.fnameescape(col_ng_b))
+    local buf_ngb = vim.api.nvim_get_current_buf()
+    table.insert(bufs, buf_ngb)
+
+    env.set_active_env(buf_nga, env_ng)
+    assert.equals(env_ng, env.get_active_env(buf_nga))
+    assert.is_nil(env.get_active_env(buf_ngb))
+    assert.is_nil(env.get_active_env(buf_b1))
+
+    -- Clearing env in one scope does not clear default env in another scope
+    env.set_active_env(buf_nga, nil)
+    assert.is_nil(env.get_active_env(buf_nga))
+    assert.equals(env_a, env.get_active_env(buf_a2))
+  end)
+
   ctx.it("get_source_path falls back to standalone buffer path and passes --source in run/copy_curl", function()
     vim.notify = function() end
     local postoffice = require("postoffice")
