@@ -1146,3 +1146,175 @@ func TestRequiresBodyAndIsRequestBound(t *testing.T) {
 		t.Fatal("expected IsRequestBound false for challenge digest / bearer")
 	}
 }
+
+func TestOAuth2ClientCredentialsRedirectAndSchemeSecurity(t *testing.T) {
+	t.Run("rejects redirects and never forwards client credentials", func(t *testing.T) {
+		var redirectTargetHits atomic.Int32
+		redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			redirectTargetHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "leaked-tok"})
+		}))
+		defer redirectTarget.Close()
+
+		for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			for _, clientAuth := range []string{"header", "body"} {
+				redirectTargetHits.Store(0)
+				tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, redirectTarget.URL+"/steal?secret=leak_marker", status)
+				}))
+
+				r := newAdvancedTestResolver()
+				cfg := &Config{
+					Type: "oauth2",
+					Params: map[string]string{
+						"grant_type":            "client_credentials",
+						"accessTokenUrl":        tokenSrv.URL + "/token",
+						"clientId":              "cid",
+						"clientSecret":          "{{sec_client_secret}}",
+						"client_authentication": clientAuth,
+					},
+				}
+				_, err := ApplyWithContext(cfg, r, RequestContext{})
+				tokenSrv.Close()
+				if err == nil {
+					t.Fatalf("status=%d clientAuth=%s: expected redirect error, got nil", status, clientAuth)
+				}
+				if !strings.Contains(err.Error(), "リダイレクト") {
+					t.Fatalf("status=%d clientAuth=%s: expected redirect error message, got %v", status, clientAuth, err)
+				}
+				if strings.Contains(err.Error(), "leak_marker") {
+					t.Fatalf("redirect Location leaked in error: %v", err)
+				}
+				if redirectTargetHits.Load() != 0 {
+					t.Fatalf("status=%d clientAuth=%s: credentials sent to redirect target (%d hits)", status, clientAuth, redirectTargetHits.Load())
+				}
+			}
+		}
+
+		// Location ヘッダなしの 3xx 応答でもステータスコード判定で拒否されること
+		for _, status := range []int{http.StatusFound, http.StatusNotModified} {
+			noLocSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			}))
+			cfg := &Config{
+				Type: "oauth2",
+				Params: map[string]string{
+					"grant_type":     "client_credentials",
+					"accessTokenUrl": noLocSrv.URL + "/token",
+					"clientId":       "cid",
+					"clientSecret":   "csec",
+				},
+			}
+			_, err := ApplyWithContext(cfg, vars.NewResolver(nil, nil, nil, nil), RequestContext{})
+			noLocSrv.Close()
+			if err == nil || !strings.Contains(err.Error(), "リダイレクト") {
+				t.Fatalf("status=%d without Location: expected redirect error, got %v", status, err)
+			}
+		}
+	})
+
+	t.Run("warns on plaintext HTTP accessTokenUrl including cache hits, silent on HTTPS", func(t *testing.T) {
+		var httpHits atomic.Int32
+		httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "http-tok-1",
+				"token_type":   "Bearer",
+				"expires_in":   60,
+			})
+		}))
+		defer httpSrv.Close()
+
+		cfgHTTP := &Config{
+			Type: "oauth2",
+			Params: map[string]string{
+				"grant_type":     "client_credentials",
+				"accessTokenUrl": httpSrv.URL + "/oauth/token",
+				"clientId":       "cid-http",
+				"clientSecret":   "csec-http",
+			},
+		}
+		applied1, err := ApplyWithContext(cfgHTTP, vars.NewResolver(nil, nil, nil, nil), RequestContext{})
+		if err != nil {
+			t.Fatalf("HTTP token request failed: %v", err)
+		}
+		if len(applied1.Warnings) == 0 || !strings.Contains(applied1.Warnings[0], "HTTPS") {
+			t.Fatalf("expected plaintext HTTP warning on first fetch, got %v", applied1.Warnings)
+		}
+		applied2, err := ApplyWithContext(cfgHTTP, vars.NewResolver(nil, nil, nil, nil), RequestContext{})
+		if err != nil {
+			t.Fatalf("cached HTTP token lookup failed: %v", err)
+		}
+		if httpHits.Load() != 1 {
+			t.Fatalf("expected cached token on 2nd call, got %d hits", httpHits.Load())
+		}
+		if len(applied2.Warnings) == 0 || !strings.Contains(applied2.Warnings[0], "HTTPS") {
+			t.Fatalf("expected plaintext HTTP warning preserved on cache hit, got %v", applied2.Warnings)
+		}
+
+		httpsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "https-tok-1",
+				"token_type":   "Bearer",
+				"expires_in":   60,
+			})
+		}))
+		defer httpsSrv.Close()
+
+		cfgHTTPS := &Config{
+			Type: "oauth2",
+			Params: map[string]string{
+				"grant_type":     "client_credentials",
+				"accessTokenUrl": httpsSrv.URL + "/oauth/token",
+				"clientId":       "cid-https",
+				"clientSecret":   "csec-https",
+			},
+		}
+		appliedHTTPS, err := ApplyWithContext(cfgHTTPS, vars.NewResolver(nil, nil, nil, nil), RequestContext{Insecure: true})
+		if err != nil {
+			t.Fatalf("HTTPS token request failed: %v", err)
+		}
+		if len(appliedHTTPS.Warnings) != 0 {
+			t.Fatalf("expected no plaintext HTTP warning on HTTPS, got %v", appliedHTTPS.Warnings)
+		}
+	})
+
+	t.Run("rejects unsupported accessTokenUrl schemes and masks secrets on errors", func(t *testing.T) {
+		r := vars.NewResolver(nil, nil, nil, &postman.Environment{
+			Values: []postman.EnvVar{
+				{Key: "sec_path", Value: "super-secret-path-token", Type: "secret", Enabled: true},
+			},
+		})
+		cases := []struct {
+			name     string
+			tokenURL string
+		}{
+			{name: "file scheme", tokenURL: "file:///etc/{{sec_path}}"},
+			{name: "missing host path", tokenURL: "http:///{{sec_path}}"},
+			{name: "missing host root", tokenURL: "https://"},
+			{name: "opaque URL", tokenURL: "https:example.com/{{sec_path}}"},
+			{name: "parse failure with secret", tokenURL: "https://example.com/{{sec_path}}%zz"},
+		}
+		for _, tc := range cases {
+			cfg := &Config{
+				Type: "oauth2",
+				Params: map[string]string{
+					"grant_type":     "client_credentials",
+					"accessTokenUrl": tc.tokenURL,
+					"clientId":       "cid",
+					"clientSecret":   "csec",
+				},
+			}
+			_, err := ApplyWithContext(cfg, r, RequestContext{})
+			if err == nil {
+				t.Fatalf("%s: expected error for invalid accessTokenUrl %q", tc.name, tc.tokenURL)
+			}
+			if strings.Contains(err.Error(), "super-secret-path-token") {
+				t.Fatalf("%s: secret leaked in error: %v", tc.name, err)
+			}
+		}
+	})
+}

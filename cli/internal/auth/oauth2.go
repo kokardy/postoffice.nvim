@@ -71,6 +71,7 @@ func applyOAuth2(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 
 	fetchedFromCC := false
 	var respTokenType string
+	var ccWarnings []string
 
 	if accessToken == "" {
 		grantTypeRaw := cfg.Params["grant_type"]
@@ -82,12 +83,13 @@ func applyOAuth2(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 			if ctx.DisableNetwork {
 				return nil, nil
 			}
-			tok, tt, err := fetchOAuth2ClientCredentials(cfg, r, ctx)
+			tok, tt, warnings, err := fetchOAuth2ClientCredentials(cfg, r, ctx)
 			if err != nil {
 				return nil, err
 			}
 			accessToken = tok
 			respTokenType = tt
+			ccWarnings = warnings
 			fetchedFromCC = true
 		}
 	}
@@ -104,6 +106,7 @@ func applyOAuth2(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 		return &Applied{
 			QueryKey:   queryParamKey,
 			QueryValue: accessToken,
+			Warnings:   ccWarnings,
 		}, nil
 	}
 
@@ -127,17 +130,32 @@ func applyOAuth2(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 	return &Applied{
 		HeaderKey:   "Authorization",
 		HeaderValue: headerVal,
+		Warnings:    ccWarnings,
 	}, nil
 }
 
-func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestContext) (string, string, error) {
+func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestContext) (string, string, []string, error) {
 	tokenURL, _ := expandParam(r, cfg.Params["accessTokenUrl"])
 	if tokenURL == "" {
 		tokenURL, _ = expandParam(r, cfg.Params["tokenUrl"])
 	}
 	tokenURL = strings.TrimSpace(tokenURL)
 	if tokenURL == "" {
-		return "", "", fmt.Errorf("oauth2 client_credentials: accessTokenUrl が指定されていません")
+		return "", "", nil, fmt.Errorf("oauth2 client_credentials: accessTokenUrl が指定されていません")
+	}
+
+	parsedTokenURL, parseErr := url.Parse(tokenURL)
+	if parseErr != nil {
+		return "", "", nil, maskWrappedError(r, "oauth2 client_credentials: accessTokenUrl が不正です", parseErr)
+	}
+	tokenScheme := strings.ToLower(parsedTokenURL.Scheme)
+	if (tokenScheme != "http" && tokenScheme != "https") || parsedTokenURL.Hostname() == "" {
+		return "", "", nil, fmt.Errorf("oauth2 client_credentials: accessTokenUrl は有効な http または https URL である必要があります (%s)", maskText(r, tokenURL))
+	}
+
+	var warnings []string
+	if tokenScheme == "http" {
+		warnings = append(warnings, fmt.Sprintf("OAuth2 accessTokenUrl が暗号化されていない HTTP (%s) を使用しています。client_secret が平文で送信されるため HTTPS の利用を推奨します", maskText(r, parsedTokenURL.Host)))
 	}
 
 	clientID, cidSec := expandParam(r, cfg.Params["clientId"])
@@ -173,7 +191,7 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	oauth2CacheMu.Lock()
 	if ent, ok := oauth2Cache[cacheKey]; ok && now.Before(ent.expiresAt) {
 		oauth2CacheMu.Unlock()
-		return ent.accessToken, ent.tokenType, nil
+		return ent.accessToken, ent.tokenType, warnings, nil
 	}
 	oauth2CacheMu.Unlock()
 
@@ -196,7 +214,7 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	}
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", "", fmt.Errorf("oauth2 トークンリクエストの生成に失敗しました: %w", err)
+		return "", "", warnings, maskWrappedError(r, "oauth2 トークンリクエストの生成に失敗しました", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -214,6 +232,9 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	}
 	client := &http.Client{
 		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 		Transport: &http.Transport{
 			Proxy: http.ProxyFromEnvironment,
 			TLSClientConfig: &tls.Config{
@@ -223,26 +244,26 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		origMsg := err.Error()
-		maskedMsg := maskText(r, origMsg)
-		if maskedMsg == origMsg {
-			return "", "", fmt.Errorf("oauth2 トークン取得リクエストに失敗しました: %w", err)
-		}
-		return "", "", fmt.Errorf("oauth2 トークン取得リクエストに失敗しました: %s", maskedMsg)
+		return "", "", warnings, maskWrappedError(r, "oauth2 トークン取得リクエストに失敗しました", err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", "", warnings, fmt.Errorf("oauth2 トークンエンドポイントがリダイレクト (status=%d) を返しました。シークレット漏洩防止のためリダイレクトは追従しません", resp.StatusCode)
+	}
+
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", "", fmt.Errorf("oauth2 トークンレスポンスの読み取りに失敗しました: %w", err)
+		return "", "", warnings, fmt.Errorf("oauth2 トークンレスポンスの読み取りに失敗しました: %w", err)
 	}
 
 	var parsed oauth2TokenResponse
 	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
 		if resp.StatusCode >= 400 {
-			return "", "", fmt.Errorf("oauth2 トークン取得に失敗しました (status=%d): %s", resp.StatusCode, maskText(r, strings.TrimSpace(string(bodyBytes))))
+			return "", "", warnings, fmt.Errorf("oauth2 トークン取得に失敗しました (status=%d): %s", resp.StatusCode, maskText(r, strings.TrimSpace(string(bodyBytes))))
 		}
-		return "", "", fmt.Errorf("oauth2 トークンレスポンスの JSON パースに失敗しました (status=%d): %w", resp.StatusCode, err)
+		return "", "", warnings, fmt.Errorf("oauth2 トークンレスポンスの JSON パースに失敗しました (status=%d): %w", resp.StatusCode, err)
 	}
 
 	if resp.StatusCode >= 400 || parsed.Error != "" {
@@ -253,11 +274,11 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 		if errMsg == "" {
 			errMsg = string(bodyBytes)
 		}
-		return "", "", fmt.Errorf("oauth2 トークン取得に失敗しました (status=%d): %s", resp.StatusCode, maskText(r, errMsg))
+		return "", "", warnings, fmt.Errorf("oauth2 トークン取得に失敗しました (status=%d): %s", resp.StatusCode, maskText(r, errMsg))
 	}
 
 	if parsed.AccessToken == "" {
-		return "", "", fmt.Errorf("oauth2 トークンレスポンスに access_token が含まれていません")
+		return "", "", warnings, fmt.Errorf("oauth2 トークンレスポンスに access_token が含まれていません")
 	}
 
 	addSecret(r, parsed.AccessToken)
@@ -274,7 +295,7 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	}
 	oauth2CacheMu.Unlock()
 
-	return parsed.AccessToken, parsed.TokenType, nil
+	return parsed.AccessToken, parsed.TokenType, warnings, nil
 }
 
 func maskText(r *vars.Resolver, s string) string {
@@ -282,4 +303,13 @@ func maskText(r *vars.Resolver, s string) string {
 		return s
 	}
 	return r.Mask(s)
+}
+
+func maskWrappedError(r *vars.Resolver, msg string, err error) error {
+	origMsg := err.Error()
+	maskedMsg := maskText(r, origMsg)
+	if maskedMsg == origMsg {
+		return fmt.Errorf("%s: %w", msg, err)
+	}
+	return fmt.Errorf("%s: %s", msg, maskedMsg)
 }

@@ -571,6 +571,9 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		if appliedAuth.ResolvedURL != "" {
 			out.URL = appliedAuth.ResolvedURL
 		}
+		if len(appliedAuth.Warnings) > 0 {
+			extraWarnings = append(extraWarnings, appliedAuth.Warnings...)
+		}
 		out.URL = appendAuthQueryParams(out.URL, appliedAuth.AllQueryParams(), resolver)
 		for _, h := range appliedAuth.AllHeaders() {
 			if h.Key != "" && !hasHeader(h.Key) {
