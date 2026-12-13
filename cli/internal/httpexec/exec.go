@@ -46,6 +46,7 @@ type Options struct {
 	DisableScripts              bool
 	DisableNetworkAuth          bool
 	AllowCurlSideEffects        bool
+	CurlShell                   string
 	Context                     context.Context
 	SkipBodyMaterialization     bool
 	MaxInlineBodyBytes          int

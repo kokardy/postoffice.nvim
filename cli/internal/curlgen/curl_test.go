@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -507,7 +509,7 @@ service = "execute-api"
 			t.Fatalf("Generate awsv4 formdata failed: %v", err)
 		}
 		if !strings.Contains(outAWS, "-H 'Content-Type: multipart/form-data; boundary=") ||
-			!strings.Contains(outAWS, "--data-binary '") ||
+			!strings.Contains(outAWS, "--data-raw '") ||
 			!strings.Contains(outAWS, `name="field1"`) {
 			t.Fatalf("expected exact signed formdata payload and Content-Type in curl:\n%s", outAWS)
 		}
@@ -750,4 +752,401 @@ clientSecret = "csec"
 	if !strings.Contains(sideCmd, "Authorization: Bearer curl-oauth-tok") {
 		t.Fatalf("expected fetched OAuth2 header in curl output, got:\n%s", sideCmd)
 	}
+}
+
+func TestGenerateCurlSecurityHardening(t *testing.T) {
+	t.Run("URL scheme validation, -g and -- delimiter", func(t *testing.T) {
+		okTOML := `
+[[request]]
+method = "GET"
+url = "https://api.example.com/items?a=[1-3]&b={x,y}"
+`
+		out, err := Generate(okTOML, httpexec.Options{Index: 0, CurlShell: "posix"}, false)
+		if err != nil {
+			t.Fatalf("Generate valid URL failed: %v", err)
+		}
+		if !strings.HasPrefix(out, "curl -g ") {
+			t.Fatalf("expected curl -g prefix, got:\n%s", out)
+		}
+		if !strings.Contains(out, "-- 'https://api.example.com/items?a=[1-3]&b={x,y}'") {
+			t.Fatalf("expected -- before URL, got:\n%s", out)
+		}
+
+		for _, badURL := range []string{
+			"-o/tmp/pwn",
+			"-K/tmp/cfg",
+			"file:///etc/passwd",
+			"gopher://127.0.0.1:70/_1",
+			"ftp://example.com/file",
+			"https://example.com/ok\nX-Injected: 1",
+			"https://example.com/ok\x00evil",
+			"https:///missing-host",
+			"http://:8080/path",
+			"https://user:pass@:443/",
+			" https://example.com/leading-space",
+			"https://example.com/has space",
+			"https://example.com/\u0085c1",
+			"https://example.com/\u009bc1",
+		} {
+			tomlText := "[[request]]\nmethod = \"GET\"\nurl = " + stringQuoteTOML(badURL) + "\n"
+			if _, err := Generate(tomlText, httpexec.Options{Index: 0}, false); err == nil {
+				t.Fatalf("expected URL %q rejected, but succeeded", badURL)
+			}
+		}
+
+		for _, okURL := range []string{
+			"HTTP://example.com/upper",
+			"https://user:pass@example.com:8443/path#frag",
+		} {
+			tomlText := "[[request]]\nmethod = \"GET\"\nurl = " + stringQuoteTOML(okURL) + "\n"
+			if _, err := Generate(tomlText, httpexec.Options{Index: 0, CurlShell: "posix"}, false); err != nil {
+				t.Fatalf("expected URL %q accepted, got err: %v", okURL, err)
+			}
+		}
+
+		// body.mode = "file" で src が空の場合はエラー
+		if _, err := Generate("[[request]]\nmethod = \"POST\"\nurl = \"https://example.com\"\n[request.body]\nmode = \"file\"\nsrc = \"\"\n", httpexec.Options{Index: 0}, false); err == nil {
+			t.Fatal("expected empty file src rejected")
+		}
+	})
+
+	t.Run("formdata uses --form-string for text and validates file/key/content-type", func(t *testing.T) {
+		tomlText := `
+[[request]]
+method = "POST"
+url = "https://api.example.com/form"
+
+[request.body]
+mode = "formdata"
+
+[[request.body.fields]]
+key = "note1"
+value = "@/etc/passwd"
+
+[[request.body.fields]]
+key = "note2"
+value = "</etc/passwd"
+
+[[request.body.fields]]
+key = "note3"
+value = "val;headers=@/etc/passwd"
+
+[[request.body.fields]]
+key = "typed"
+value = '@/etc/passwd;headers="x"\tail'
+content_type = "text/plain"
+`
+		out, err := Generate(tomlText, httpexec.Options{Index: 0, CurlShell: "posix"}, false)
+		if err != nil {
+			t.Fatalf("Generate formdata failed: %v", err)
+		}
+		if !strings.Contains(out, "--form-string 'note1=@/etc/passwd'") ||
+			!strings.Contains(out, "--form-string 'note2=</etc/passwd'") ||
+			!strings.Contains(out, "--form-string 'note3=val;headers=@/etc/passwd'") {
+			t.Fatalf("expected --form-string for text formdata parts, got:\n%s", out)
+		}
+		if !strings.Contains(out, `-F 'typed="@/etc/passwd;headers=\"x\"\\tail";type=text/plain'`) {
+			t.Fatalf("expected escaped quoted -F for typed text formdata part, got:\n%s", out)
+		}
+
+		baseDir := t.TempDir()
+		badTOMLs := []string{
+			// key with '=' or ';'
+			"[[request]]\nmethod = \"POST\"\nurl = \"https://example.com\"\n[request.body]\nmode = \"formdata\"\n[[request.body.fields]]\nkey = \"k=1;type=text/html\"\nvalue = \"v\"\n",
+			// content_type with ';'
+			"[[request]]\nmethod = \"POST\"\nurl = \"https://example.com\"\n[request.body]\nmode = \"formdata\"\n[[request.body.fields]]\nkey = \"k\"\nvalue = \"v\"\ncontent_type = \"text/plain;headers=@/etc/passwd\"\n",
+			// file path with ';'
+			"[[request]]\nmethod = \"POST\"\nurl = \"https://example.com\"\n[request.body]\nmode = \"formdata\"\n[[request.body.fields]]\nkey = \"f\"\nfile = \"a;headers=@/etc/passwd\"\n",
+			// file path with ','
+			"[[request]]\nmethod = \"POST\"\nurl = \"https://example.com\"\n[request.body]\nmode = \"formdata\"\n[[request.body.fields]]\nkey = \"f\"\nfile = \"a,b.txt\"\n",
+			// file path with '"'
+			"[[request]]\nmethod = \"POST\"\nurl = \"https://example.com\"\n[request.body]\nmode = \"formdata\"\n[[request.body.fields]]\nkey = \"f\"\nfile = 'a\"b.txt'\n",
+		}
+		for i, bt := range badTOMLs {
+			if _, err := Generate(bt, httpexec.Options{Index: 0, BaseDir: baseDir}, false); err == nil {
+				t.Fatalf("case %d: expected unsafe formdata rejected", i)
+			}
+		}
+	})
+
+	t.Run("rejects invalid methods, @ headers, and control chars while allowing Japanese UTF-8", func(t *testing.T) {
+		badCases := []string{
+			"[[request]]\nmethod = \"GET -o /tmp/x\"\nurl = \"https://example.com\"\n",
+			"[[request]]\nmethod = \"GET\n\"\nurl = \"https://example.com\"\n",
+			"[[request]]\nmethod = \"GET\"\nurl = \"https://example.com\"\n[request.headers]\n\"@/etc/passwd\" = \"1\"\n",
+			"[[request]]\nmethod = \"GET\"\nurl = \"https://example.com\"\n[request.headers]\nX-Bad = \"val\r\nEvil: 1\"\n",
+			"[[request]]\nmethod = \"GET\"\nurl = \"https://example.com\"\n[request.headers]\nX-Esc = \"val\u001b[31m\"\n",
+			"[[request]]\nmethod = \"POST\"\nurl = \"https://example.com\"\nbody_type = \"raw\"\nbody = \"nul\u0000byte\"\n",
+		}
+		for i, tc := range badCases {
+			if _, err := Generate(tc, httpexec.Options{Index: 0}, false); err == nil {
+				t.Fatalf("badCase %d: expected error", i)
+			}
+		}
+
+		// UTF-8 日本語や正当な複数行 raw ボディは引き続き許可されること
+		jpTOML := `
+[[request]]
+method = "POST"
+url = "https://example.com/日本語"
+body_type = "raw"
+body = """
+1行目
+2行目
+"""
+
+[request.headers]
+X-Label = "テスト値"
+`
+		out, err := Generate(jpTOML, httpexec.Options{Index: 0, CurlShell: "posix"}, false)
+		if err != nil {
+			t.Fatalf("expected Japanese UTF-8 and multiline raw body allowed, got err: %v", err)
+		}
+		if !strings.Contains(out, "テスト値") || !strings.Contains(out, "1行目") {
+			t.Fatalf("unexpected output for Japanese UTF-8:\n%s", out)
+		}
+	})
+
+	t.Run("data-urlencode escapes @ and = in key even with secret masking", func(t *testing.T) {
+		dir := t.TempDir()
+		envPath := filepath.Join(dir, "env.json")
+		if err := os.WriteFile(envPath, []byte(`{
+  "name": "Env",
+  "values": [
+    { "key": "k_sec", "value": "user@sec=1", "type": "secret" },
+    { "key": "v_sec", "value": "@/etc/passwd", "type": "secret" }
+  ]
+}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		tomlText := `
+[[request]]
+method = "POST"
+url = "https://api.example.com/submit"
+
+[request.body]
+mode = "urlencoded"
+
+[request.body.fields]
+"" = "@/etc/passwd"
+"user@host" = "@/etc/passwd"
+"k=v" = "ok"
+"a&b+c" = "val"
+"{{k_sec}}@host" = "{{v_sec}}"
+`
+		unmasked, err := Generate(tomlText, httpexec.Options{Index: 0, EnvPath: envPath, CurlShell: "posix"}, false)
+		if err != nil {
+			t.Fatalf("Generate urlencoded unmasked failed: %v", err)
+		}
+		for _, want := range []string{
+			"--data-raw '=%40%2Fetc%2Fpasswd'",
+			"--data-urlencode 'user%40host=@/etc/passwd'",
+			"--data-urlencode 'k%3Dv=ok'",
+			"--data-urlencode 'a%26b%2Bc=val'",
+			"--data-urlencode 'user%40sec%3D1%40host=@/etc/passwd'",
+		} {
+			if !strings.Contains(unmasked, want) {
+				t.Fatalf("expected %q in unmasked output:\n%s", want, unmasked)
+			}
+		}
+
+		masked, err := Generate(tomlText, httpexec.Options{Index: 0, EnvPath: envPath, CurlShell: "posix"}, true)
+		if err != nil {
+			t.Fatalf("Generate urlencoded masked failed: %v", err)
+		}
+		if strings.Contains(masked, "user@sec=1") || strings.Contains(masked, "user%40sec") {
+			t.Fatalf("secret key leaked in masked urlencoded output:\n%s", masked)
+		}
+		if !strings.Contains(masked, "--data-urlencode '********%40host=********'") {
+			t.Fatalf("expected masked secret key preserving ******** in urlencoded output:\n%s", masked)
+		}
+	})
+
+	t.Run("powershell quoting and unsupported shell error", func(t *testing.T) {
+		tomlText := `
+[[request]]
+method = "POST"
+url = "https://api.example.com/ps"
+body_type = "raw"
+body = "line1\n$(calc) 'quoted' ‘smart’\r\nline2"
+
+[request.headers]
+X-Cmd = "hello; Start-Process calc"
+`
+		psOut, err := Generate(tomlText, httpexec.Options{Index: 0, CurlShell: "powershell"}, false)
+		if err != nil {
+			t.Fatalf("Generate powershell failed: %v", err)
+		}
+		if !strings.HasPrefix(psOut, "curl.exe -g ") {
+			t.Fatalf("expected curl.exe -g prefix for powershell, got:\n%s", psOut)
+		}
+		if !strings.Contains(psOut, " `\n  ") {
+			t.Fatalf("expected backtick line continuation for powershell, got:\n%s", psOut)
+		}
+		if !strings.Contains(psOut, "[char]10") || !strings.Contains(psOut, "[char]13") ||
+			!strings.Contains(psOut, "[char]0x2018") || !strings.Contains(psOut, "[char]0x2019") {
+			t.Fatalf("expected newline/smart-quote [char] splitting in powershell output:\n%s", psOut)
+		}
+		if !strings.Contains(psOut, "''quoted''") {
+			t.Fatalf("expected doubled single quotes in powershell output:\n%s", psOut)
+		}
+		if !strings.Contains(psOut, "'X-Cmd: hello; Start-Process calc'") {
+			t.Fatalf("expected header inside single quotes in powershell output:\n%s", psOut)
+		}
+
+		if _, err := Generate(tomlText, httpexec.Options{Index: 0, CurlShell: "cmd"}, false); err == nil {
+			t.Fatal("expected unsupported 'cmd' shell rejected")
+		}
+
+		// quotePowerShell boundary cases: empty, leading newline, newline-only, leading smart quote
+		if got := quotePowerShell(""); got != "''" {
+			t.Fatalf("quotePowerShell empty = %q, want ''", got)
+		}
+		if got := quotePowerShell("\nhello"); got != "([string][char]10 + 'hello')" {
+			t.Fatalf("quotePowerShell leading LF = %q", got)
+		}
+		if got := quotePowerShell("\r\n"); got != "([string][char]13 + [string][char]10)" {
+			t.Fatalf("quotePowerShell CRLF only = %q", got)
+		}
+		if got := quotePowerShell("‘smart"); got != "([string][char]0x2018 + 'smart')" {
+			t.Fatalf("quotePowerShell leading smart quote = %q", got)
+		}
+	})
+
+	t.Run("real curl execution verifies no local file read or glob expansion", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX sh/curl execution test skipped on Windows")
+		}
+		if _, err := exec.LookPath("curl"); err != nil {
+			t.Skip("curl not found in PATH")
+		}
+		if _, err := exec.LookPath("sh"); err != nil {
+			t.Skip("sh not found in PATH")
+		}
+
+		var formHits atomic.Int32
+		var urlHits atomic.Int32
+		var globHits atomic.Int32
+		var gotGlobQuery string
+		var gotT1, gotT2, gotTypedVal, gotTypedCT, gotURLEncodedKeyVal, gotURLEncodedEmptyKeyVal, gotURLEncodedAmpKeyVal string
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/form":
+				formHits.Add(1)
+				if err := r.ParseMultipartForm(1 << 20); err != nil {
+					t.Errorf("ParseMultipartForm failed: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				gotT1 = r.FormValue("t1")
+				gotT2 = r.FormValue("t2")
+				gotTypedVal = r.FormValue("typed")
+				if fhs := r.MultipartForm.File["t1"]; len(fhs) > 0 {
+					t.Errorf("expected t1 not uploaded as file")
+				}
+				if vals := r.MultipartForm.Value["typed"]; len(vals) > 0 {
+					gotTypedCT = "present"
+				}
+			case "/url":
+				urlHits.Add(1)
+				if err := r.ParseForm(); err != nil {
+					t.Errorf("ParseForm failed: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				gotURLEncodedKeyVal = r.PostFormValue("user@host")
+				gotURLEncodedEmptyKeyVal = r.PostFormValue("")
+				gotURLEncodedAmpKeyVal = r.PostFormValue("a&b")
+			case "/glob":
+				globHits.Add(1)
+				gotGlobQuery = r.URL.RawQuery
+			}
+			_, _ = w.Write([]byte("ok"))
+		}))
+		defer srv.Close()
+
+		// 1. formdata
+		formTOML := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `/form"
+
+[request.body]
+mode = "formdata"
+
+[[request.body.fields]]
+key = "t1"
+value = "/etc/hosts"
+
+[[request.body.fields]]
+key = "t2"
+value = "</etc/hosts"
+
+[[request.body.fields]]
+key = "typed"
+value = '@/etc/hosts;headers="x"\tail'
+content_type = "text/plain"
+`
+		// Test @ prefix on t1 as well
+		formTOML = strings.Replace(formTOML, `value = "/etc/hosts"`, `value = "@/etc/hosts"`, 1)
+		cmdForm, err := Generate(formTOML, httpexec.Options{Index: 0, CurlShell: "posix"}, false)
+		if err != nil {
+			t.Fatalf("Generate formTOML failed: %v", err)
+		}
+		if out, err := exec.Command("sh", "-c", cmdForm).CombinedOutput(); err != nil {
+			t.Fatalf("sh curl form failed: %v\n%s", err, string(out))
+		}
+		if formHits.Load() != 1 || gotT1 != "@/etc/hosts" || gotT2 != "</etc/hosts" || gotTypedVal != `@/etc/hosts;headers="x"\tail` || gotTypedCT != "present" {
+			t.Fatalf("unexpected formdata server observation: hits=%d t1=%q t2=%q typed=%q", formHits.Load(), gotT1, gotT2, gotTypedVal)
+		}
+
+		// 2. urlencoded
+		urlTOML := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `/url"
+
+[request.body]
+mode = "urlencoded"
+
+[request.body.fields]
+"" = "@/etc/hosts"
+"user@host" = "@/etc/hosts"
+"a&b" = "v=1"
+`
+		cmdURL, err := Generate(urlTOML, httpexec.Options{Index: 0, CurlShell: "posix"}, false)
+		if err != nil {
+			t.Fatalf("Generate urlTOML failed: %v", err)
+		}
+		if out, err := exec.Command("sh", "-c", cmdURL).CombinedOutput(); err != nil {
+			t.Fatalf("sh curl url failed: %v\n%s", err, string(out))
+		}
+		if urlHits.Load() != 1 || gotURLEncodedKeyVal != "@/etc/hosts" || gotURLEncodedEmptyKeyVal != "@/etc/hosts" || gotURLEncodedAmpKeyVal != "v=1" {
+			t.Fatalf("unexpected urlencoded server observation: hits=%d user@host=%q empty=%q amp=%q", urlHits.Load(), gotURLEncodedKeyVal, gotURLEncodedEmptyKeyVal, gotURLEncodedAmpKeyVal)
+		}
+
+		// 3. globoff
+		globTOML := `
+[[request]]
+method = "GET"
+url = "` + srv.URL + `/glob?r=[1-3]&s={a,b}"
+`
+		cmdGlob, err := Generate(globTOML, httpexec.Options{Index: 0, CurlShell: "posix"}, false)
+		if err != nil {
+			t.Fatalf("Generate globTOML failed: %v", err)
+		}
+		if out, err := exec.Command("sh", "-c", cmdGlob).CombinedOutput(); err != nil {
+			t.Fatalf("sh curl glob failed: %v\n%s", err, string(out))
+		}
+		if globHits.Load() != 1 || gotGlobQuery != "r=[1-3]&s={a,b}" {
+			t.Fatalf("expected single request without glob expansion, hits=%d query=%q", globHits.Load(), gotGlobQuery)
+		}
+	})
+}
+
+func stringQuoteTOML(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

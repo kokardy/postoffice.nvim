@@ -579,6 +579,23 @@ pm.request.url = "https://example.com/mutated";
 		}
 	})
 
+	t.Run("curl --shell flag", func(t *testing.T) {
+		tomlInput := "[[request]]\nmethod = \"GET\"\nurl = \"https://example.com/a'b\"\n"
+		psOut, stderr, code := runCLI(t, tomlInput, "curl", "--index", "0", "--shell", "powershell")
+		if code != 0 {
+			t.Fatalf("curl --shell powershell failed: %s", stderr)
+		}
+		if !strings.HasPrefix(psOut, "curl.exe -g ") || !strings.Contains(psOut, "-- 'https://example.com/a''b'") {
+			t.Fatalf("unexpected powershell curl output:\n%s", psOut)
+		}
+
+		_, errOut, errCode := runCLI(t, tomlInput, "curl", "--index", "0", "--shell", "cmd")
+		if errCode != 2 {
+			t.Fatalf("expected exit code 2 for unsupported shell, got %d", errCode)
+		}
+		assertErrorJSON(t, errOut, "CURL_ERROR")
+	})
+
 	t.Run("curl generation errors", func(t *testing.T) {
 		_, stderr, code := runCLI(t, "[[request]]\nurl = \"https://example.com\"", "curl", "--index", "3")
 		if code != 2 {

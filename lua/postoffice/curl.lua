@@ -58,6 +58,10 @@ function M.copy(bufnr, mask_secrets, on_done)
   if config.options.allow_external_files then
     table.insert(args, "--allow-external-files")
   end
+  if type(config.options.curl_shell) == "string" and config.options.curl_shell ~= "" then
+    table.insert(args, "--shell")
+    table.insert(args, config.options.curl_shell)
+  end
   if mask_secrets then
     table.insert(args, "--mask-secrets")
   end

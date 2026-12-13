@@ -206,6 +206,7 @@ func runCurl(args []string) {
 	allowCollectionInsecure := fs.Bool("allow-collection-insecure", false, "allow collection strict_ssl=false to skip TLS verification")
 	allowExternalFiles := fs.Bool("allow-external-files", false, "allow file/formdata references outside base-dir")
 	allowSideEffects := fs.Bool("allow-side-effects", false, "allow prerequest scripts and OAuth2 network fetches during curl generation")
+	shell := fs.String("shell", "auto", "target shell for quoting (auto|posix|powershell)")
 	maskSecrets := fs.Bool("mask-secrets", false, "mask secret values")
 	if err := fs.Parse(args); err != nil {
 		exitErr("INVALID_ARGS", err.Error(), 1)
@@ -230,6 +231,7 @@ func runCurl(args []string) {
 		AllowCollectionInsecure: *allowCollectionInsecure,
 		AllowExternalFiles:      *allowExternalFiles,
 		AllowCurlSideEffects:    *allowSideEffects,
+		CurlShell:               *shell,
 	}, *maskSecrets)
 	if err != nil {
 		exitErrFrom("CURL_ERROR", err, 2)

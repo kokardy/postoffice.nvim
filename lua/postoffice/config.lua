@@ -32,6 +32,7 @@ local M = {}
 ---@field insecure boolean
 ---@field allow_collection_insecure boolean
 ---@field allow_external_files boolean
+---@field curl_shell "auto"|"posix"|"powershell"
 ---@field env_search_dirs? string[]
 ---@field diagnostics PostofficeDiagnosticsConfig
 ---@field scripts PostofficeScriptsConfig
@@ -46,6 +47,7 @@ M.defaults = {
   insecure = false,
   allow_collection_insecure = false,
   allow_external_files = false,
+  curl_shell = "auto",
   env_search_dirs = nil,
   diagnostics = {
     enabled = true,

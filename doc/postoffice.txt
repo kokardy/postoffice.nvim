@@ -87,6 +87,7 @@ Optional setup function. Calling it merges `{opts}` deeply with defaults: >lua
     insecure = false,
     allow_collection_insecure = false,
     allow_external_files = false,
+    curl_shell = "auto",
     scripts = {
       enabled = "ask",
     },
@@ -147,6 +148,17 @@ Options: ~
     `formdata` can read files outside `base_dir` (absolute paths, `..`, or
     symlinks escaping `base_dir`). When `false` (default), external file
     references are rejected.
+
+                                                    *postoffice-config-curl_shell*
+`curl_shell` ("auto" | "posix" | "powershell", default: `"auto"`)
+    Target shell quoting style forwarded via `--shell` for
+    `:PostofficeCopyCurl`. `"auto"` selects `"posix"` (`curl`) on Unix and
+    `"powershell"` (`curl.exe`) on Windows. PowerShell output assumes
+    PowerShell 7.3+ (`$PSNativeCommandArgumentPassing = 'Standard'` or
+    `'Windows'`); Windows PowerShell 5.1 (`powershell.exe`) and `Legacy` mode
+    may split or strip `"` inside single-quoted arguments passed to `curl.exe`.
+    `cmd.exe` is intentionally unsupported because safe shell quoting cannot
+    be guaranteed.
 
                                                    *postoffice-config-scripts*
 `scripts` (table)
