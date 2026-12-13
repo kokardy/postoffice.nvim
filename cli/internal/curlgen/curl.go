@@ -3,6 +3,8 @@ package curlgen
 import (
 	"fmt"
 	"net/textproto"
+	"net/url"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -11,6 +13,11 @@ import (
 
 // Generate は TOML テキストと指定インデックスからシェルエスケープ済みの curl コマンド文字列を生成する。
 func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string, error) {
+	shellKind, err := resolveShell(opts.CurlShell)
+	if err != nil {
+		return "", err
+	}
+
 	opts.SkipBodyMaterialization = true
 	if !opts.AllowCurlSideEffects {
 		opts.DisableScripts = true
@@ -35,10 +42,19 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 		return v
 	}
 
+	quote := quotePOSIX
+	bin := "curl"
+	lineCont := " \\\n  "
+	if shellKind == "powershell" {
+		quote = quotePowerShell
+		bin = "curl.exe"
+		lineCont = " `\n  "
+	}
+
 	ppb := resolved.ProtocolProfileBehavior
 
 	var parts []string
-	parts = append(parts, "curl")
+	parts = append(parts, bin+" -g")
 
 	if skipVerify, _ := httpexec.EffectiveInsecureSkipVerify(opts, ppb); skipVerify {
 		parts = append(parts, "-k")
@@ -48,12 +64,15 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 		parts = append(parts, "-L")
 	}
 
-	method := strings.ToUpper(resolved.Method)
+	method := strings.ToUpper(strings.TrimSpace(resolved.Method))
 	if method == "" {
 		method = "GET"
 	}
+	if !isValidHTTPToken(method) {
+		return "", fmt.Errorf("不正な HTTP メソッドのため curl コマンドを生成できません: %q", method)
+	}
 	if method != "GET" || resolved.BodyMode != "" {
-		parts = append(parts, "-X "+shellQuote(method))
+		parts = append(parts, "-X "+quote(method))
 	}
 
 	dshDisabled := make(map[string]bool)
@@ -64,6 +83,9 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 				continue
 			}
 			canon := textproto.CanonicalMIMEHeaderKey(k)
+			if !isValidHTTPToken(canon) {
+				return "", fmt.Errorf("不正なシステムヘッダ名のため curl コマンドを生成できません: %q", k)
+			}
 			dshDisabled[canon] = true
 			if resolved.ExplicitHeaderKeys != nil && resolved.ExplicitHeaderKeys[canon] {
 				continue
@@ -72,7 +94,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 		}
 		sort.Strings(dshKeys)
 		for _, k := range dshKeys {
-			parts = append(parts, "-H "+shellQuote(k+":"))
+			parts = append(parts, "-H "+quote(k+":"))
 		}
 	}
 
@@ -83,11 +105,18 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 				user := expand(resolved.EffectiveAuth.Params["username"])
 				pass := expand(resolved.EffectiveAuth.Params["password"])
 				if user != "" || pass != "" {
+					if hasForbiddenControl(user, false, false) || hasForbiddenControl(pass, false, false) {
+						return "", fmt.Errorf("認証情報に不正な制御文字が含まれています")
+					}
 					passOut := pass
 					if maskSecrets && passOut != "" {
 						passOut = "********"
 					}
-					parts = append(parts, "--digest", "-u "+shellQuote(mask(user)+":"+passOut))
+					userOut := mask(user)
+					if hasForbiddenControl(userOut, false, false) {
+						return "", fmt.Errorf("認証情報に不正な制御文字が含まれています")
+					}
+					parts = append(parts, "--digest", "-u "+quote(userOut+":"+passOut))
 				}
 			}
 		case "ntlm":
@@ -101,66 +130,152 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 				}
 			}
 			if user != "" || pass != "" || domain != "" {
+				if hasForbiddenControl(user, false, false) || hasForbiddenControl(pass, false, false) || hasForbiddenControl(domain, false, false) {
+					return "", fmt.Errorf("認証情報に不正な制御文字が含まれています")
+				}
 				userOut := mask(user)
 				if domain != "" {
 					userOut = mask(domain) + `\` + userOut
+				}
+				if hasForbiddenControl(userOut, false, false) {
+					return "", fmt.Errorf("認証情報に不正な制御文字が含まれています")
 				}
 				passOut := pass
 				if maskSecrets && passOut != "" {
 					passOut = "********"
 				}
-				parts = append(parts, "--ntlm", "-u "+shellQuote(userOut+":"+passOut))
+				parts = append(parts, "--ntlm", "-u "+quote(userOut+":"+passOut))
 			}
 		}
 	}
 
 	hasCT := false
 	for _, h := range resolved.Headers {
+		if !isValidHTTPToken(h.Key) {
+			return "", fmt.Errorf("不正なヘッダ名のため curl コマンドを生成できません: %q", h.Key)
+		}
+		if hasForbiddenControl(h.Value, true, false) {
+			return "", fmt.Errorf("ヘッダ値 (%s) に不正な制御文字または改行が含まれています", h.Key)
+		}
+		keyOut := mask(h.Key)
+		valOut := mask(h.Value)
+		if !isValidHTTPToken(keyOut) || hasForbiddenControl(valOut, true, false) {
+			return "", fmt.Errorf("マスク後ヘッダ (%s) が不正です", h.Key)
+		}
 		if strings.EqualFold(h.Key, "Content-Type") {
 			hasCT = true
 		}
-		parts = append(parts, "-H "+shellQuote(mask(h.Key)+": "+mask(h.Value)))
+		parts = append(parts, "-H "+quote(keyOut+": "+valOut))
 	}
 	if resolved.SignedBody != nil && resolved.SignedContentType != "" && !hasCT && !dshDisabled["Content-Type"] {
-		parts = append(parts, "-H "+shellQuote("Content-Type: "+mask(resolved.SignedContentType)))
+		if hasForbiddenControl(resolved.SignedContentType, false, false) {
+			return "", fmt.Errorf("Content-Type に不正な制御文字が含まれています")
+		}
+		ctOut := mask(resolved.SignedContentType)
+		if hasForbiddenControl(ctOut, false, false) {
+			return "", fmt.Errorf("Content-Type に不正な制御文字が含まれています")
+		}
+		parts = append(parts, "-H "+quote("Content-Type: "+ctOut))
 	}
 
 	switch resolved.BodyMode {
 	case "raw", "graphql":
-		parts = append(parts, "--data-raw "+shellQuote(mask(resolved.RawBody)))
+		if hasForbiddenControl(resolved.RawBody, true, true) {
+			return "", fmt.Errorf("リクエストボディに許可されていない制御文字が含まれています")
+		}
+		parts = append(parts, "--data-raw "+quote(mask(resolved.RawBody)))
 	case "urlencoded":
 		if resolved.SignedBody != nil {
-			parts = append(parts, "--data-raw "+shellQuote(mask(string(resolved.SignedBody))))
+			rawSigned := string(resolved.SignedBody)
+			if hasForbiddenControl(rawSigned, true, true) {
+				return "", fmt.Errorf("署名済みリクエストボディに許可されていない制御文字が含まれています")
+			}
+			parts = append(parts, "--data-raw "+quote(mask(rawSigned)))
 		} else {
 			for _, kv := range resolved.URLEncoded {
-				parts = append(parts, "--data-urlencode "+shellQuote(mask(kv.Key)+"="+mask(kv.Value)))
+				if hasForbiddenControl(kv.Key, false, false) || hasForbiddenControl(kv.Value, true, true) {
+					return "", fmt.Errorf("urlencoded パラメータに許可されていない制御文字が含まれています")
+				}
+				keyOut := mask(kv.Key)
+				valOut := mask(kv.Value)
+				if strings.ContainsAny(keyOut, "@=") {
+					keyOut = url.QueryEscape(keyOut)
+				}
+				parts = append(parts, "--data-urlencode "+quote(keyOut+"="+valOut))
 			}
 		}
 	case "formdata":
 		if resolved.SignedBody != nil {
-			parts = append(parts, "--data-binary "+shellQuote(mask(string(resolved.SignedBody))))
+			rawSigned := string(resolved.SignedBody)
+			if hasForbiddenControl(rawSigned, true, true) {
+				return "", fmt.Errorf("署名済み multipart ボディに許可されていない制御文字が含まれています")
+			}
+			parts = append(parts, "--data-binary "+quote(mask(rawSigned)))
 		} else {
 			for _, fd := range resolved.FormParts {
+				if fd.Key == "" || strings.ContainsAny(fd.Key, "=;\"") || hasForbiddenControl(fd.Key, false, false) {
+					return "", fmt.Errorf("formdata のキー名が不正です: %q", fd.Key)
+				}
+				keyOut := mask(fd.Key)
+				if keyOut == "" || strings.ContainsAny(keyOut, "=;\"") || hasForbiddenControl(keyOut, false, false) {
+					return "", fmt.Errorf("formdata のキー名が不正です: %q", fd.Key)
+				}
+				ctOut := ""
+				if fd.ContentType != "" {
+					if strings.ContainsAny(fd.ContentType, ";\",") || hasForbiddenControl(fd.ContentType, false, false) {
+						return "", fmt.Errorf("formdata の Content-Type が不正です: %q", fd.ContentType)
+					}
+					ctOut = mask(fd.ContentType)
+					if strings.ContainsAny(ctOut, ";\",") || hasForbiddenControl(ctOut, false, false) {
+						return "", fmt.Errorf("formdata の Content-Type が不正です: %q", fd.ContentType)
+					}
+				}
 				if fd.FilePath != "" {
-					val := fmt.Sprintf("%s=@%s", mask(fd.Key), mask(fd.FilePath))
-					if fd.ContentType != "" {
-						val += ";type=" + mask(fd.ContentType)
+					if hasForbiddenControl(fd.FilePath, false, false) || strings.ContainsAny(fd.FilePath, ";\",") {
+						return "", fmt.Errorf("formdata のファイルパスに使用できない文字が含まれています: %q", fd.FilePath)
 					}
-					parts = append(parts, "-F "+shellQuote(val))
+					fileOut := mask(fd.FilePath)
+					if hasForbiddenControl(fileOut, false, false) || strings.ContainsAny(fileOut, ";\",") {
+						return "", fmt.Errorf("formdata のファイルパスに使用できない文字が含まれています: %q", fd.FilePath)
+					}
+					val := fmt.Sprintf("%s=@%s", keyOut, fileOut)
+					if ctOut != "" {
+						val += ";type=" + ctOut
+					}
+					parts = append(parts, "-F "+quote(val))
 				} else {
-					val := fmt.Sprintf("%s=%s", mask(fd.Key), mask(fd.Value))
-					if fd.ContentType != "" {
-						val += ";type=" + mask(fd.ContentType)
+					if hasForbiddenControl(fd.Value, true, true) {
+						return "", fmt.Errorf("formdata の値に許可されていない制御文字が含まれています")
 					}
-					parts = append(parts, "-F "+shellQuote(val))
+					valOut := mask(fd.Value)
+					if ctOut != "" {
+						val := fmt.Sprintf(`%s="%s";type=%s`, keyOut, escapeCurlFormQuoted(valOut), ctOut)
+						parts = append(parts, "-F "+quote(val))
+					} else {
+						parts = append(parts, "--form-string "+quote(keyOut+"="+valOut))
+					}
 				}
 			}
 		}
 	case "file":
-		parts = append(parts, "--data-binary "+shellQuote("@"+mask(resolved.FileSrc)))
+		if hasForbiddenControl(resolved.FileSrc, false, false) {
+			return "", fmt.Errorf("送信ファイルパスに不正な制御文字が含まれています")
+		}
+		fileOut := mask(resolved.FileSrc)
+		if hasForbiddenControl(fileOut, false, false) {
+			return "", fmt.Errorf("送信ファイルパスに不正な制御文字が含まれています")
+		}
+		parts = append(parts, "--data-binary "+quote("@"+fileOut))
 	}
 
-	parts = append(parts, shellQuote(mask(resolved.URL)))
+	if err := validateURL(resolved.URL); err != nil {
+		return "", err
+	}
+	maskedURL := mask(resolved.URL)
+	if hasForbiddenControl(maskedURL, false, false) {
+		return "", fmt.Errorf("URL に不正な制御文字が含まれています")
+	}
+	parts = append(parts, "-- "+quote(maskedURL))
 
 	if len(parts) <= 2 {
 		return strings.Join(parts, " "), nil
@@ -171,13 +286,130 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 			b.WriteString(p)
 			continue
 		}
-		b.WriteString(" \\\n  ")
+		b.WriteString(lineCont)
 		b.WriteString(p)
 	}
 	return b.String(), nil
 }
 
-// shellQuote は POSIX シェル向けに文字列をシングルクォートで安全にエスケープする。
-func shellQuote(s string) string {
+func resolveShell(shell string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(shell)) {
+	case "", "auto":
+		if runtime.GOOS == "windows" {
+			return "powershell", nil
+		}
+		return "posix", nil
+	case "posix":
+		return "posix", nil
+	case "powershell":
+		return "powershell", nil
+	default:
+		return "", fmt.Errorf("未対応のシェル種別です (%q)。auto, posix, powershell を指定してください（cmd.exe は安全なエスケープが困難なため非対応です）", shell)
+	}
+}
+
+func validateURL(rawURL string) error {
+	if rawURL == "" {
+		return fmt.Errorf("URL が空です")
+	}
+	if strings.HasPrefix(rawURL, "-") {
+		return fmt.Errorf("'-' で始まる URL は拒否されました: %q", rawURL)
+	}
+	if hasForbiddenControl(rawURL, false, false) {
+		return fmt.Errorf("URL に不正な制御文字または改行が含まれています")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("URL のパースに失敗しました: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("http / https 以外の URL スキームはサポートされていません: %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("URL にホストが含まれていません: %q", rawURL)
+	}
+	return nil
+}
+
+func isValidHTTPToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= '0' && c <= '9') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= 'a' && c <= 'z') {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func hasForbiddenControl(s string, allowTab bool, allowNewline bool) bool {
+	for _, r := range s {
+		if r == '\t' && allowTab {
+			continue
+		}
+		if (r == '\n' || r == '\r') && allowNewline {
+			continue
+		}
+		if (r >= 0 && r < 0x20) || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return true
+		}
+	}
+	return false
+}
+
+func escapeCurlFormQuoted(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	return strings.ReplaceAll(s, `"`, `\"`)
+}
+
+// quotePOSIX は POSIX シェル向けに文字列をシングルクォートで安全にエスケープする。
+func quotePOSIX(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// quotePowerShell は PowerShell 向けに文字列をシングルクォートで安全にエスケープする。
+func quotePowerShell(s string) string {
+	if !strings.ContainsAny(s, "\r\n\u2018\u2019\u201a\u201b") {
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	}
+	var exprParts []string
+	var chunk strings.Builder
+	flushChunk := func() {
+		if chunk.Len() == 0 {
+			return
+		}
+		exprParts = append(exprParts, "'"+strings.ReplaceAll(chunk.String(), "'", "''")+"'")
+		chunk.Reset()
+	}
+	for _, r := range s {
+		switch r {
+		case '\r':
+			flushChunk()
+			exprParts = append(exprParts, "[char]13")
+		case '\n':
+			flushChunk()
+			exprParts = append(exprParts, "[char]10")
+		case '\u2018', '\u2019', '\u201a', '\u201b':
+			flushChunk()
+			exprParts = append(exprParts, fmt.Sprintf("[char]0x%04x", r))
+		default:
+			chunk.WriteRune(r)
+		}
+	}
+	flushChunk()
+	if len(exprParts) == 0 {
+		return "''"
+	}
+	return "(" + strings.Join(exprParts, " + ") + ")"
 }

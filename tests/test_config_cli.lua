@@ -24,6 +24,7 @@ return h.suite("config & cli", function(ctx)
     assert.is_false(config.options.insecure)
     assert.is_false(config.options.allow_collection_insecure)
     assert.is_false(config.options.allow_external_files)
+    assert.equals("auto", config.options.curl_shell)
     assert.is_nil(config.options.env_search_dirs)
     assert.equals({ enabled = true }, config.options.diagnostics)
     assert.equals({ enabled = "ask" }, config.options.scripts)
@@ -55,6 +56,7 @@ return h.suite("config & cli", function(ctx)
       insecure = true,
       allow_collection_insecure = true,
       allow_external_files = true,
+      curl_shell = "powershell",
       env_search_dirs = { "/tmp/envs" },
       diagnostics = {
         enabled = false,
@@ -81,6 +83,7 @@ return h.suite("config & cli", function(ctx)
     assert.is_true(config.options.insecure)
     assert.is_true(config.options.allow_collection_insecure)
     assert.is_true(config.options.allow_external_files)
+    assert.equals("powershell", config.options.curl_shell)
     assert.equals({ "/tmp/envs" }, config.options.env_search_dirs)
     assert.equals({ enabled = false }, config.options.diagnostics)
     assert.equals({ enabled = false }, config.options.scripts)
@@ -104,6 +107,7 @@ return h.suite("config & cli", function(ctx)
     assert.is_true(config.defaults.diagnostics.enabled)
     assert.is_false(config.defaults.allow_collection_insecure)
     assert.is_false(config.defaults.allow_external_files)
+    assert.equals("auto", config.defaults.curl_shell)
     assert.equals("ask", config.defaults.scripts.enabled)
     assert.equals(262144, config.defaults.response_body.max_inline_bytes)
     assert.is_nil(config.defaults.response_body.output_dir)
@@ -113,6 +117,7 @@ return h.suite("config & cli", function(ctx)
     config.setup({})
     assert.is_false(config.options.allow_collection_insecure)
     assert.is_false(config.options.allow_external_files)
+    assert.equals("auto", config.options.curl_shell)
     assert.equals({ enabled = "ask" }, config.options.scripts)
     assert.equals("q", config.options.response_keymaps.close)
     assert.equals("vsplit", config.options.split_direction)
@@ -763,6 +768,23 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       assert.is_nil(args78:find("--disable-scripts", 1, true))
       local _, ext_count = args78:gsub("%-%-allow%-external%-files", "")
       assert.equals(2, ext_count)
+      assert.contains("--shell\nauto", args78)
+
+      h.write_file(captured_file, "")
+      config.setup({
+        cli_path = mock_cli,
+        curl_shell = "powershell",
+      })
+      local done9, err9 = false, nil
+      curl.copy(scripted_buf, false, function(_, err)
+        err9 = err
+        done9 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done9
+      end, 10))
+      assert.is_nil(err9)
+      assert.contains("--shell\npowershell", h.read_file(captured_file))
     end)
 
     vim.ui.select = orig_ui_select
