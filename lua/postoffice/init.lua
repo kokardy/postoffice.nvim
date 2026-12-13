@@ -15,13 +15,114 @@ local M = {
   _script_trust = {},
 }
 
+---@param line string
+---@param ml_delim "'''"|'"""'|nil
+---@return string active_code, "'''"|'"""'|nil next_ml_delim
+local function extract_toml_code_for_line(line, ml_delim)
+  local i = 1
+  local n = #line
+  local in_single = nil ---@type "'"|'"'|nil
+  local parts = {}
+
+  while i <= n do
+    local ch = line:sub(i, i)
+    if ml_delim == "'''" then
+      if line:sub(i, i + 2) == "'''" then
+        local j = i + 3
+        while j <= n and line:sub(j, j) == "'" do
+          j = j + 1
+        end
+        i = (j - i <= 5) and j or (i + 3)
+        ml_delim = nil
+      else
+        i = i + 1
+      end
+    elseif ml_delim == '"""' then
+      if ch == "\\" then
+        i = (i < n) and (i + 2) or (i + 1)
+      elseif line:sub(i, i + 2) == '"""' then
+        local j = i + 3
+        while j <= n and line:sub(j, j) == '"' do
+          j = j + 1
+        end
+        i = (j - i <= 5) and j or (i + 3)
+        ml_delim = nil
+      else
+        i = i + 1
+      end
+    elseif in_single == '"' then
+      if ch == "\\" then
+        i = (i < n) and (i + 2) or (i + 1)
+      elseif ch == '"' then
+        in_single = nil
+        i = i + 1
+      else
+        i = i + 1
+      end
+    elseif in_single == "'" then
+      if ch == "'" then
+        in_single = nil
+      end
+      i = i + 1
+    else
+      if line:sub(i, i + 2) == '"""' then
+        ml_delim = '"""'
+        i = i + 3
+      elseif line:sub(i, i + 2) == "'''" then
+        ml_delim = "'''"
+        i = i + 3
+      elseif ch == '"' then
+        in_single = '"'
+        i = i + 1
+      elseif ch == "'" then
+        in_single = "'"
+        i = i + 1
+      elseif ch == "#" then
+        break
+      else
+        table.insert(parts, ch)
+        i = i + 1
+      end
+    end
+  end
+
+  return table.concat(parts), ml_delim
+end
+
+---@param key_part string
+---@return string
+local function unquote_toml_key(key_part)
+  local trimmed = key_part:match("^%s*(.-)%s*$")
+  if (#trimmed >= 2 and vim.startswith(trimmed, '"') and vim.endswith(trimmed, '"'))
+    or (#trimmed >= 2 and vim.startswith(trimmed, "'") and vim.endswith(trimmed, "'"))
+  then
+    return trimmed:sub(2, -2)
+  end
+  return trimmed
+end
+
 ---@param toml_text string
 ---@return boolean
 local function buffer_has_scripts(toml_text)
-  for line in toml_text:gmatch("[^\r\n]+") do
-    local trimmed = line:match("^%s*(.-)%s*$")
-    if trimmed ~= "" and not vim.startswith(trimmed, "#") then
-      if trimmed:match("^%[.*%.scripts%]$") or trimmed:match("^scripts%.[%w_]+%s*=") then
+  local ml_delim = nil
+  for line in (toml_text .. "\n"):gmatch("(.-)\r?\n") do
+    local code
+    code, ml_delim = extract_toml_code_for_line(line, ml_delim)
+    local trimmed = code:match("^%s*(.-)%s*$")
+    if trimmed ~= "" then
+      local table_inner = trimmed:match("^%[(.-)%]$")
+      if table_inner then
+        local last_seg = table_inner:match("([^.]+)$") or ""
+        if unquote_toml_key(last_seg) == "scripts" then
+          return true
+        end
+      elseif trimmed:match("^scripts%s*%.%s*[^=]+=")
+        or trimmed:match('^"scripts"%s*%.%s*[^=]+=')
+        or trimmed:match("^'scripts'%s*%.%s*[^=]+=")
+        or trimmed:match("^scripts%s*=%s*{")
+        or trimmed:match('^"scripts"%s*=%s*{')
+        or trimmed:match("^'scripts'%s*=%s*{")
+      then
         return true
       end
     end
@@ -286,9 +387,13 @@ function M.run(on_done)
       execute_run(false)
     elseif choice.id == "deny_once" then
       execute_run(true)
-    else
+    elseif choice.id == "deny_session" then
       M._script_trust[trust_key] = false
       execute_run(true)
+    else
+      if on_done then
+        on_done(nil, "キャンセルされました")
+      end
     end
   end)
 end

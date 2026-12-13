@@ -128,12 +128,111 @@ file = "../secret.txt"
 	if _, err := Execute(tomlFormOut, Options{Index: 0, BaseDir: baseDir, AllowExternalFiles: true}); err != nil {
 		t.Fatalf("expected formdata external file allowed with AllowExternalFiles=true, got: %v", err)
 	}
+
+	// 5. テンプレート変数展開経由での外部パスも拒否される
+	tomlVarOut := `
+[collection.variables]
+secret_path = "../secret.txt"
+
+[[request]]
+method = "POST"
+url = "` + srv.URL + `/upload"
+
+[request.body]
+mode = "file"
+src = "{{secret_path}}"
+`
+	if _, err := Execute(tomlVarOut, Options{Index: 0, BaseDir: baseDir}); err == nil {
+		t.Fatal("expected variable-expanded external file rejected when AllowExternalFiles=false")
+	}
+
+	// 6. ディレクトリ自体の指定も拒否される
+	tomlDir := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `/upload"
+
+[request.body]
+mode = "file"
+src = "."
+`
+	if _, err := Execute(tomlDir, Options{Index: 0, BaseDir: baseDir}); err == nil {
+		t.Fatal("expected directory itself rejected when AllowExternalFiles=false")
+	}
+
+	// 7. dangling symlink（外部の未存在パス）と循環 symlink も Execute / ResolveRequest で拒否される
+	if runtime.GOOS != "windows" {
+		danglingSym := filepath.Join(baseDir, "dangling-escape.txt")
+		if err := os.Symlink(filepath.Join(parentDir, "nonexistent-secret.txt"), danglingSym); err != nil {
+			t.Skipf("symlink not supported: %v", err)
+		}
+		tomlDangling := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `/upload"
+
+[request.body]
+mode = "file"
+src = "dangling-escape.txt"
+`
+		if _, err := Execute(tomlDangling, Options{Index: 0, BaseDir: baseDir}); err == nil {
+			t.Fatal("expected dangling symlink escape rejected in Execute")
+		}
+		if _, err := ResolveRequest(tomlDangling, Options{Index: 0, BaseDir: baseDir, SkipBodyMaterialization: true}); err == nil {
+			t.Fatal("expected dangling symlink escape rejected in ResolveRequest")
+		}
+
+		loopA := filepath.Join(baseDir, "loop-a.txt")
+		loopB := filepath.Join(baseDir, "loop-b.txt")
+		if err := os.Symlink(loopB, loopA); err != nil {
+			t.Skipf("symlink not supported: %v", err)
+		}
+		if err := os.Symlink(loopA, loopB); err != nil {
+			t.Skipf("symlink not supported: %v", err)
+		}
+		tomlLoop := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `/upload"
+
+[request.body]
+mode = "file"
+src = "loop-a.txt"
+`
+		if _, err := Execute(tomlLoop, Options{Index: 0, BaseDir: baseDir}); err == nil {
+			t.Fatal("expected circular symlink rejected in Execute")
+		}
+		if _, err := ResolveRequest(tomlLoop, Options{Index: 0, BaseDir: baseDir, SkipBodyMaterialization: true}); err == nil {
+			t.Fatal("expected circular symlink rejected in ResolveRequest")
+		}
+	}
+
+	// 8. 相対 BaseDir + AllowExternalFiles=true でもパス二重結合しない
+	t.Chdir(parentDir)
+	receivedBody = ""
+	tomlRelBase := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `/upload"
+
+[request.body]
+mode = "file"
+src = "fixtures/payload.txt"
+`
+	if _, err := Execute(tomlRelBase, Options{Index: 0, BaseDir: "project", AllowExternalFiles: true}); err != nil {
+		t.Fatalf("expected relative BaseDir with AllowExternalFiles=true to succeed without double join, got: %v", err)
+	}
+	if receivedBody != "inside-payload" {
+		t.Fatalf("unexpected uploaded body with relative BaseDir: %q", receivedBody)
+	}
 }
 
 func TestDisableScriptsSkipsPreRequestAndTest(t *testing.T) {
-	var gotHeader string
+	var gotHeader, gotColHeader, gotFolderHeader string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotHeader = r.Header.Get("X-Mutated")
+		gotColHeader = r.Header.Get("X-Collection-Mutated")
+		gotFolderHeader = r.Header.Get("X-Folder-Mutated")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer srv.Close()
@@ -148,7 +247,27 @@ func TestDisableScriptsSkipsPreRequestAndTest(t *testing.T) {
 	}
 
 	tomlText := `
+[collection.scripts]
+prerequest = '''
+pm.request.headers.add({ key: "X-Collection-Mutated", value: "from-col" });
+'''
+test = '''
+pm.test("col test must not run", function() {});
+'''
+
+[[folder]]
+path = "Nested"
+
+[folder.scripts]
+prerequest = '''
+pm.request.headers.add({ key: "X-Folder-Mutated", value: "from-folder" });
+'''
+test = '''
+pm.test("folder test must not run", function() {});
+'''
+
 [[request]]
+folder = "Nested"
 method = "GET"
 url = "` + srv.URL + `/check"
 
@@ -171,8 +290,8 @@ pm.test("must not run", function() {
 	if err != nil {
 		t.Fatalf("Execute with DisableScripts failed: %v", err)
 	}
-	if gotHeader != "" {
-		t.Fatalf("expected prerequest not to mutate headers, got %q", gotHeader)
+	if gotHeader != "" || gotColHeader != "" || gotFolderHeader != "" {
+		t.Fatalf("expected prerequest not to mutate headers, got req=%q col=%q folder=%q", gotHeader, gotColHeader, gotFolderHeader)
 	}
 	if len(res.Tests) != 0 {
 		t.Fatalf("expected no tests executed when DisableScripts=true, got %+v", res.Tests)

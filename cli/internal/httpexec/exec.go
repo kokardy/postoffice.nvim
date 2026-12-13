@@ -719,6 +719,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		resolved.ExplicitHeaderKeys,
 		timeout,
 		insecureSkipVerify,
+		opts.DisableNetworkAuth,
 		tl,
 	)
 
@@ -1095,7 +1096,10 @@ func readFileLimited(path string, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return readLimitedFromFile(f, maxBytes)
+}
 
+func readLimitedFromFile(f *os.File, maxBytes int64) ([]byte, error) {
 	if info, statErr := f.Stat(); statErr == nil && info.Mode().IsRegular() && info.Size() > maxBytes {
 		return nil, fmt.Errorf("ファイルサイズが上限 (%d bytes) を超えています: %d bytes", maxBytes, info.Size())
 	}
@@ -1107,6 +1111,39 @@ func readFileLimited(path string, maxBytes int64) ([]byte, error) {
 		return nil, fmt.Errorf("ファイルサイズが上限 (%d bytes) を超えています", maxBytes)
 	}
 	return b, nil
+}
+
+func readRequestFileLimited(baseDir, safePath string, allowExternal bool, maxBytes int64) ([]byte, error) {
+	if allowExternal {
+		return readFileLimited(safePath, maxBytes)
+	}
+	_, evalBase, err := resolveBaseAndEvalDir(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	evalTarget, err := filepath.EvalSymlinks(safePath)
+	if err != nil {
+		return nil, err
+	}
+	if !isPathWithinDir(evalBase, evalTarget) || evalTarget == evalBase {
+		return nil, fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", safePath)
+	}
+	rel, err := filepath.Rel(evalBase, evalTarget)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(evalBase)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readLimitedFromFile(f, maxBytes)
 }
 
 func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string, preview string, isBinary bool, err error) {
@@ -1131,7 +1168,7 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 		if pathErr != nil {
 			return nil, "", "", true, pathErr
 		}
-		b, readErr := readFileLimited(safeSrc, defaultMaxRequestBodyBytes)
+		b, readErr := readRequestFileLimited(r.baseDir, safeSrc, r.allowExternalFiles, defaultMaxRequestBodyBytes)
 		if readErr != nil {
 			return nil, "", "", true, fmt.Errorf("送信ファイルの読み込みに失敗しました (%s): %w", safeSrc, readErr)
 		}
@@ -1152,7 +1189,7 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 				if remaining < 0 {
 					remaining = 0
 				}
-				fData, readErr := readFileLimited(safePartPath, remaining)
+				fData, readErr := readRequestFileLimited(r.baseDir, safePartPath, r.allowExternalFiles, remaining)
 				if readErr != nil {
 					return nil, "", "", true, fmt.Errorf("formdata ファイルの読み込みに失敗しました (%s): %w", safePartPath, readErr)
 				}
@@ -1611,26 +1648,141 @@ func isPathWithinDir(baseDir, targetPath string) bool {
 	return true
 }
 
+func resolveBaseAndEvalDir(baseDir string) (string, string, error) {
+	if strings.TrimSpace(baseDir) == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", "", fmt.Errorf("base_dir の取得に失敗しました: %w", err)
+		}
+		baseDir = wd
+	}
+	absBase, err := filepath.Abs(filepath.Clean(baseDir))
+	if err != nil {
+		return "", "", fmt.Errorf("base_dir の解決に失敗しました: %w", err)
+	}
+	evalBase, eErr := filepath.EvalSymlinks(absBase)
+	if eErr != nil {
+		if !errors.Is(eErr, os.ErrNotExist) {
+			return "", "", fmt.Errorf("base_dir のシンボリックリンク解決に失敗しました: %w", eErr)
+		}
+		evalBase = absBase
+	}
+	return absBase, evalBase, nil
+}
+
+func splitRelSegments(rel string) []string {
+	if rel == "" || rel == "." {
+		return nil
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != "" && p != "." {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func matchingBaseDir(absBase, evalBase, target string) (string, string, bool) {
+	if isPathWithinDir(evalBase, target) {
+		rel, err := filepath.Rel(evalBase, target)
+		if err == nil {
+			return evalBase, rel, true
+		}
+	}
+	if isPathWithinDir(absBase, target) {
+		rel, err := filepath.Rel(absBase, target)
+		if err == nil {
+			return absBase, rel, true
+		}
+	}
+	return "", "", false
+}
+
+func verifyNoDanglingSymlinkEscape(absBase, evalBase, absCandidate, rawLabel string) error {
+	startBase, rel, ok := matchingBaseDir(absBase, evalBase, absCandidate)
+	if !ok {
+		return fmt.Errorf("base_dir 外のファイル参照はデフォルトで拒否されています: %s (許可するには allow_external_files = true を設定してください)", rawLabel)
+	}
+	segs := splitRelSegments(rel)
+	if len(segs) == 0 {
+		return fmt.Errorf("base_dir 自体はファイルとして指定できません: %s", rawLabel)
+	}
+
+	const maxSymlinkHops = 40
+	hops := 0
+	cur := startBase
+
+	for len(segs) > 0 {
+		seg := segs[0]
+		segs = segs[1:]
+
+		next := filepath.Clean(filepath.Join(cur, seg))
+		if !isPathWithinDir(absBase, next) && !isPathWithinDir(evalBase, next) {
+			return fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", rawLabel)
+		}
+
+		info, err := os.Lstat(next)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("ファイルパスの検証に失敗しました (%s): %w", rawLabel, err)
+		}
+
+		if info.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return fmt.Errorf("シンボリックリンクの循環またはネスト上限超過によりファイル参照を拒否しました: %s", rawLabel)
+			}
+			linkTarget, rErr := os.Readlink(next)
+			if rErr != nil {
+				return fmt.Errorf("シンボリックリンクの読み取りに失敗しました (%s): %w", rawLabel, rErr)
+			}
+			resolvedTarget := linkTarget
+			if !filepath.IsAbs(resolvedTarget) {
+				resolvedTarget = filepath.Join(filepath.Dir(next), resolvedTarget)
+			}
+			absTarget, aErr := filepath.Abs(filepath.Clean(resolvedTarget))
+			if aErr != nil {
+				return fmt.Errorf("シンボリックリンク先の解決に失敗しました (%s): %w", rawLabel, aErr)
+			}
+			nextBase, nextRel, inBase := matchingBaseDir(absBase, evalBase, absTarget)
+			if !inBase {
+				return fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", rawLabel)
+			}
+			prefixSegs := splitRelSegments(nextRel)
+			if len(prefixSegs) == 0 && len(segs) == 0 {
+				return fmt.Errorf("base_dir 自体はファイルとして指定できません: %s", rawLabel)
+			}
+			cur = nextBase
+			segs = append(prefixSegs, segs...)
+			continue
+		}
+
+		cur = next
+	}
+	return nil
+}
+
 func resolveFilePathWithinBaseDir(baseDir, rawPath string, allowExternal bool) (string, error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
 		return "", nil
 	}
 	if allowExternal {
-		return resolveRelPath(baseDir, trimmed), nil
-	}
-	if strings.TrimSpace(baseDir) == "" {
-		if wd, err := os.Getwd(); err == nil {
-			baseDir = wd
+		resolved := resolveRelPath(baseDir, trimmed)
+		absResolved, err := filepath.Abs(filepath.Clean(resolved))
+		if err != nil {
+			return "", fmt.Errorf("ファイルパスの解決に失敗しました (%s): %w", trimmed, err)
 		}
+		return absResolved, nil
 	}
-	absBase, err := filepath.Abs(filepath.Clean(baseDir))
+
+	absBase, evalBase, err := resolveBaseAndEvalDir(baseDir)
 	if err != nil {
-		return "", fmt.Errorf("base_dir の解決に失敗しました: %w", err)
-	}
-	evalBase := absBase
-	if eb, eErr := filepath.EvalSymlinks(absBase); eErr == nil {
-		evalBase = eb
+		return "", err
 	}
 
 	var candidate string
@@ -1646,26 +1798,26 @@ func resolveFilePathWithinBaseDir(baseDir, rawPath string, allowExternal bool) (
 	if !isPathWithinDir(absBase, absCandidate) && !isPathWithinDir(evalBase, absCandidate) {
 		return "", fmt.Errorf("base_dir 外のファイル参照はデフォルトで拒否されています: %s (許可するには allow_external_files = true を設定してください)", trimmed)
 	}
+	if absCandidate == absBase || absCandidate == evalBase {
+		return "", fmt.Errorf("base_dir 自体はファイルとして指定できません: %s", trimmed)
+	}
 
-	if evalTarget, eErr := filepath.EvalSymlinks(absCandidate); eErr == nil {
-		if !isPathWithinDir(evalBase, evalTarget) {
+	evalTarget, eErr := filepath.EvalSymlinks(absCandidate)
+	if eErr == nil {
+		if !isPathWithinDir(evalBase, evalTarget) || evalTarget == evalBase {
 			return "", fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", trimmed)
 		}
-	} else if errors.Is(eErr, os.ErrNotExist) {
-		parent := filepath.Dir(absCandidate)
-		for {
-			if evalParent, pErr := filepath.EvalSymlinks(parent); pErr == nil {
-				if !isPathWithinDir(evalBase, evalParent) {
-					return "", fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", trimmed)
-				}
-				break
-			}
-			next := filepath.Dir(parent)
-			if next == parent {
-				break
-			}
-			parent = next
+		if info, sErr := os.Stat(evalTarget); sErr == nil && info.IsDir() {
+			return "", fmt.Errorf("ディレクトリはファイルとして指定できません: %s", trimmed)
 		}
+		return absCandidate, nil
+	}
+	if !errors.Is(eErr, os.ErrNotExist) {
+		return "", fmt.Errorf("ファイルパスのシンボリックリンク解決に失敗しました (%s): %w", trimmed, eErr)
+	}
+
+	if dErr := verifyNoDanglingSymlinkEscape(absBase, evalBase, absCandidate, trimmed); dErr != nil {
+		return "", dErr
 	}
 
 	return absCandidate, nil
@@ -1768,23 +1920,24 @@ func applyDisabledSystemHeaders(req *http.Request, ppb *tomlconv.ProtocolProfile
 }
 
 type redirectController struct {
-	initialReq        *http.Request
-	initialURL        *url.URL
-	initialOrigin     string
-	initialAuthHeader []string
-	maxRedirects      int
-	followAuthHeader  bool
-	effAuth           *auth.Config
-	appliedAuth       *auth.Applied
-	lastAppliedAuth   *auth.Applied
-	resolver          *vars.Resolver
-	effPPB            *tomlconv.ProtocolProfileBehavior
-	explicitHeaders   map[string]bool
-	timeout           time.Duration
-	insecure          bool
-	tl                *traceLogger
-	crossedOrigin     bool
-	downgraded        bool
+	initialReq         *http.Request
+	initialURL         *url.URL
+	initialOrigin      string
+	initialAuthHeader  []string
+	maxRedirects       int
+	followAuthHeader   bool
+	effAuth            *auth.Config
+	appliedAuth        *auth.Applied
+	lastAppliedAuth    *auth.Applied
+	resolver           *vars.Resolver
+	effPPB             *tomlconv.ProtocolProfileBehavior
+	explicitHeaders    map[string]bool
+	timeout            time.Duration
+	insecure           bool
+	disableNetworkAuth bool
+	tl                 *traceLogger
+	crossedOrigin      bool
+	downgraded         bool
 }
 
 func newRedirectController(
@@ -1798,6 +1951,7 @@ func newRedirectController(
 	explicitHeaders map[string]bool,
 	timeout time.Duration,
 	insecure bool,
+	disableNetworkAuth bool,
 	tl *traceLogger,
 ) *redirectController {
 	var initAuth []string
@@ -1811,21 +1965,22 @@ func newRedirectController(
 		initURL = initialReq.URL
 	}
 	return &redirectController{
-		initialReq:        initialReq,
-		initialURL:        initURL,
-		initialOrigin:     auth.OriginKey(initURL),
-		initialAuthHeader: initAuth,
-		maxRedirects:      maxRedirects,
-		followAuthHeader:  followAuthHeader,
-		effAuth:           effAuth,
-		appliedAuth:       appliedAuth,
-		lastAppliedAuth:   appliedAuth,
-		resolver:          resolver,
-		effPPB:            effPPB,
-		explicitHeaders:   explicitHeaders,
-		timeout:           timeout,
-		insecure:          insecure,
-		tl:                tl,
+		initialReq:         initialReq,
+		initialURL:         initURL,
+		initialOrigin:      auth.OriginKey(initURL),
+		initialAuthHeader:  initAuth,
+		maxRedirects:       maxRedirects,
+		followAuthHeader:   followAuthHeader,
+		effAuth:            effAuth,
+		appliedAuth:        appliedAuth,
+		lastAppliedAuth:    appliedAuth,
+		resolver:           resolver,
+		effPPB:             effPPB,
+		explicitHeaders:    explicitHeaders,
+		timeout:            timeout,
+		insecure:           insecure,
+		disableNetworkAuth: disableNetworkAuth,
+		tl:                 tl,
 	}
 }
 
@@ -1861,7 +2016,7 @@ func (rc *redirectController) prepareHop(nextReq, prevReq *http.Request, viaCoun
 				}
 			}
 		}
-		if err := resignRedirectRequest(nextReq, rc.effAuth, rc.resolver, &rc.lastAppliedAuth, rc.timeout, rc.insecure); err != nil {
+		if err := resignRedirectRequest(nextReq, rc.effAuth, rc.resolver, &rc.lastAppliedAuth, rc.timeout, rc.insecure, rc.disableNetworkAuth); err != nil {
 			return err
 		}
 	}
@@ -2010,6 +2165,7 @@ func resignRedirectRequest(
 	lastApplied **auth.Applied,
 	timeout time.Duration,
 	insecure bool,
+	disableNetworkAuth bool,
 ) error {
 	var prevApplied *auth.Applied
 	if lastApplied != nil {
@@ -2087,13 +2243,14 @@ func resignRedirectRequest(
 	}
 
 	reApplied, err := auth.ApplyWithContext(effAuth, resolver, auth.RequestContext{
-		Method:   nextReq.Method,
-		URL:      nextReq.URL.String(),
-		Headers:  hopHeaders,
-		Body:     hopBody,
-		Context:  nextReq.Context(),
-		Timeout:  timeout,
-		Insecure: insecure,
+		Method:         nextReq.Method,
+		URL:            nextReq.URL.String(),
+		Headers:        hopHeaders,
+		Body:           hopBody,
+		Context:        nextReq.Context(),
+		Timeout:        timeout,
+		Insecure:       insecure,
+		DisableNetwork: disableNetworkAuth,
 	})
 	if err != nil {
 		return err

@@ -615,6 +615,106 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       assert.equals(3, select_calls)
       assert.contains("--disable-scripts", h.read_file(captured_file))
 
+      -- 4b. allow_once / deny_once / unknown choice do not cache session trust
+      h.reset_postoffice_state()
+      config.setup({ cli_path = mock_cli })
+      h.write_file(captured_file, "")
+      local calls_once = 0
+      vim.ui.select = function(choices, _, on_choice)
+        calls_once = calls_once + 1
+        if calls_once == 1 then
+          on_choice(choices[2]) -- allow_once
+        elseif calls_once == 2 then
+          on_choice(choices[3]) -- deny_once
+        else
+          on_choice({ id = "unexpected", label = "unknown" })
+        end
+      end
+      local d_ao, e_ao = false, nil
+      postoffice.run(function(_, err)
+        e_ao = err
+        d_ao = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return d_ao
+      end, 10))
+      assert.is_nil(e_ao)
+      assert.is_nil(h.read_file(captured_file):find("--disable-scripts", 1, true))
+
+      h.write_file(captured_file, "")
+      local d_do, e_do = false, nil
+      postoffice.run(function(_, err)
+        e_do = err
+        d_do = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return d_do
+      end, 10))
+      assert.is_nil(e_do)
+      assert.contains("--disable-scripts", h.read_file(captured_file))
+
+      h.write_file(captured_file, "")
+      local d_uk, e_uk = false, nil
+      postoffice.run(function(_, err)
+        e_uk = err
+        d_uk = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return d_uk
+      end, 10))
+      assert.equals("キャンセルされました", e_uk)
+      assert.equals("", h.read_file(captured_file))
+      assert.equals(3, calls_once)
+
+      -- 4c. Inline table / commented header trigger prompt; multiline string body does not
+      local inline_toml = tmp_dir .. "/inline_scripts.toml"
+      local commented_toml = tmp_dir .. "/commented_scripts.toml"
+      local multiline_body_toml = tmp_dir .. "/multiline_body.toml"
+      h.write_file(inline_toml, '[[request]]\nmethod = "GET"\nurl = "https://example.com"\nscripts = { prerequest = "pm.variables.set(\\"x\\", \\"1\\")" }\n')
+      h.write_file(commented_toml, '[[request]]\nmethod = "GET"\nurl = "https://example.com"\n[request.scripts] # inline comment\nprerequest = "pm.variables.set(\\"x\\", \\"1\\")"\n')
+      h.write_file(multiline_body_toml, "[[request]]\nmethod = \"POST\"\nurl = \"https://example.com\"\nbody = '''\n[request.scripts]\nprerequest = \"noop\"\n'''\n")
+
+      for _, fpath in ipairs({ inline_toml, commented_toml }) do
+        h.reset_postoffice_state()
+        config.setup({ cli_path = mock_cli })
+        vim.cmd.edit(vim.fn.fnameescape(fpath))
+        local sb = vim.api.nvim_get_current_buf()
+        table.insert(created_bufs, sb)
+        local prompted = false
+        vim.ui.select = function(choices, _, on_choice)
+          prompted = true
+          on_choice(choices[2])
+        end
+        local d_sp = false
+        postoffice.run(function()
+          d_sp = true
+        end)
+        assert.is_true(vim.wait(3000, function()
+          return d_sp
+        end, 10))
+        assert.is_true(prompted, "expected script prompt for " .. fpath)
+      end
+
+      h.reset_postoffice_state()
+      config.setup({ cli_path = mock_cli })
+      vim.cmd.edit(vim.fn.fnameescape(multiline_body_toml))
+      local mb = vim.api.nvim_get_current_buf()
+      table.insert(created_bufs, mb)
+      local mb_prompted = false
+      vim.ui.select = function(_, _, _)
+        mb_prompted = true
+      end
+      h.write_file(captured_file, "")
+      local d_mb = false
+      postoffice.run(function()
+        d_mb = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return d_mb
+      end, 10))
+      assert.is_false(mb_prompted)
+      assert.contains("--disable-scripts", h.read_file(captured_file))
+
       -- 5. scripts.enabled = false / true and allow_external_files = true across run and copy_curl
       h.write_file(captured_file, "")
       config.setup({

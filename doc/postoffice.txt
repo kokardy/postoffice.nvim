@@ -403,8 +403,9 @@ if configured, or otherwise in:
   2. Nearest `.git` project root
   3. Current working directory (`getcwd()`)
 
-The selected environment is saved per buffer and also used as the default for
-newly opened buffers.
+The selected environment is saved per buffer, and the default environment
+for unassigned buffers is scoped per `.git` project root (or `base_dir`
+outside a Git repository).
 
 Local Overrides (`*.postman_environment.local.json`): ~
 Files ending in `.postman_environment.local.json` are excluded from the
