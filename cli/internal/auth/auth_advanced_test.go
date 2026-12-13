@@ -1191,6 +1191,27 @@ func TestOAuth2ClientCredentialsRedirectAndSchemeSecurity(t *testing.T) {
 				}
 			}
 		}
+
+		// Location ヘッダなしの 3xx 応答でもステータスコード判定で拒否されること
+		for _, status := range []int{http.StatusFound, http.StatusNotModified} {
+			noLocSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			}))
+			cfg := &Config{
+				Type: "oauth2",
+				Params: map[string]string{
+					"grant_type":     "client_credentials",
+					"accessTokenUrl": noLocSrv.URL + "/token",
+					"clientId":       "cid",
+					"clientSecret":   "csec",
+				},
+			}
+			_, err := ApplyWithContext(cfg, vars.NewResolver(nil, nil, nil, nil), RequestContext{})
+			noLocSrv.Close()
+			if err == nil || !strings.Contains(err.Error(), "リダイレクト") {
+				t.Fatalf("status=%d without Location: expected redirect error, got %v", status, err)
+			}
+		}
 	})
 
 	t.Run("warns on plaintext HTTP accessTokenUrl including cache hits, silent on HTTPS", func(t *testing.T) {
@@ -1261,18 +1282,39 @@ func TestOAuth2ClientCredentialsRedirectAndSchemeSecurity(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects unsupported accessTokenUrl schemes", func(t *testing.T) {
-		cfg := &Config{
-			Type: "oauth2",
-			Params: map[string]string{
-				"grant_type":     "client_credentials",
-				"accessTokenUrl": "file:///etc/passwd",
-				"clientId":       "cid",
-				"clientSecret":   "csec",
+	t.Run("rejects unsupported accessTokenUrl schemes and masks secrets on errors", func(t *testing.T) {
+		r := vars.NewResolver(nil, nil, nil, &postman.Environment{
+			Values: []postman.EnvVar{
+				{Key: "sec_path", Value: "super-secret-path-token", Type: "secret", Enabled: true},
 			},
+		})
+		cases := []struct {
+			name     string
+			tokenURL string
+		}{
+			{name: "file scheme", tokenURL: "file:///etc/{{sec_path}}"},
+			{name: "missing host path", tokenURL: "http:///{{sec_path}}"},
+			{name: "missing host root", tokenURL: "https://"},
+			{name: "opaque URL", tokenURL: "https:example.com/{{sec_path}}"},
+			{name: "parse failure with secret", tokenURL: "https://example.com/{{sec_path}}%zz"},
 		}
-		if _, err := ApplyWithContext(cfg, vars.NewResolver(nil, nil, nil, nil), RequestContext{}); err == nil {
-			t.Fatal("expected unsupported file:// accessTokenUrl rejected")
+		for _, tc := range cases {
+			cfg := &Config{
+				Type: "oauth2",
+				Params: map[string]string{
+					"grant_type":     "client_credentials",
+					"accessTokenUrl": tc.tokenURL,
+					"clientId":       "cid",
+					"clientSecret":   "csec",
+				},
+			}
+			_, err := ApplyWithContext(cfg, r, RequestContext{})
+			if err == nil {
+				t.Fatalf("%s: expected error for invalid accessTokenUrl %q", tc.name, tc.tokenURL)
+			}
+			if strings.Contains(err.Error(), "super-secret-path-token") {
+				t.Fatalf("%s: secret leaked in error: %v", tc.name, err)
+			}
 		}
 	})
 }
