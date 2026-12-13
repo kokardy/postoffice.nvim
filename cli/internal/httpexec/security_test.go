@@ -779,3 +779,46 @@ clientSecret = "csec-plain"
 		t.Fatalf("expected plaintext HTTP OAuth2 warning in RunResult.Warnings, got: %v", res.Warnings)
 	}
 }
+
+func TestDigestChallengeDowngradeAndInvalidQopRejected(t *testing.T) {
+	var mode atomic.Int32
+	var hits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if mode.Load() == 0 {
+			w.Header().Set("WWW-Authenticate", `Digest realm="api", nonce="n1", qop="auth", algorithm=MD5`)
+		} else {
+			w.Header().Set("WWW-Authenticate", `Digest realm="api", nonce="n1", qop="auth-conf", algorithm=SHA-256`)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	tomlCfg := `
+[[request]]
+method = "GET"
+url = "` + srv.URL + `/resource"
+
+[request.auth]
+type = "digest"
+username = "alice"
+password = "secret"
+algorithm = "SHA-256"
+`
+	if _, err := Execute(tomlCfg, Options{Index: 0}); err == nil {
+		t.Fatal("expected Execute to reject MD5 downgrade when SHA-256 is configured")
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 attempt without auth retry on downgrade, got %d", hits.Load())
+	}
+
+	hits.Store(0)
+	mode.Store(1)
+	if _, err := Execute(tomlCfg, Options{Index: 0}); err == nil {
+		t.Fatal("expected Execute to reject unsupported Digest qop")
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 attempt without auth retry on invalid qop, got %d", hits.Load())
+	}
+}

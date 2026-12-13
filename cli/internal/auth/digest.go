@@ -110,13 +110,14 @@ func BuildDigestAuthorization(p DigestParams) (string, string, error) {
 		alg = "MD5"
 	}
 	upperAlg := strings.ToUpper(alg)
-	switch upperAlg {
-	case "MD5", "MD5-SESS", "SHA-256", "SHA-256-SESS":
-	default:
-		return "", "", fmt.Errorf("digest: 未対応の algorithm です: %s", alg)
+	if !isSupportedDigestAlgorithm(upperAlg) {
+		return "", "", fmt.Errorf("digest: 未対応の algorithm です: %q", alg)
 	}
 
-	qop := selectDigestQop(p.Qop)
+	qop, err := selectDigestQop(p.Qop)
+	if err != nil {
+		return "", "", err
+	}
 	cnonce := strings.TrimSpace(p.CNonce)
 	if (qop != "" || strings.HasSuffix(upperAlg, "-SESS")) && cnonce == "" {
 		if p.NonceGen != nil {
@@ -176,28 +177,45 @@ func BuildDigestAuthorization(p DigestParams) (string, string, error) {
 	return "Digest " + strings.Join(parts, ", "), responseHex, nil
 }
 
-func selectDigestQop(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
+func isSupportedDigestAlgorithm(upperAlg string) bool {
+	switch upperAlg {
+	case "MD5", "MD5-SESS", "SHA-256", "SHA-256-SESS":
+		return true
+	default:
+		return false
 	}
-	parts := strings.Split(trimmed, ",")
+}
+
+func isAllowedDigestQop(opt string) bool {
+	return opt == "auth" || opt == "auth-int"
+}
+
+func parseAllowedDigestQops(raw string) []string {
 	var options []string
-	for _, part := range parts {
+	for _, part := range strings.Split(raw, ",") {
 		opt := strings.ToLower(strings.TrimSpace(part))
-		if opt != "" {
+		if isAllowedDigestQop(opt) {
 			options = append(options, opt)
 		}
 	}
+	return options
+}
+
+func selectDigestQop(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	options := parseAllowedDigestQops(trimmed)
+	if len(options) == 0 {
+		return "", fmt.Errorf("digest: 未対応の qop です: %q", trimmed)
+	}
 	for _, opt := range options {
 		if opt == "auth" {
-			return "auth"
+			return "auth", nil
 		}
 	}
-	if len(options) > 0 {
-		return options[0]
-	}
-	return ""
+	return options[0], nil
 }
 
 func digestHashString(upperAlg string, s string) string {
