@@ -405,8 +405,12 @@ func SaveLocalOverride(basePath string, updates map[string]*string) error {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicWithDirPerm(path, data, perm, 0o755)
+}
+
+func writeFileAtomicWithDirPerm(path string, data []byte, perm, dirPerm os.FileMode) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, ".postoffice-*.tmp")
