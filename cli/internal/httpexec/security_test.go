@@ -714,3 +714,68 @@ max_redirects = 100
 		t.Fatalf("expected 302 and no max_redirects clamp warning when follow_redirects=false, status=%d warnings=%v", resNoFollow.StatusCode, resNoFollow.Warnings)
 	}
 }
+
+func TestOAuth2ClientCredentialsRedirectAndHTTPWarning(t *testing.T) {
+	var evilHits atomic.Int32
+	evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "evil"})
+	}))
+	defer evilSrv.Close()
+
+	redirTokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evilSrv.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer redirTokenSrv.Close()
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("api-ok"))
+	}))
+	defer apiSrv.Close()
+
+	tomlRedir := `
+[[request]]
+method = "GET"
+url = "` + apiSrv.URL + `/data"
+
+[request.auth]
+type = "oauth2"
+grant_type = "client_credentials"
+accessTokenUrl = "` + redirTokenSrv.URL + `/token"
+clientId = "cid"
+clientSecret = "csec"
+client_authentication = "body"
+`
+	if _, err := Execute(tomlRedir, Options{Index: 0}); err == nil {
+		t.Fatal("expected Execute to fail when OAuth2 token endpoint redirects")
+	}
+	if evilHits.Load() != 0 {
+		t.Fatalf("expected 0 hits on redirect target, got %d", evilHits.Load())
+	}
+
+	okTokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "plain-http-tok"})
+	}))
+	defer okTokenSrv.Close()
+
+	tomlHTTP := `
+[[request]]
+method = "GET"
+url = "` + apiSrv.URL + `/data"
+
+[request.auth]
+type = "oauth2"
+grant_type = "client_credentials"
+accessTokenUrl = "` + okTokenSrv.URL + `/token"
+clientId = "cid-plain"
+clientSecret = "csec-plain"
+`
+	res, err := Execute(tomlHTTP, Options{Index: 0})
+	if err != nil {
+		t.Fatalf("Execute HTTP OAuth2 failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "HTTPS の利用を推奨") {
+		t.Fatalf("expected plaintext HTTP OAuth2 warning in RunResult.Warnings, got: %v", res.Warnings)
+	}
+}

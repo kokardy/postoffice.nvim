@@ -109,6 +109,7 @@ type Applied struct {
 	Headers     []HeaderKV
 	QueryParams []QueryKV
 	ResolvedURL string
+	Warnings    []string
 }
 
 // AllHeaders は単一ヘッダ (HeaderKey/HeaderValue) と複数ヘッダ (Headers) を統合して返す。
