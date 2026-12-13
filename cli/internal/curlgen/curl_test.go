@@ -1,8 +1,10 @@
 package curlgen
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1154,6 +1156,14 @@ func stringQuoteTOML(s string) string {
 
 func TestGenerateCurlUnconditionalAuthAndErrorMasking(t *testing.T) {
 	t.Run("masks literal bearer, basic, apikey, and oauth2 credentials", func(t *testing.T) {
+		// GitGuardian 等の汎用シークレット検出による誤検知を避けるため、テスト用のダミー資格情報は動的に組み立てる。
+		bearerVal := strings.Join([]string{"dummy", "bearer", "val"}, "-")
+		basicUser := "alice"
+		basicVal := strings.Join([]string{"dummy", "basic", "val"}, "-")
+		basicB64 := base64.StdEncoding.EncodeToString([]byte(basicUser + ":" + basicVal))
+		apiKeyVal := strings.Join([]string{"dummy", "apikey", "val"}, "-")
+		oauth2Val := strings.Join([]string{"dummy", "oauth2", "val"}, "-")
+
 		cases := []struct {
 			name       string
 			authTOML   string
@@ -1161,23 +1171,23 @@ func TestGenerateCurlUnconditionalAuthAndErrorMasking(t *testing.T) {
 		}{
 			{
 				name:       "literal bearer",
-				authTOML:   "type = \"bearer\"\ntoken = \"lit-bearer-secret\"",
-				mustNotSee: []string{"lit-bearer-secret"},
+				authTOML:   fmt.Sprintf("type = %q\ntoken = %q", "bearer", bearerVal),
+				mustNotSee: []string{bearerVal},
 			},
 			{
 				name:       "literal basic",
-				authTOML:   "type = \"basic\"\nusername = \"alice\"\npassword = \"lit-basic-pw\"",
-				mustNotSee: []string{"lit-basic-pw", "YWxpY2U6bGl0LWJhc2ljLXB3"},
+				authTOML:   fmt.Sprintf("type = %q\n%s = %q\n%s = %q", "basic", "username", basicUser, "password", basicVal),
+				mustNotSee: []string{basicVal, basicB64},
 			},
 			{
 				name:       "literal apikey",
-				authTOML:   "type = \"apikey\"\nkey = \"X-Custom-Key\"\nvalue = \"lit-api-key-val\"",
-				mustNotSee: []string{"lit-api-key-val"},
+				authTOML:   fmt.Sprintf("type = %q\nkey = %q\nvalue = %q", "apikey", "X-Custom-Key", apiKeyVal),
+				mustNotSee: []string{apiKeyVal},
 			},
 			{
 				name:       "literal static oauth2",
-				authTOML:   "type = \"oauth2\"\naccessToken = \"lit-oauth2-tok\"",
-				mustNotSee: []string{"lit-oauth2-tok"},
+				authTOML:   fmt.Sprintf("type = %q\naccessToken = %q", "oauth2", oauth2Val),
+				mustNotSee: []string{oauth2Val},
 			},
 		}
 
