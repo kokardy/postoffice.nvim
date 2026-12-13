@@ -185,6 +185,9 @@ exit 1
   end)
 
   ctx.it("preserves original file permissions (0600, 0640) on save and uses 0644 default for new files", function()
+    if vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1 then
+      h.skip("POSIX permissions are not enforced on Windows")
+    end
     local uv = vim.uv or vim.loop
     local mock_cli = h.write_mock_script(
       tmp_dir,
@@ -236,16 +239,26 @@ exit 0
     local mode_new = st_new.mode % 512
     assert.is_true(mode_new >= tonumber("600", 8) and mode_new <= tonumber("644", 8))
     assert.equals(0, mode_new % 2)
+
+    -- 4. 230 バイト超の長いファイル名でも一時ファイル名が NAME_MAX を超えず保存できること
+    local long_name = string.rep("a", 230) .. ".json"
+    local long_file = tmp_dir .. "/" .. long_name
+    local ok_long, long_err = buffer._write_file_atomic(long_file, '{"long":true}\n')
+    assert.is_true(ok_long, tostring(long_err))
+    assert.equals('{"long":true}\n', h.read_file(long_file))
   end)
 
   ctx.it("creates temp files with O_EXCL (wx) and never overwrites pre-planted temp symlinks", function()
+    if vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1 then
+      h.skip("symlink test requires POSIX environment")
+    end
     local uv = vim.uv or vim.loop
     local target = tmp_dir .. "/target.json"
     local victim = tmp_dir .. "/victim.txt"
     h.write_file(target, '{"orig":1}\n')
     h.write_file(victim, "KEEP_VICTIM")
 
-    local planted_tmp = string.format("%s.postoffice.tmp.%d.fixedtoken", target, vim.fn.getpid())
+    local planted_tmp = string.format("%s/.postoffice.tmp.%d.fixedtoken", tmp_dir, vim.fn.getpid())
     local ok_sym, sym_err = uv.fs_symlink(victim, planted_tmp)
     assert.is_true(ok_sym, tostring(sym_err))
 
@@ -274,29 +287,60 @@ exit 0
     assert.equals(2, calls)
     assert.equals("KEEP_VICTIM", h.read_file(victim))
     assert.equals('{"new":2}\n', h.read_file(target))
+
+    -- EEXIST 以外の失敗（存在しない親ディレクトリ等）ではリトライせず即座に終了すること
+    local non_eexist_calls = 0
+    local ok_missing_dir, err_missing_dir = buffer._write_file_atomic(tmp_dir .. "/no-such-dir/col.json", "x", {
+      random_hex = function()
+        non_eexist_calls = non_eexist_calls + 1
+        return "once"
+      end,
+      max_attempts = 5,
+    })
+    assert.is_false(ok_missing_dir)
+    assert.is_not_nil(err_missing_dir)
+    assert.equals(1, non_eexist_calls)
   end)
 
-  ctx.it("preserves symlink and target permissions on save and rejects dangling symlinks", function()
+  ctx.it("preserves multi-hop/relative symlinks and rejects dangling links or directories", function()
+    if vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1 then
+      h.skip("symlink test requires POSIX environment")
+    end
     local uv = vim.uv or vim.loop
     local sub_dir = tmp_dir .. "/linked"
+    local other_dir = tmp_dir .. "/other"
     assert.equals(1, vim.fn.mkdir(sub_dir, "p"))
+    assert.equals(1, vim.fn.mkdir(other_dir, "p"))
 
+    -- 相対パス・多段シンボリックリンク（link2 -> link1 -> ../linked/real.json）
     local real_path = sub_dir .. "/real.postman_collection.json"
-    local link_path = tmp_dir .. "/link.postman_collection.json"
+    local link1_path = other_dir .. "/link1.postman_collection.json"
+    local link2_path = tmp_dir .. "/link2.postman_collection.json"
     h.write_file(real_path, '{"v":1}\n')
     assert.is_true(uv.fs_chmod(real_path, tonumber("600", 8)))
-    local ok_sym, sym_err = uv.fs_symlink(real_path, link_path)
-    assert.is_true(ok_sym, tostring(sym_err))
+    assert.is_true(uv.fs_symlink("../linked/real.postman_collection.json", link1_path))
+    assert.is_true(uv.fs_symlink(link1_path, link2_path))
 
-    local ok_save, save_err = buffer._write_file_atomic(link_path, '{"v":2}\n')
+    local ok_save, save_err = buffer._write_file_atomic(link2_path, '{"v":2}\n')
     assert.is_true(ok_save, tostring(save_err))
 
-    local lstat_link = uv.fs_lstat(link_path)
-    assert.is_not_nil(lstat_link)
-    assert.equals("link", lstat_link.type)
+    local lstat_link2 = uv.fs_lstat(link2_path)
+    assert.is_not_nil(lstat_link2)
+    assert.equals("link", lstat_link2.type)
     assert.equals('{"v":2}\n', h.read_file(real_path))
-    local st_real = uv.fs_stat(real_path)
-    assert.equals(tonumber("600", 8), st_real.mode % 512)
+    assert.equals(tonumber("600", 8), uv.fs_stat(real_path).mode % 512)
+
+    -- 直接指定のディレクトリおよびディレクトリへのシンボリックリンクを拒否すること
+    local ok_dir, err_dir = buffer._write_file_atomic(sub_dir, "nope")
+    assert.is_false(ok_dir)
+    assert.is_not_nil(err_dir)
+
+    local dir_link = tmp_dir .. "/dir-link"
+    assert.is_true(uv.fs_symlink(sub_dir, dir_link))
+    local ok_dir_link, err_dir_link = buffer._write_file_atomic(dir_link, "nope")
+    assert.is_false(ok_dir_link)
+    assert.is_not_nil(err_dir_link)
+    assert.equals("link", uv.fs_lstat(dir_link).type)
 
     -- 壊れたシンボリックリンクは拒否し、リンク先を新規作成しないこと
     local missing_target = tmp_dir .. "/never-created.json"
@@ -308,5 +352,66 @@ exit 0
     assert.is_false(ok_dangling)
     assert.is_not_nil(err_dangling)
     assert.is_nil(uv.fs_lstat(missing_target))
+  end)
+
+  ctx.it("handles short writes and cleans up temp files and descriptors on write/fchmod errors", function()
+    local uv = vim.uv or vim.loop
+    local target = tmp_dir .. "/short-write.json"
+    h.write_file(target, '{"orig":true}\n')
+
+    -- 1. short write ループの検証（1 回あたり最大 4 バイトしか書けない状況をシミュレート）
+    local orig_fs_write = uv.fs_write
+    local write_calls = 0
+    uv.fs_write = function(fd, data, offset)
+      write_calls = write_calls + 1
+      return orig_fs_write(fd, data:sub(1, 4), offset)
+    end
+    local ok_short, err_short = buffer._write_file_atomic(target, '{"short":"ok"}\n')
+    uv.fs_write = orig_fs_write
+    assert.is_true(ok_short, tostring(err_short))
+    assert.is_true(write_calls >= 4)
+    assert.equals('{"short":"ok"}\n', h.read_file(target))
+
+    -- 2. written == 0 / fs_fchmod エラー時に fd が閉じられ一時ファイルが残存しないこと
+    local close_calls = 0
+    local orig_fs_close = uv.fs_close
+    uv.fs_close = function(fd)
+      close_calls = close_calls + 1
+      return orig_fs_close(fd)
+    end
+
+    uv.fs_write = function()
+      return 0, nil
+    end
+    local ok_zero, _ = buffer._write_file_atomic(target, "abc", {
+      random_hex = function()
+        return "zerotok"
+      end,
+    })
+    uv.fs_write = orig_fs_write
+    assert.is_false(ok_zero)
+    assert.is_nil(uv.fs_lstat(string.format("%s/.postoffice.tmp.%d.zerotok", tmp_dir, vim.fn.getpid())))
+
+    local orig_fchmod = uv.fs_fchmod
+    uv.fs_fchmod = function()
+      return nil, "EPERM: mock chmod error"
+    end
+    local ok_chmod_err, err_chmod = buffer._write_file_atomic(target, "abc", {
+      random_hex = function()
+        return "chmodtok"
+      end,
+    })
+    uv.fs_fchmod = orig_fchmod
+    uv.fs_close = orig_fs_close
+
+    if vim.fn.has("win32") == 0 and vim.fn.has("win64") == 0 then
+      assert.is_false(ok_chmod_err)
+      assert.contains("mock chmod error", err_chmod)
+      assert.equals(2, close_calls)
+    else
+      assert.equals(1, close_calls)
+    end
+    assert.is_nil(uv.fs_lstat(string.format("%s/.postoffice.tmp.%d.chmodtok", tmp_dir, vim.fn.getpid())))
+    assert.equals('{"short":"ok"}\n', h.read_file(target))
   end)
 end)

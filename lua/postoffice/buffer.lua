@@ -105,27 +105,36 @@ end
 ---@return string|nil, integer|nil, boolean, string|nil
 local function resolve_write_target(path)
   local default_mode = tonumber("644", 8)
-  local lstat = uv.fs_lstat(path)
+  local lstat, lstat_err, lstat_err_name = uv.fs_lstat(path)
   if not lstat then
-    return path, default_mode, false, nil
-  end
-  if lstat.type == "directory" then
-    return nil, nil, false, "対象パスはディレクトリです: " .. path
+    if lstat_err_name == "ENOENT" or tostring(lstat_err or ""):match("^ENOENT") then
+      return path, default_mode, false, nil
+    end
+    return nil, nil, false, "ファイル情報の取得に失敗しました: " .. tostring(lstat_err or path)
   end
   if lstat.type == "link" then
     local real, real_err = uv.fs_realpath(path)
     if not real or real == "" then
       return nil, nil, false, "シンボリックリンク先を解決できません: " .. tostring(real_err or path)
     end
-    local st, st_err = uv.fs_stat(real)
+    local st, st_err = uv.fs_lstat(real)
     if not st then
       return nil, nil, false, "シンボリックリンク先の情報取得に失敗しました: " .. tostring(st_err or real)
     end
-    if st.type == "directory" then
-      return nil, nil, false, "シンボリックリンク先がディレクトリです: " .. real
+    if st.type ~= "file" then
+      return nil,
+        nil,
+        false,
+        string.format("通常ファイル以外のシンボリックリンク先 (%s) へは保存できません: %s", tostring(st.type), real)
     end
     local mode = type(st.mode) == "number" and (st.mode % 512) or default_mode
     return real, mode, true, nil
+  end
+  if lstat.type ~= "file" then
+    return nil,
+      nil,
+      false,
+      string.format("通常ファイル以外の対象 (%s) へは保存できません: %s", tostring(lstat.type), path)
   end
   local mode = type(lstat.mode) == "number" and (lstat.mode % 512) or default_mode
   return path, mode, true, nil
@@ -148,9 +157,15 @@ local function write_file_atomic(path, content, opts)
   local restricted_mode = tonumber("600", 8)
   local create_mode = preserve_mode and restricted_mode or target_mode
 
+  local dir = vim.fs.dirname(target_path)
+  if not dir or dir == "" then
+    dir = "."
+  end
+  local sep = (dir:sub(-1) == "/" or dir:sub(-1) == "\\") and "" or "/"
+
   local fd, tmp_path, last_err
   for _ = 1, max_attempts do
-    local candidate = string.format("%s.postoffice.tmp.%d.%s", target_path, vim.fn.getpid(), rand_fn())
+    local candidate = string.format("%s%s.postoffice.tmp.%d.%s", dir, sep, vim.fn.getpid(), rand_fn())
     local opened_fd, open_err, err_name = uv.fs_open(candidate, "wx", create_mode)
     if opened_fd then
       fd = opened_fd
@@ -179,7 +194,7 @@ local function write_file_atomic(path, content, opts)
   end
 
   local is_win = vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1
-  if preserve_mode and not is_win and target_mode ~= create_mode then
+  if preserve_mode and not is_win then
     local ok_chmod, chmod_err = uv.fs_fchmod(fd, target_mode)
     if not ok_chmod then
       pcall(uv.fs_close, fd)
