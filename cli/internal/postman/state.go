@@ -75,7 +75,7 @@ func SaveCollectionState(stateDir, key string, updates map[string]*string) error
 		return nil
 	}
 	targetPath := collectionStatePath(stateDir, key)
-	return WithFileLock(targetPath, func() error {
+	return WithFileLockWithDirPerm(targetPath, 0o700, func() error {
 		state, err := LoadCollectionState(stateDir, key)
 		if err != nil {
 			return err
@@ -92,6 +92,6 @@ func SaveCollectionState(stateDir, key string, updates map[string]*string) error
 			return fmt.Errorf("コレクション状態ファイルの JSON シリアライズに失敗しました: %w", err)
 		}
 		payload = append(payload, '\n')
-		return writeFileAtomic(targetPath, payload, 0o600)
+		return writeFileAtomicWithDirPerm(targetPath, payload, 0o600, 0o700)
 	})
 }

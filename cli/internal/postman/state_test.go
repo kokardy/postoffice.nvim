@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -397,6 +398,80 @@ func TestFileLockStaleCleanupAndConcurrency(t *testing.T) {
 	localLock := LocalOverridePath(baseEnvPath) + ".lock"
 	if _, err := os.Stat(localLock); !os.IsNotExist(err) {
 		t.Fatalf("local override lock file should be removed, stat err=%v", err)
+	}
+}
+
+func TestSaveCollectionStateDirPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory permissions are not enforced on Windows")
+	}
+
+	root := t.TempDir()
+
+	// 1. 新規 stateDir（ネストした親ディレクトリ含む）は 0700、状態ファイルは 0600 で作成されること
+	nestedParent := filepath.Join(root, "nested")
+	stateDir := filepath.Join(nestedParent, "state")
+	key := CollectionStateKey("/tmp/c.json", "", "Col")
+	if err := SaveCollectionState(stateDir, key, map[string]*string{"k": strPtr("v")}); err != nil {
+		t.Fatalf("SaveCollectionState failed: %v", err)
+	}
+
+	for _, dirPath := range []string{nestedParent, stateDir} {
+		info, err := os.Stat(dirPath)
+		if err != nil {
+			t.Fatalf("stat %s failed: %v", dirPath, err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("expected dir %s perm 0700, got %04o", dirPath, perm)
+		}
+	}
+	stateFileInfo, err := os.Stat(collectionStatePath(stateDir, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := stateFileInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected state file perm 0600, got %04o", perm)
+	}
+
+	// 2. 既存の 0755 stateDir は上書き変更されないこと
+	preDir := filepath.Join(root, "preexisting")
+	if err := os.MkdirAll(preDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(preDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveCollectionState(preDir, key, map[string]*string{"k2": strPtr("v2")}); err != nil {
+		t.Fatalf("SaveCollectionState on preexisting dir failed: %v", err)
+	}
+	preInfo, err := os.Stat(preDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := preInfo.Mode().Perm(); perm != 0o755 {
+		t.Fatalf("expected preexisting stateDir perm 0755 preserved, got %04o", perm)
+	}
+
+	// 3. プロジェクト側の通常 WithFileLock / writeFileAtomic は 0700 に制限されず既存の 0755 (umask 適用) 動作を維持すること
+	refDir := filepath.Join(root, "ref-0755")
+	if err := os.MkdirAll(refDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refInfo, err := os.Stat(refDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	projDir := filepath.Join(root, "project-lock-dir")
+	if err := WithFileLock(filepath.Join(projDir, "col.json"), func() error { return nil }); err != nil {
+		t.Fatalf("WithFileLock failed: %v", err)
+	}
+	projInfo, err := os.Stat(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := projInfo.Mode().Perm(); perm != refInfo.Mode().Perm() {
+		t.Fatalf("expected project lock dir perm %04o, got %04o", refInfo.Mode().Perm(), perm)
 	}
 }
 
