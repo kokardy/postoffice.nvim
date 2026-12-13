@@ -153,8 +153,12 @@ Options: ~
 `curl_shell` ("auto" | "posix" | "powershell", default: `"auto"`)
     Target shell quoting style forwarded via `--shell` for
     `:PostofficeCopyCurl`. `"auto"` selects `"posix"` (`curl`) on Unix and
-    `"powershell"` (`curl.exe`) on Windows. `cmd.exe` is intentionally
-    unsupported because safe shell quoting cannot be guaranteed.
+    `"powershell"` (`curl.exe`) on Windows. PowerShell output assumes
+    PowerShell 7.3+ (`$PSNativeCommandArgumentPassing = 'Standard'` or
+    `'Windows'`); Windows PowerShell 5.1 (`powershell.exe`) and `Legacy` mode
+    may split or strip `"` inside single-quoted arguments passed to `curl.exe`.
+    `cmd.exe` is intentionally unsupported because safe shell quoting cannot
+    be guaranteed.
 
                                                    *postoffice-config-scripts*
 `scripts` (table)

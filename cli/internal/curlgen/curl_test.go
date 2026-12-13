@@ -509,7 +509,7 @@ service = "execute-api"
 			t.Fatalf("Generate awsv4 formdata failed: %v", err)
 		}
 		if !strings.Contains(outAWS, "-H 'Content-Type: multipart/form-data; boundary=") ||
-			!strings.Contains(outAWS, "--data-binary '") ||
+			!strings.Contains(outAWS, "--data-raw '") ||
 			!strings.Contains(outAWS, `name="field1"`) {
 			t.Fatalf("expected exact signed formdata payload and Content-Type in curl:\n%s", outAWS)
 		}
@@ -781,11 +781,32 @@ url = "https://api.example.com/items?a=[1-3]&b={x,y}"
 			"https://example.com/ok\nX-Injected: 1",
 			"https://example.com/ok\x00evil",
 			"https:///missing-host",
+			"http://:8080/path",
+			"https://user:pass@:443/",
+			" https://example.com/leading-space",
+			"https://example.com/has space",
+			"https://example.com/\u0085c1",
+			"https://example.com/\u009bc1",
 		} {
 			tomlText := "[[request]]\nmethod = \"GET\"\nurl = " + stringQuoteTOML(badURL) + "\n"
 			if _, err := Generate(tomlText, httpexec.Options{Index: 0}, false); err == nil {
 				t.Fatalf("expected URL %q rejected, but succeeded", badURL)
 			}
+		}
+
+		for _, okURL := range []string{
+			"HTTP://example.com/upper",
+			"https://user:pass@example.com:8443/path#frag",
+		} {
+			tomlText := "[[request]]\nmethod = \"GET\"\nurl = " + stringQuoteTOML(okURL) + "\n"
+			if _, err := Generate(tomlText, httpexec.Options{Index: 0, CurlShell: "posix"}, false); err != nil {
+				t.Fatalf("expected URL %q accepted, got err: %v", okURL, err)
+			}
+		}
+
+		// body.mode = "file" で src が空の場合はエラー
+		if _, err := Generate("[[request]]\nmethod = \"POST\"\nurl = \"https://example.com\"\n[request.body]\nmode = \"file\"\nsrc = \"\"\n", httpexec.Options{Index: 0}, false); err == nil {
+			t.Fatal("expected empty file src rejected")
 		}
 	})
 
@@ -908,18 +929,22 @@ url = "https://api.example.com/submit"
 mode = "urlencoded"
 
 [request.body.fields]
+"" = "@/etc/passwd"
 "user@host" = "@/etc/passwd"
 "k=v" = "ok"
-"{{k_sec}}" = "{{v_sec}}"
+"a&b+c" = "val"
+"{{k_sec}}@host" = "{{v_sec}}"
 `
 		unmasked, err := Generate(tomlText, httpexec.Options{Index: 0, EnvPath: envPath, CurlShell: "posix"}, false)
 		if err != nil {
 			t.Fatalf("Generate urlencoded unmasked failed: %v", err)
 		}
 		for _, want := range []string{
+			"--data-raw '=%40%2Fetc%2Fpasswd'",
 			"--data-urlencode 'user%40host=@/etc/passwd'",
 			"--data-urlencode 'k%3Dv=ok'",
-			"--data-urlencode 'user%40sec%3D1=@/etc/passwd'",
+			"--data-urlencode 'a%26b%2Bc=val'",
+			"--data-urlencode 'user%40sec%3D1%40host=@/etc/passwd'",
 		} {
 			if !strings.Contains(unmasked, want) {
 				t.Fatalf("expected %q in unmasked output:\n%s", want, unmasked)
@@ -933,8 +958,8 @@ mode = "urlencoded"
 		if strings.Contains(masked, "user@sec=1") || strings.Contains(masked, "user%40sec") {
 			t.Fatalf("secret key leaked in masked urlencoded output:\n%s", masked)
 		}
-		if !strings.Contains(masked, "--data-urlencode '********=********'") {
-			t.Fatalf("expected masked secret key/val in urlencoded output:\n%s", masked)
+		if !strings.Contains(masked, "--data-urlencode '********%40host=********'") {
+			t.Fatalf("expected masked secret key preserving ******** in urlencoded output:\n%s", masked)
 		}
 	})
 
@@ -973,6 +998,20 @@ X-Cmd = "hello; Start-Process calc"
 		if _, err := Generate(tomlText, httpexec.Options{Index: 0, CurlShell: "cmd"}, false); err == nil {
 			t.Fatal("expected unsupported 'cmd' shell rejected")
 		}
+
+		// quotePowerShell boundary cases: empty, leading newline, newline-only, leading smart quote
+		if got := quotePowerShell(""); got != "''" {
+			t.Fatalf("quotePowerShell empty = %q, want ''", got)
+		}
+		if got := quotePowerShell("\nhello"); got != "([string][char]10 + 'hello')" {
+			t.Fatalf("quotePowerShell leading LF = %q", got)
+		}
+		if got := quotePowerShell("\r\n"); got != "([string][char]13 + [string][char]10)" {
+			t.Fatalf("quotePowerShell CRLF only = %q", got)
+		}
+		if got := quotePowerShell("‘smart"); got != "([string][char]0x2018 + 'smart')" {
+			t.Fatalf("quotePowerShell leading smart quote = %q", got)
+		}
 	})
 
 	t.Run("real curl execution verifies no local file read or glob expansion", func(t *testing.T) {
@@ -990,7 +1029,7 @@ X-Cmd = "hello; Start-Process calc"
 		var urlHits atomic.Int32
 		var globHits atomic.Int32
 		var gotGlobQuery string
-		var gotT1, gotT2, gotTypedVal, gotTypedCT, gotURLEncodedKeyVal string
+		var gotT1, gotT2, gotTypedVal, gotTypedCT, gotURLEncodedKeyVal, gotURLEncodedEmptyKeyVal, gotURLEncodedAmpKeyVal string
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -1018,6 +1057,8 @@ X-Cmd = "hello; Start-Process calc"
 					return
 				}
 				gotURLEncodedKeyVal = r.PostFormValue("user@host")
+				gotURLEncodedEmptyKeyVal = r.PostFormValue("")
+				gotURLEncodedAmpKeyVal = r.PostFormValue("a&b")
 			case "/glob":
 				globHits.Add(1)
 				gotGlobQuery = r.URL.RawQuery
@@ -1071,7 +1112,9 @@ url = "` + srv.URL + `/url"
 mode = "urlencoded"
 
 [request.body.fields]
+"" = "@/etc/hosts"
 "user@host" = "@/etc/hosts"
+"a&b" = "v=1"
 `
 		cmdURL, err := Generate(urlTOML, httpexec.Options{Index: 0, CurlShell: "posix"}, false)
 		if err != nil {
@@ -1080,8 +1123,8 @@ mode = "urlencoded"
 		if out, err := exec.Command("sh", "-c", cmdURL).CombinedOutput(); err != nil {
 			t.Fatalf("sh curl url failed: %v\n%s", err, string(out))
 		}
-		if urlHits.Load() != 1 || gotURLEncodedKeyVal != "@/etc/hosts" {
-			t.Fatalf("unexpected urlencoded server observation: hits=%d val=%q", urlHits.Load(), gotURLEncodedKeyVal)
+		if urlHits.Load() != 1 || gotURLEncodedKeyVal != "@/etc/hosts" || gotURLEncodedEmptyKeyVal != "@/etc/hosts" || gotURLEncodedAmpKeyVal != "v=1" {
+			t.Fatalf("unexpected urlencoded server observation: hits=%d user@host=%q empty=%q amp=%q", urlHits.Load(), gotURLEncodedKeyVal, gotURLEncodedEmptyKeyVal, gotURLEncodedAmpKeyVal)
 		}
 
 		// 3. globoff

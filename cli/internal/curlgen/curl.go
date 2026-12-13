@@ -198,8 +198,12 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 				}
 				keyOut := mask(kv.Key)
 				valOut := mask(kv.Value)
-				if strings.ContainsAny(keyOut, "@=") {
-					keyOut = url.QueryEscape(keyOut)
+				if keyOut == "" {
+					parts = append(parts, "--data-raw "+quote("="+escapeQueryPreservingMask(valOut, maskSecrets)))
+					continue
+				}
+				if needsURLEncodeKeyEscape(keyOut, maskSecrets) {
+					keyOut = escapeQueryPreservingMask(keyOut, maskSecrets)
 				}
 				parts = append(parts, "--data-urlencode "+quote(keyOut+"="+valOut))
 			}
@@ -210,7 +214,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 			if hasForbiddenControl(rawSigned, true, true) {
 				return "", fmt.Errorf("署名済み multipart ボディに許可されていない制御文字が含まれています")
 			}
-			parts = append(parts, "--data-binary "+quote(mask(rawSigned)))
+			parts = append(parts, "--data-raw "+quote(mask(rawSigned)))
 		} else {
 			for _, fd := range resolved.FormParts {
 				if fd.Key == "" || strings.ContainsAny(fd.Key, "=;\"") || hasForbiddenControl(fd.Key, false, false) {
@@ -258,6 +262,9 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 			}
 		}
 	case "file":
+		if strings.TrimSpace(resolved.FileSrc) == "" {
+			return "", fmt.Errorf("body.mode = \"file\" の src が指定されていません")
+		}
 		if hasForbiddenControl(resolved.FileSrc, false, false) {
 			return "", fmt.Errorf("送信ファイルパスに不正な制御文字が含まれています")
 		}
@@ -315,8 +322,8 @@ func validateURL(rawURL string) error {
 	if strings.HasPrefix(rawURL, "-") {
 		return fmt.Errorf("'-' で始まる URL は拒否されました: %q", rawURL)
 	}
-	if hasForbiddenControl(rawURL, false, false) {
-		return fmt.Errorf("URL に不正な制御文字または改行が含まれています")
+	if hasForbiddenControl(rawURL, false, false) || strings.ContainsAny(rawURL, " \t") {
+		return fmt.Errorf("URL に不正な空白・制御文字または改行が含まれています")
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -326,8 +333,8 @@ func validateURL(rawURL string) error {
 	if scheme != "http" && scheme != "https" {
 		return fmt.Errorf("http / https 以外の URL スキームはサポートされていません: %q", u.Scheme)
 	}
-	if u.Host == "" {
-		return fmt.Errorf("URL にホストが含まれていません: %q", rawURL)
+	if u.Hostname() == "" {
+		return fmt.Errorf("URL にホスト名が含まれていません: %q", rawURL)
 	}
 	return nil
 }
@@ -368,6 +375,24 @@ func hasForbiddenControl(s string, allowTab bool, allowNewline bool) bool {
 	return false
 }
 
+func escapeQueryPreservingMask(s string, maskSecrets bool) string {
+	if maskSecrets && strings.Contains(s, "********") {
+		segs := strings.Split(s, "********")
+		for i, seg := range segs {
+			segs[i] = url.QueryEscape(seg)
+		}
+		return strings.Join(segs, "********")
+	}
+	return url.QueryEscape(s)
+}
+
+func needsURLEncodeKeyEscape(key string, maskSecrets bool) bool {
+	if strings.ContainsAny(key, "@=&+% ") {
+		return true
+	}
+	return escapeQueryPreservingMask(key, maskSecrets) != key
+}
+
 func escapeCurlFormQuoted(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	return strings.ReplaceAll(s, `"`, `\"`)
@@ -396,13 +421,13 @@ func quotePowerShell(s string) string {
 		switch r {
 		case '\r':
 			flushChunk()
-			exprParts = append(exprParts, "[char]13")
+			exprParts = append(exprParts, "[string][char]13")
 		case '\n':
 			flushChunk()
-			exprParts = append(exprParts, "[char]10")
+			exprParts = append(exprParts, "[string][char]10")
 		case '\u2018', '\u2019', '\u201a', '\u201b':
 			flushChunk()
-			exprParts = append(exprParts, fmt.Sprintf("[char]0x%04x", r))
+			exprParts = append(exprParts, fmt.Sprintf("[string][char]0x%04x", r))
 		default:
 			chunk.WriteRune(r)
 		}

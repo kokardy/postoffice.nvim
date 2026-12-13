@@ -785,6 +785,31 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       end, 10))
       assert.is_nil(err9)
       assert.contains("--shell\npowershell", h.read_file(captured_file))
+
+      -- Invalid shell error from CLI propagates to curl.copy callback
+      local err_shell_cli = h.write_mock_script(
+        tmp_dir,
+        "err-shell-cli",
+        [[#!/usr/bin/env bash
+printf '{"error":{"code":"CURL_ERROR","message":"unsupported shell"}}\n' >&2
+exit 2
+]]
+      )
+      config.setup({
+        cli_path = err_shell_cli,
+        curl_shell = "cmd",
+      })
+      local done10, out10, err10 = false, nil, nil
+      curl.copy(scripted_buf, false, function(cmd_out, err)
+        out10 = cmd_out
+        err10 = err
+        done10 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done10
+      end, 10))
+      assert.is_nil(out10)
+      assert.contains("unsupported shell", err10)
     end)
 
     vim.ui.select = orig_ui_select
