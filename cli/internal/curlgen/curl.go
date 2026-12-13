@@ -1,6 +1,7 @@
 package curlgen
 
 import (
+	"errors"
 	"fmt"
 	"net/textproto"
 	"net/url"
@@ -9,10 +10,20 @@ import (
 	"strings"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/httpexec"
+	"github.com/kokardy/postoffice.nvim/cli/internal/vars"
 )
 
 // Generate は TOML テキストと指定インデックスからシェルエスケープ済みの curl コマンド文字列を生成する。
-func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string, error) {
+func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out string, retErr error) {
+	var resolver *vars.Resolver
+	defer func() {
+		if retErr != nil && resolver != nil {
+			if masked := resolver.Mask(retErr.Error()); masked != retErr.Error() {
+				retErr = errors.New(masked)
+			}
+		}
+	}()
+
 	shellKind, err := resolveShell(opts.CurlShell)
 	if err != nil {
 		return "", err
@@ -27,6 +38,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (string,
 	if err != nil {
 		return "", err
 	}
+	resolver = resolved.Resolver
 
 	mask := func(s string) string {
 		if !maskSecrets || resolved.Resolver == nil {

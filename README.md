@@ -225,7 +225,7 @@ require("postoffice").setup({
 
 - Any `*.postman_environment.local.json` file is excluded from the `:PostofficeEnv` picker and treated as an automatic local override for the matching `*.postman_environment.json` in the same directory (for example, `dev.postman_environment.local.json` overrides `dev.postman_environment.json`).
 - Variables in the `.local.json` file override matching `key` entries from the base environment. Setting `enabled: false` in `.local.json` disables that key even if enabled in the base file, and `type: "secret"` from the base file is preserved unless overridden as secret.
-- Add `*.postman_environment.local.json` to `.gitignore` so personal tokens and local endpoints stay out of version control while shared template environments remain committed.
+- Add `*.postman_environment.local.json` and `*.postman_globals.local.json` to `.gitignore` so personal tokens and local endpoints stay out of version control while shared template environments remain committed.
 
 ### Globals (`*.postman_globals.json`)
 

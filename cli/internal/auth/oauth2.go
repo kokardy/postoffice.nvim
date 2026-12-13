@@ -49,7 +49,7 @@ func applyOAuth2(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 	if rawToken == "" {
 		rawToken = cfg.Params["token"]
 	}
-	accessToken, tokSec := expandParam(r, rawToken)
+	accessToken, _ := expandParam(r, rawToken)
 
 	headerPrefixRaw := cfg.Params["headerPrefix"]
 	if headerPrefixRaw == "" {
@@ -69,7 +69,6 @@ func applyOAuth2(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 		queryParamKey = "access_token"
 	}
 
-	fetchedFromCC := false
 	var respTokenType string
 	var ccWarnings []string
 
@@ -90,7 +89,6 @@ func applyOAuth2(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 			accessToken = tok
 			respTokenType = tt
 			ccWarnings = warnings
-			fetchedFromCC = true
 		}
 	}
 
@@ -98,9 +96,7 @@ func applyOAuth2(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 		return nil, nil
 	}
 
-	if tokSec || fetchedFromCC {
-		addSecret(r, accessToken)
-	}
+	addSecret(r, accessToken)
 
 	if addTokenTo == "query" || addTokenTo == "queryparams" {
 		return &Applied{

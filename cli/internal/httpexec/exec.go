@@ -286,7 +286,7 @@ func prepareRequest(tomlText string, opts Options) (*preparedRequest, error) {
 
 	resolved, err := resolveFromContext(execCtx.doc, prep.reqCopy, execCtx.folderAuths, execCtx.folderPPBs, execCtx.resolver, execCtx.baseDir, opts)
 	if err != nil {
-		return prep, err
+		return prep, maskResolverError(execCtx.resolver, err)
 	}
 	resolved.Warnings = mergeWarnings(resolved.Warnings, prep.extraWarnings)
 	prep.resolved = resolved
@@ -370,9 +370,17 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		if q.Disabled {
 			continue
 		}
-		ek, _ := resolver.Expand(q.Key)
-		ev, _ := resolver.Expand(q.Value)
-		extraQuery = append(extraQuery, url.QueryEscape(ek)+"="+url.QueryEscape(ev))
+		ek, kSec := resolver.Expand(q.Key)
+		ev, vSec := resolver.Expand(q.Value)
+		qKeyEsc := url.QueryEscape(ek)
+		qValEsc := url.QueryEscape(ev)
+		if kSec {
+			resolver.AddSecret(qKeyEsc)
+		}
+		if vSec {
+			resolver.AddSecret(qValEsc)
+		}
+		extraQuery = append(extraQuery, qKeyEsc+"="+qValEsc)
 	}
 	if len(extraQuery) > 0 {
 		sep := "?"
@@ -444,8 +452,14 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 					if u.Disabled {
 						continue
 					}
-					uk, _ := resolver.Expand(u.Key)
-					uv, _ := resolver.Expand(u.Value)
+					uk, kSec := resolver.Expand(u.Key)
+					uv, vSec := resolver.Expand(u.Value)
+					if kSec {
+						resolver.AddSecret(url.QueryEscape(uk))
+					}
+					if vSec {
+						resolver.AddSecret(url.QueryEscape(uv))
+					}
 					out.URLEncoded = append(out.URLEncoded, KV{Key: uk, Value: uv})
 				}
 				out.ContentType = "application/x-www-form-urlencoded"
@@ -606,6 +620,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	if err != nil {
 		if prep != nil && prep.execCtx != nil {
 			_ = persistDirtyScopes(opts, prep.execCtx)
+			err = maskResolverError(prep.execCtx.resolver, err)
 		}
 		return nil, err
 	}
@@ -619,10 +634,8 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 
 	failWithPersist := func(execErr error) (*RunResult, error) {
 		_ = persistDirtyScopes(opts, execCtx)
-		if execErr != nil && execCtx != nil && execCtx.resolver != nil {
-			if masked := execCtx.resolver.Mask(execErr.Error()); masked != execErr.Error() {
-				execErr = errors.New(masked)
-			}
+		if execCtx != nil {
+			execErr = maskResolverError(execCtx.resolver, execErr)
 		}
 		return nil, execErr
 	}
@@ -996,7 +1009,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 
 	// Current Value ローカル永続化
 	if err := persistDirtyScopes(opts, execCtx); err != nil {
-		return nil, err
+		return nil, maskResolverError(execCtx.resolver, err)
 	}
 
 	// prerequest / test 中に増えた secret 値も確実にマスクされるよう、ここで再度 Mask 適用
@@ -2188,6 +2201,16 @@ func isRedirectStatus(code int) bool {
 	default:
 		return false
 	}
+}
+
+func maskResolverError(r *vars.Resolver, err error) error {
+	if err == nil || r == nil {
+		return err
+	}
+	if masked := r.Mask(err.Error()); masked != err.Error() {
+		return errors.New(masked)
+	}
+	return err
 }
 
 func appendAuthQueryParams(rawURL string, authQueries []auth.QueryKV, resolver *vars.Resolver) string {

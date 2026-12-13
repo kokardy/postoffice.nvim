@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -127,7 +128,7 @@ func (r *Resolver) rebuildVars() {
 		for k, e := range src {
 			merged[k] = e
 			if e.Secret && e.Value != "" {
-				r.secrets[e.Value] = struct{}{}
+				r.registerSecretValue(e.Value)
 			}
 		}
 	}
@@ -236,7 +237,7 @@ func (r *Resolver) SetScope(scope, key, val string) {
 	isSecret := m[key].Secret || r.isSecretKey(scope, key)
 	if isSecret {
 		r.markSecretKey(scope, key)
-		r.AddSecret(val)
+		r.registerSecretValue(val)
 	}
 	m[key] = Entry{
 		Key:    key,
@@ -366,7 +367,7 @@ func (r *Resolver) expandRecursive(input string, depth int, stack map[string]boo
 			if entry.Secret {
 				usedSecret = true
 				if entry.Value != "" {
-					r.secrets[entry.Value] = struct{}{}
+					r.registerSecretValue(entry.Value)
 				}
 			}
 			stack[name] = true
@@ -375,7 +376,7 @@ func (r *Resolver) expandRecursive(input string, depth int, stack map[string]boo
 			if innerSecret || entry.Secret {
 				usedSecret = true
 				if expanded != "" {
-					r.secrets[expanded] = struct{}{}
+					r.registerSecretValue(expanded)
 				}
 			}
 			return expanded
@@ -434,19 +435,32 @@ func (r *Resolver) ExpandURLPathVars(rawURL string, pathVars map[string]string) 
 		if !ok {
 			return m
 		}
-		expandedVal, _ := r.Expand(val)
+		expandedVal, usedSec := r.Expand(val)
+		if usedSec {
+			r.registerSecretValue(expandedVal)
+		}
 		return lead + expandedVal
 	})
 
 	return prefix + replacedPath + suffix
 }
 
-// AddSecret は実行中に派生した機密文字列（認証ヘッダ値など）をマスク対象に追加登録する。
-func (r *Resolver) AddSecret(val string) {
+func (r *Resolver) registerSecretValue(val string) {
 	if val == "" {
 		return
 	}
 	r.secrets[val] = struct{}{}
+	if q := url.QueryEscape(val); q != "" && q != val {
+		r.secrets[q] = struct{}{}
+	}
+	if p := url.PathEscape(val); p != "" && p != val {
+		r.secrets[p] = struct{}{}
+	}
+}
+
+// AddSecret は実行中に派生した機密文字列（認証ヘッダ値など）をマスク対象に追加登録する。
+func (r *Resolver) AddSecret(val string) {
+	r.registerSecretValue(val)
 }
 
 // Mask は登録された機密値をすべて ******** に置換する。

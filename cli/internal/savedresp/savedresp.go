@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -33,6 +34,7 @@ type SavedResponse struct {
 	Request         httpexec.RequestSummary `json:"request"`
 	Timings         *httpexec.Timings       `json:"timings,omitempty"`
 	PreviewLanguage string                  `json:"preview_language,omitempty"`
+	Warnings        []string                `json:"warnings,omitempty"`
 }
 
 // SaveInput は実行結果を保存済みレスポンスとして書き込む際の入力構造。
@@ -104,12 +106,17 @@ func Save(sourcePath string, index int, itemID string, input SaveInput) (*SavedR
 			}
 		}
 
+		maskedHeadersMap := make(map[string]struct{})
 		statusPhrase := extractStatusPhrase(input.StatusCode, input.StatusText)
 		respHeaders := make([]any, 0, len(input.Headers))
 		for _, h := range input.Headers {
+			val, masked := sanitizeSensitiveHeaderValue(h.Key, h.Value)
+			if masked {
+				maskedHeadersMap[http.CanonicalHeaderKey(strings.TrimSpace(h.Key))] = struct{}{}
+			}
 			respHeaders = append(respHeaders, map[string]any{
 				"key":   h.Key,
-				"value": h.Value,
+				"value": val,
 			})
 		}
 
@@ -128,9 +135,13 @@ func Save(sourcePath string, index int, itemID string, input SaveInput) (*SavedR
 		}
 		reqHeaders := make([]any, 0, len(input.Request.Headers))
 		for _, h := range input.Request.Headers {
+			val, masked := sanitizeSensitiveHeaderValue(h.Key, h.Value)
+			if masked {
+				maskedHeadersMap[http.CanonicalHeaderKey(strings.TrimSpace(h.Key))] = struct{}{}
+			}
 			reqHeaders = append(reqHeaders, map[string]any{
 				"key":   h.Key,
-				"value": h.Value,
+				"value": val,
 			})
 		}
 		origReq["header"] = reqHeaders
@@ -186,12 +197,43 @@ func Save(sourcePath string, index int, itemID string, input SaveInput) (*SavedR
 		}
 
 		saved = normalizeSavedResponse(respMap)
+		if len(maskedHeadersMap) > 0 {
+			maskedNames := make([]string, 0, len(maskedHeadersMap))
+			for k := range maskedHeadersMap {
+				maskedNames = append(maskedNames, k)
+			}
+			sort.Strings(maskedNames)
+			saved.Warnings = append(saved.Warnings, fmt.Sprintf("機密ヘッダ (%s) を自動マスクして保存しました。レスポンスボディ内の機密情報にもご注意ください", strings.Join(maskedNames, ", ")))
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &saved, nil
+}
+
+func isSensitiveHeaderKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key", "x-auth-token", "x-access-token":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeSensitiveHeaderValue(key, val string) (string, bool) {
+	if !isSensitiveHeaderKey(key) {
+		return val, false
+	}
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" || trimmed == "********" {
+		return val, false
+	}
+	if strings.EqualFold(trimmed, "bearer ********") || strings.EqualFold(trimmed, "basic ********") {
+		return val, false
+	}
+	return "********", true
 }
 
 type matchedLeaf struct {

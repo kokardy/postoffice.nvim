@@ -1150,3 +1150,79 @@ func stringQuoteTOML(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+func TestGenerateCurlUnconditionalAuthAndErrorMasking(t *testing.T) {
+	t.Run("masks literal bearer, basic, apikey, and oauth2 credentials", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			authTOML   string
+			mustNotSee []string
+		}{
+			{
+				name:       "literal bearer",
+				authTOML:   "type = \"bearer\"\ntoken = \"lit-bearer-secret\"",
+				mustNotSee: []string{"lit-bearer-secret"},
+			},
+			{
+				name:       "literal basic",
+				authTOML:   "type = \"basic\"\nusername = \"alice\"\npassword = \"lit-basic-pw\"",
+				mustNotSee: []string{"lit-basic-pw", "YWxpY2U6bGl0LWJhc2ljLXB3"},
+			},
+			{
+				name:       "literal apikey",
+				authTOML:   "type = \"apikey\"\nkey = \"X-Custom-Key\"\nvalue = \"lit-api-key-val\"",
+				mustNotSee: []string{"lit-api-key-val"},
+			},
+			{
+				name:       "literal static oauth2",
+				authTOML:   "type = \"oauth2\"\naccessToken = \"lit-oauth2-tok\"",
+				mustNotSee: []string{"lit-oauth2-tok"},
+			},
+		}
+
+		for _, tc := range cases {
+			tomlText := "[[request]]\nmethod = \"GET\"\nurl = \"https://api.example.com/v1\"\n\n[request.auth]\n" + tc.authTOML + "\n"
+			out, err := Generate(tomlText, httpexec.Options{Index: 0}, true)
+			if err != nil {
+				t.Fatalf("%s: Generate failed: %v", tc.name, err)
+			}
+			for _, secret := range tc.mustNotSee {
+				if strings.Contains(out, secret) {
+					t.Fatalf("%s: expected secret %q masked in curl output:\n%s", tc.name, secret, out)
+				}
+			}
+		}
+	})
+
+	t.Run("masks secrets inside curlgen errors", func(t *testing.T) {
+		dir := t.TempDir()
+		envPath := filepath.Join(dir, "env.json")
+		if err := os.WriteFile(envPath, []byte(`{
+  "name": "Env",
+  "values": [
+    { "key": "bad_tok", "value": "TOP_SECRET_ERR_VAL", "type": "secret" }
+  ]
+}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		tomlText := `
+[[request]]
+method = "GET"
+url = "https://api.example.com/v1"
+
+[request.headers]
+"Bad Header {{bad_tok}}" = "v"
+`
+		_, err := Generate(tomlText, httpexec.Options{Index: 0, EnvPath: envPath}, false)
+		if err == nil {
+			t.Fatal("expected Generate error for invalid header name")
+		}
+		if strings.Contains(err.Error(), "TOP_SECRET_ERR_VAL") {
+			t.Fatalf("secret leaked in Generate error: %v", err)
+		}
+		if !strings.Contains(err.Error(), "********") {
+			t.Fatalf("expected masked secret marker in error, got: %v", err)
+		}
+	})
+}

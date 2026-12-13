@@ -82,7 +82,7 @@ function M.copy(bufnr, mask_secrets, on_done)
     if mask_secrets then
       vim.notify("curl コマンド (secret マスク済み) をレジスタへコピーしました", vim.log.levels.INFO)
     else
-      vim.notify("curl コマンドをレジスタへコピーしました", vim.log.levels.INFO)
+      vim.notify("curl コマンドをレジスタへコピーしました（シークレットをマスクするには :PostofficeCopyCurl! を使用してください）", vim.log.levels.INFO)
     end
 
     if on_done then

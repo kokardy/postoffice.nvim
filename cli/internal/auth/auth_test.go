@@ -150,8 +150,8 @@ func TestApplyBearer(t *testing.T) {
 		if applied == nil || applied.HeaderKey != "Authorization" || applied.HeaderValue != "Bearer plain-abc" {
 			t.Fatalf("unexpected applied result: %+v", applied)
 		}
-		if got := r.Mask(applied.HeaderValue); got != "Bearer plain-abc" {
-			t.Fatalf("plain token should not be masked, got %q", got)
+		if got := r.Mask(applied.HeaderValue); got != "Bearer ********" {
+			t.Fatalf("plain bearer token should be masked unconditionally, got %q", got)
 		}
 	})
 
@@ -206,8 +206,11 @@ func TestApplyBasic(t *testing.T) {
 		if applied == nil || applied.HeaderKey != "Authorization" || applied.HeaderValue != "Basic "+wantEncoded {
 			t.Fatalf("unexpected applied result: %+v", applied)
 		}
-		if got := r.Mask(applied.HeaderValue); got != "Basic "+wantEncoded {
-			t.Fatalf("plain basic auth should not be masked, got %q", got)
+		if got := r.Mask(applied.HeaderValue); got != "Basic ********" {
+			t.Fatalf("plain basic auth should be masked unconditionally, got %q", got)
+		}
+		if got := r.Mask("user=bob pass=pw123"); got != "user=bob pass=********" {
+			t.Fatalf("expected non-secret username preserved and password masked, got %q", got)
 		}
 	})
 
@@ -289,6 +292,9 @@ func TestApplyAPIKey(t *testing.T) {
 			if applied == nil || applied.HeaderKey != "X-Api-Key" || applied.HeaderValue != "val-123" {
 				t.Fatalf("unexpected header applied for in=%q: %+v", inVal, applied)
 			}
+			if got := r.Mask(applied.HeaderValue); got != "********" {
+				t.Fatalf("expected literal apikey value masked unconditionally, got %q", got)
+			}
 			if applied.QueryKey != "" || applied.QueryValue != "" {
 				t.Fatalf("unexpected query fields for in=%q: %+v", inVal, applied)
 			}
@@ -355,6 +361,22 @@ func TestApplyAPIKey(t *testing.T) {
 		}
 		if applied != nil {
 			t.Fatalf("expected nil for empty apikey key, got %+v", applied)
+		}
+	})
+
+	t.Run("static oauth2 accessToken masked unconditionally", func(t *testing.T) {
+		r := newTestResolver()
+		applied, err := Apply(&Config{
+			Type: "oauth2",
+			Params: map[string]string{
+				"accessToken": "literal-oauth-tok",
+			},
+		}, r)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := r.Mask(applied.HeaderValue); got != "Bearer ********" {
+			t.Fatalf("expected static oauth2 accessToken masked unconditionally, got %q", got)
 		}
 	})
 }

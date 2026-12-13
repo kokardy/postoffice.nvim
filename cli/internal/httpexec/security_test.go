@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -820,5 +821,87 @@ algorithm = "SHA-256"
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("expected 1 attempt without auth retry on invalid qop, got %d", hits.Load())
+	}
+}
+
+func TestSecretMaskingForEncodedParamsAndErrors(t *testing.T) {
+	rawSec := "tok+/= val"
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "sec.postman_environment.json")
+	if err := os.WriteFile(envPath, []byte(`{
+  "name": "SecEnv",
+  "values": [
+    { "key": "sec_special", "value": "`+rawSec+`", "type": "secret" }
+  ]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	tomlEncoded := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `/items/:pid"
+
+[request.path_variables]
+pid = "path-{{sec_special}}"
+
+[[request.query]]
+key = "q"
+value = "prefix-{{sec_special}}"
+
+[request.body]
+mode = "urlencoded"
+fields = { form_tok = "body-{{sec_special}}" }
+`
+	res, err := Execute(tomlEncoded, Options{Index: 0, EnvPath: envPath})
+	if err != nil {
+		t.Fatalf("Execute encoded secrets failed: %v", err)
+	}
+
+	leakedForms := []string{
+		rawSec,
+		url.QueryEscape(rawSec),
+		url.PathEscape(rawSec),
+		url.QueryEscape("prefix-" + rawSec),
+		url.QueryEscape("body-" + rawSec),
+		url.PathEscape("path-" + rawSec),
+	}
+	for _, needle := range leakedForms {
+		if strings.Contains(res.Request.URL, needle) {
+			t.Fatalf("encoded/raw secret %q leaked in Request.URL: %s", needle, res.Request.URL)
+		}
+		if strings.Contains(res.Request.Body, needle) {
+			t.Fatalf("encoded/raw secret %q leaked in Request.Body: %s", needle, res.Request.Body)
+		}
+		if strings.Contains(res.Verbose, needle) {
+			t.Fatalf("encoded/raw secret %q leaked in Verbose:\n%s", needle, res.Verbose)
+		}
+	}
+
+	// prepareRequest / Execute のエラー時にも秘密値がマスクされること
+	tomlErr := `
+[[request]]
+method = "POST"
+url = "` + srv.URL + `/err"
+
+[request.body]
+mode = "file"
+src = "/nonexistent/{{sec_special}}/payload.bin"
+`
+	if _, err := ResolveRequest(tomlErr, Options{Index: 0, EnvPath: envPath, BaseDir: dir}); err == nil {
+		t.Fatal("expected ResolveRequest error for disallowed file path")
+	} else if strings.Contains(err.Error(), rawSec) {
+		t.Fatalf("secret leaked in ResolveRequest error: %v", err)
+	}
+	if _, err := Execute(tomlErr, Options{Index: 0, EnvPath: envPath, BaseDir: dir}); err == nil {
+		t.Fatal("expected Execute error for disallowed file path")
+	} else if strings.Contains(err.Error(), rawSec) {
+		t.Fatalf("secret leaked in Execute error: %v", err)
 	}
 }

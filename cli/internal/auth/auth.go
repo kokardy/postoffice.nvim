@@ -168,14 +168,12 @@ func ApplyWithContext(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Appli
 
 	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
 	case "bearer":
-		token, usedSecret := expandParam(r, cfg.Params["token"])
+		token, _ := expandParam(r, cfg.Params["token"])
 		if token == "" {
 			return nil, nil
 		}
 		headerVal := "Bearer " + token
-		if usedSecret {
-			addSecret(r, token)
-		}
+		addSecret(r, token)
 		return &Applied{
 			HeaderKey:   "Authorization",
 			HeaderValue: headerVal,
@@ -183,14 +181,16 @@ func ApplyWithContext(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Appli
 
 	case "basic":
 		user, uSec := expandParam(r, cfg.Params["username"])
-		pass, pSec := expandParam(r, cfg.Params["password"])
+		pass, _ := expandParam(r, cfg.Params["password"])
 		if user == "" && pass == "" {
 			return nil, nil
 		}
 		encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
 		headerVal := "Basic " + encoded
-		if uSec || pSec {
-			addSecret(r, encoded)
+		addSecret(r, pass)
+		addSecret(r, encoded)
+		if uSec {
+			addSecret(r, user)
 		}
 		return &Applied{
 			HeaderKey:   "Authorization",
@@ -199,7 +199,7 @@ func ApplyWithContext(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Appli
 
 	case "apikey":
 		k, kSec := expandParam(r, cfg.Params["key"])
-		v, vSec := expandParam(r, cfg.Params["value"])
+		v, _ := expandParam(r, cfg.Params["value"])
 		if k == "" {
 			return nil, nil
 		}
@@ -207,8 +207,9 @@ func ApplyWithContext(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Appli
 		if in == "" {
 			in = "header"
 		}
-		if kSec || vSec {
-			addSecret(r, v)
+		addSecret(r, v)
+		if kSec {
+			addSecret(r, k)
 		}
 		if in == "query" {
 			return &Applied{

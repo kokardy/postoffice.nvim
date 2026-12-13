@@ -347,3 +347,85 @@ func TestSavedRespSymlinkAndConcurrency(t *testing.T) {
 		t.Fatalf("expected all 8 concurrent saves preserved, got %d", len(listed))
 	}
 }
+
+func TestSaveMasksSensitiveHeadersAndEmitsWarning(t *testing.T) {
+	colJSON := `{
+  "info": { "name": "SecCol", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+  "item": [
+    {
+      "id": "req-sec",
+      "name": "AuthReq",
+      "request": { "method": "GET", "url": "https://example.com/auth" }
+    }
+  ]
+}`
+	dir := t.TempDir()
+	colPath := filepath.Join(dir, "col.postman_collection.json")
+	if err := os.WriteFile(colPath, []byte(colJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	saved, err := Save(colPath, 0, "req-sec", SaveInput{
+		Name:       "WithSecrets",
+		StatusCode: 200,
+		StatusText: "200 OK",
+		Headers: []httpexec.KV{
+			{Key: "Content-Type", Value: "application/json"},
+			{Key: "Set-Cookie", Value: "session=super-secret-cookie; HttpOnly"},
+			{Key: "X-Auth-Token", Value: "resp-auth-tok"},
+		},
+		Body: `{"ok":true}`,
+		Request: httpexec.RequestSummary{
+			Method: "GET",
+			URL:    "https://example.com/auth",
+			Headers: []httpexec.KV{
+				{Key: "Authorization", Value: "Bearer raw-secret-jwt"},
+				{Key: "Proxy-Authorization", Value: "Basic dXNlcjpwYXNz"},
+				{Key: "Cookie", Value: "sid=secret-sid"},
+				{Key: "X-API-Key", Value: "secret-api-key"},
+				{Key: "X-Request-Id", Value: "req-123"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	if len(saved.Warnings) == 0 || !strings.Contains(saved.Warnings[0], "Authorization") || !strings.Contains(saved.Warnings[0], "Set-Cookie") {
+		t.Fatalf("expected warning mentioning masked sensitive headers, got: %v", saved.Warnings)
+	}
+
+	rawBytes, err := os.ReadFile(colPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawText := string(rawBytes)
+	for _, secret := range []string{"super-secret-cookie", "resp-auth-tok", "raw-secret-jwt", "dXNlcjpwYXNz", "secret-sid", "secret-api-key"} {
+		if strings.Contains(rawText, secret) {
+			t.Fatalf("sensitive header value %q leaked into saved collection.json:\n%s", secret, rawText)
+		}
+	}
+	if !strings.Contains(rawText, "application/json") || !strings.Contains(rawText, "req-123") {
+		t.Fatalf("expected non-sensitive headers preserved in collection.json:\n%s", rawText)
+	}
+
+	// すでにマスク済みのヘッダを再保存した場合は警告を出さないこと
+	savedAlreadyMasked, err := Save(colPath, 0, "req-sec", SaveInput{
+		Name:       "AlreadyMasked",
+		StatusCode: 200,
+		Request: httpexec.RequestSummary{
+			Method: "GET",
+			URL:    "https://example.com/auth",
+			Headers: []httpexec.KV{
+				{Key: "Authorization", Value: "Bearer ********"},
+				{Key: "X-API-Key", Value: "********"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Save already-masked failed: %v", err)
+	}
+	if len(savedAlreadyMasked.Warnings) != 0 {
+		t.Fatalf("expected no warning when sensitive headers are already masked, got: %v", savedAlreadyMasked.Warnings)
+	}
+}
