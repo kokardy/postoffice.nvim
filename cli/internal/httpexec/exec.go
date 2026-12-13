@@ -275,6 +275,7 @@ func prepareRequest(tomlText string, opts Options) (*preparedRequest, error) {
 			prep.allTests = append(prep.allTests, preRunner.Tests...)
 			prep.allLogs = append(prep.allLogs, preRunner.MaskedConsoleLogs()...)
 			prep.allScriptErrs = append(prep.allScriptErrs, preRunner.MaskedScriptErrors()...)
+			prep.extraWarnings = append(prep.extraWarnings, preRunner.Warnings...)
 		}
 	}
 
@@ -963,6 +964,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 			allTests = append(allTests, testRunner.Tests...)
 			allLogs = append(allLogs, testRunner.MaskedConsoleLogs()...)
 			allScriptErrs = append(allScriptErrs, testRunner.MaskedScriptErrors()...)
+			bodyWarnings = append(bodyWarnings, testRunner.Warnings...)
 		}
 	}
 

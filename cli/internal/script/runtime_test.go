@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/postman"
 	"github.com/kokardy/postoffice.nvim/cli/internal/vars"
@@ -418,4 +419,207 @@ func TestDeepEqualDatesRegExpsAndCyclicObjects(t *testing.T) {
 			t.Fatalf("test %q failed: %s", tr.Name, tr.Error)
 		}
 	}
+}
+
+func TestFormatDAGExplosionAndGiantStringBounded(t *testing.T) {
+	start := time.Now()
+	runner := NewRunner(RunOptions{
+		EventName: "test",
+		Timeout:   2 * time.Second,
+	})
+	runner.Run(`
+		var prev = { x: 1 };
+		for (var d = 0; d < 6; d++) {
+			var next = {};
+			for (var w = 0; w < 25; w++) {
+				next["k" + w] = prev;
+			}
+			prev = next;
+		}
+		pm.test("DAG formatting in expect finishes fast and is truncated", function() {
+			pm.expect(prev).to.equal({});
+		});
+		console.log("dag:", prev);
+
+		var hugeJP = "あ".repeat(10000);
+		pm.test("huge multibyte string in expect stays valid UTF-8 and bounded", function() {
+			pm.expect(hugeJP).to.equal("x");
+		});
+		console.log(hugeJP);
+
+		var manyArgs = [];
+		for (var i = 0; i < 300; i++) {
+			manyArgs.push("arg" + i + "_" + "z".repeat(40));
+		}
+		console.log.apply(console, manyArgs);
+	`)
+	if elapsed := time.Since(start); elapsed > 1*time.Second {
+		t.Fatalf("DAG/giant formatting took too long: %v", elapsed)
+	}
+	if len(runner.ScriptErrors) != 0 {
+		t.Fatalf("unexpected script errors: %v", runner.ScriptErrors)
+	}
+	if len(runner.Tests) != 2 {
+		t.Fatalf("expected 2 tests, got %d", len(runner.Tests))
+	}
+	if runner.Tests[0].Passed || (!strings.Contains(runner.Tests[0].Error, "[Truncated]") && !strings.Contains(runner.Tests[0].Error, "... (truncated)")) || len(runner.Tests[0].Error) > maxTestErrorBytes {
+		t.Fatalf("expected bounded truncated DAG test error, got %+v", runner.Tests[0])
+	}
+	if runner.Tests[1].Passed || !utf8.ValidString(runner.Tests[1].Error) || len(runner.Tests[1].Error) > maxTestErrorBytes || !strings.Contains(runner.Tests[1].Error, "truncated") {
+		t.Fatalf("expected valid UTF-8 bounded huge string error, got len=%d valid=%v msg=%q", len(runner.Tests[1].Error), utf8.ValidString(runner.Tests[1].Error), runner.Tests[1].Error)
+	}
+	if len(runner.ConsoleLogs) != 3 {
+		t.Fatalf("expected 3 console logs, got %d", len(runner.ConsoleLogs))
+	}
+	if (!strings.Contains(runner.ConsoleLogs[0].Message, "[Truncated]") && !strings.Contains(runner.ConsoleLogs[0].Message, "... (truncated)")) || len(runner.ConsoleLogs[0].Message) > maxConsoleLogMessageBytes {
+		t.Fatalf("expected bounded truncated DAG console log, got len=%d msg=%q", len(runner.ConsoleLogs[0].Message), runner.ConsoleLogs[0].Message)
+	}
+	for i, l := range runner.ConsoleLogs {
+		if !utf8.ValidString(l.Message) || len(l.Message) > maxConsoleLogMessageBytes {
+			t.Fatalf("log %d invalid UTF-8 or exceeds max length: len=%d valid=%v", i, len(l.Message), utf8.ValidString(l.Message))
+		}
+	}
+}
+
+func TestConsoleLogsTestsAndScriptErrorsLimits(t *testing.T) {
+	t.Run("ConsoleLogs count limit and warning", func(t *testing.T) {
+		runner := NewRunner(RunOptions{EventName: "test"})
+		runner.Run(`
+			for (var i = 0; i < 300; i++) {
+				console.log("msg", i);
+			}
+		`)
+		if len(runner.ConsoleLogs) != maxConsoleLogs {
+			t.Fatalf("expected %d console logs, got %d", maxConsoleLogs, len(runner.ConsoleLogs))
+		}
+		if len(runner.Warnings) != 1 {
+			t.Fatalf("expected 1 truncation warning, got %v", runner.Warnings)
+		}
+	})
+
+	t.Run("ConsoleLogs total bytes limit and warning", func(t *testing.T) {
+		runner := NewRunner(RunOptions{EventName: "test"})
+		runner.Run(`
+			var chunk = "a".repeat(3800);
+			for (var i = 0; i < 80; i++) {
+				console.log(chunk);
+			}
+		`)
+		total := 0
+		for _, l := range runner.ConsoleLogs {
+			total += len(l.Message)
+		}
+		if total > maxConsoleTotalBytes {
+			t.Fatalf("total console bytes %d exceeded limit %d", total, maxConsoleTotalBytes)
+		}
+		if len(runner.ConsoleLogs) >= maxConsoleLogs {
+			t.Fatalf("expected total bytes cap hit before %d count cap, got %d logs", maxConsoleLogs, len(runner.ConsoleLogs))
+		}
+		if len(runner.Warnings) != 1 {
+			t.Fatalf("expected 1 truncation warning for bytes cap, got %v", runner.Warnings)
+		}
+	})
+
+	t.Run("Tests count, name, and error limits", func(t *testing.T) {
+		runner := NewRunner(RunOptions{EventName: "test"})
+		runner.Run(`
+			var longName = "名".repeat(600);
+			var longErr = "誤".repeat(2000);
+			pm.test(longName, function() {
+				throw new Error(longErr);
+			});
+			for (var i = 0; i < 600; i++) {
+				pm.test("t" + i, function() {});
+			}
+		`)
+		if len(runner.Tests) != maxTests {
+			t.Fatalf("expected %d tests, got %d", maxTests, len(runner.Tests))
+		}
+		if len(runner.Tests[0].Name) > maxTestNameBytes || !utf8.ValidString(runner.Tests[0].Name) {
+			t.Fatalf("test name exceeds limit or invalid UTF-8: len=%d", len(runner.Tests[0].Name))
+		}
+		if len(runner.Tests[0].Error) > maxTestErrorBytes || !utf8.ValidString(runner.Tests[0].Error) {
+			t.Fatalf("test error exceeds limit or invalid UTF-8: len=%d", len(runner.Tests[0].Error))
+		}
+		if len(runner.Warnings) != 1 {
+			t.Fatalf("expected 1 tests truncation warning, got %v", runner.Warnings)
+		}
+	})
+
+	t.Run("ScriptErrors count and message limits", func(t *testing.T) {
+		runner := NewRunner(RunOptions{EventName: "test"})
+		for i := 0; i < 60; i++ {
+			runner.Run(`throw new Error("エ".repeat(3000));`)
+		}
+		if len(runner.ScriptErrors) != maxScriptErrors {
+			t.Fatalf("expected %d script errors, got %d", maxScriptErrors, len(runner.ScriptErrors))
+		}
+		for i, se := range runner.ScriptErrors {
+			if len(se) > maxScriptErrorBytes || !utf8.ValidString(se) {
+				t.Fatalf("script error %d exceeds limit or invalid UTF-8: len=%d", i, len(se))
+			}
+		}
+		if len(runner.Warnings) != 1 {
+			t.Fatalf("expected 1 script errors truncation warning, got %v", runner.Warnings)
+		}
+	})
+
+	t.Run("truncateUTF8Bytes boundary cases do not panic", func(t *testing.T) {
+		suffix := "... (truncated)" // len == 15
+		for _, tc := range []struct {
+			input    string
+			maxBytes int
+			want     string
+			wantTr   bool
+		}{
+			{"hello", 10, "hello", false},
+			{"hello", 0, "", true},
+			{"hello", -5, "", true},
+			{"0123456789abcdefghij", len(suffix), suffix, true},
+			{"0123456789abcdefghij", 5, "... (", true},
+			{"あいうえおかきくけこ", len(suffix) + 1, "... (truncated)", true},
+			{"あいうえおかきくけこ", len(suffix) + 3, "あ... (truncated)", true},
+		} {
+			got, gotTr := truncateUTF8Bytes(tc.input, tc.maxBytes, suffix)
+			if got != tc.want || gotTr != tc.wantTr || !utf8.ValidString(got) || (tc.maxBytes >= 0 && len(got) > tc.maxBytes) {
+				t.Fatalf("truncateUTF8Bytes(%q, %d) = (%q, %v), want (%q, %v)", tc.input, tc.maxBytes, got, gotTr, tc.want, tc.wantTr)
+			}
+		}
+	})
+
+	t.Run("console.log 4096 boundary and nested getter logging stay within limits", func(t *testing.T) {
+		runner := NewRunner(RunOptions{EventName: "test"})
+		runner.Run(`
+			// First arg exactly 4096 bytes followed by second arg: must preserve exact 4096 bytes without trailing space truncation
+			console.log("a".repeat(4096), "tail");
+			// Remaining space equals len("... (truncated)") (15 bytes): must not panic
+			console.log("b".repeat(4080), "c".repeat(20));
+
+			// Nested console.log inside getter exceeding maxConsoleLogs
+			var nested = {
+				get x() {
+					for (var i = 0; i < 250; i++) {
+						console.log("inner", i);
+					}
+					return "ok";
+				}
+			};
+			console.log(nested);
+		`)
+		if len(runner.ScriptErrors) != 0 {
+			t.Fatalf("unexpected script errors: %v", runner.ScriptErrors)
+		}
+		if len(runner.ConsoleLogs) != maxConsoleLogs {
+			t.Fatalf("expected %d console logs, got %d", maxConsoleLogs, len(runner.ConsoleLogs))
+		}
+		if runner.ConsoleLogs[0].Message != strings.Repeat("a", 4096) {
+			t.Fatalf("expected exact 4096-byte first log preserved, got len=%d", len(runner.ConsoleLogs[0].Message))
+		}
+		if !strings.HasSuffix(runner.ConsoleLogs[1].Message, "... (truncated)") || len(runner.ConsoleLogs[1].Message) > maxConsoleLogMessageBytes {
+			t.Fatalf("unexpected second boundary log: len=%d", len(runner.ConsoleLogs[1].Message))
+		}
+		if len(runner.Warnings) != 1 {
+			t.Fatalf("expected 1 truncation warning across nested logging, got %v", runner.Warnings)
+		}
+	})
 }

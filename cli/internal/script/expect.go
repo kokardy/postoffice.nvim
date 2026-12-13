@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/dop251/goja"
 )
@@ -14,7 +15,49 @@ import (
 const (
 	maxFormatDepth = 6
 	maxFormatItems = 50
+	maxFormatNodes = 200
+	maxFormatBytes = 4096
 )
+
+type formatState struct {
+	runner   *Runner
+	visited  map[*goja.Object]bool
+	nodes    int
+	written  int
+	exceeded bool
+}
+
+func (st *formatState) remainingBytes() int {
+	rem := maxFormatBytes - st.written
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+func truncateUTF8Bytes(s string, maxBytes int, suffix string) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	if maxBytes <= 0 {
+		return "", true
+	}
+	if maxBytes == len(suffix) {
+		return suffix, true
+	}
+	if maxBytes < len(suffix) {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(suffix[cut]) {
+			cut--
+		}
+		return suffix[:cut], true
+	}
+	cut := maxBytes - len(suffix)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + suffix, true
+}
 
 type expectation struct {
 	vm          *goja.Runtime
@@ -43,6 +86,10 @@ func (e *expectation) clone() *expectation {
 		deep:        e.deep,
 		includeMode: e.includeMode,
 	}
+}
+
+func (e *expectation) formatValue(v goja.Value) string {
+	return safeFormatValueWithRunner(e.vm, v, e.runner)
 }
 
 func (e *expectation) assert(cond bool, posMsgFn, negMsgFn func() string) {
@@ -98,42 +145,42 @@ func (e *expectation) toJSObject() *goja.Object {
 
 	definePropAssert("true",
 		func() bool { return isBoolValue(e.actual, true) },
-		func() string { return fmt.Sprintf("expected %s to be true", safeFormatValue(vm, e.actual)) },
-		func() string { return fmt.Sprintf("expected %s not to be true", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s to be true", e.formatValue(e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to be true", e.formatValue(e.actual)) },
 	)
 	definePropAssert("false",
 		func() bool { return isBoolValue(e.actual, false) },
-		func() string { return fmt.Sprintf("expected %s to be false", safeFormatValue(vm, e.actual)) },
-		func() string { return fmt.Sprintf("expected %s not to be false", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s to be false", e.formatValue(e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to be false", e.formatValue(e.actual)) },
 	)
 	definePropAssert("null",
 		func() bool { return goja.IsNull(e.actual) },
-		func() string { return fmt.Sprintf("expected %s to be null", safeFormatValue(vm, e.actual)) },
-		func() string { return fmt.Sprintf("expected %s not to be null", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s to be null", e.formatValue(e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to be null", e.formatValue(e.actual)) },
 	)
 	definePropAssert("undefined",
 		func() bool { return goja.IsUndefined(e.actual) },
-		func() string { return fmt.Sprintf("expected %s to be undefined", safeFormatValue(vm, e.actual)) },
-		func() string { return fmt.Sprintf("expected %s not to be undefined", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s to be undefined", e.formatValue(e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to be undefined", e.formatValue(e.actual)) },
 	)
 	definePropAssert("ok",
 		func() bool {
 			return e.actual != nil && !goja.IsUndefined(e.actual) && !goja.IsNull(e.actual) && e.actual.ToBoolean()
 		},
-		func() string { return fmt.Sprintf("expected %s to be truthy", safeFormatValue(vm, e.actual)) },
-		func() string { return fmt.Sprintf("expected %s to be falsy", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s to be truthy", e.formatValue(e.actual)) },
+		func() string { return fmt.Sprintf("expected %s to be falsy", e.formatValue(e.actual)) },
 	)
 	definePropAssert("exist",
 		func() bool {
 			return e.actual != nil && !goja.IsUndefined(e.actual) && !goja.IsNull(e.actual)
 		},
-		func() string { return fmt.Sprintf("expected %s to exist", safeFormatValue(vm, e.actual)) },
-		func() string { return fmt.Sprintf("expected %s not to exist", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s to exist", e.formatValue(e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to exist", e.formatValue(e.actual)) },
 	)
 	definePropAssert("empty",
 		func() bool { return isEmptyValue(vm, e.actual) },
-		func() string { return fmt.Sprintf("expected %s to be empty", safeFormatValue(vm, e.actual)) },
-		func() string { return fmt.Sprintf("expected %s not to be empty", safeFormatValue(vm, e.actual)) },
+		func() string { return fmt.Sprintf("expected %s to be empty", e.formatValue(e.actual)) },
+		func() string { return fmt.Sprintf("expected %s not to be empty", e.formatValue(e.actual)) },
 	)
 
 	// Equality assertions
@@ -147,10 +194,10 @@ func (e *expectation) toJSObject() *goja.Object {
 		}
 		e.assert(ok,
 			func() string {
-				return fmt.Sprintf("expected %s to equal %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, expected))
+				return fmt.Sprintf("expected %s to equal %s", e.formatValue(e.actual), e.formatValue(expected))
 			},
 			func() string {
-				return fmt.Sprintf("expected %s not to equal %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, expected))
+				return fmt.Sprintf("expected %s not to equal %s", e.formatValue(e.actual), e.formatValue(expected))
 			},
 		)
 		return e.clone().toJSObject()
@@ -163,10 +210,10 @@ func (e *expectation) toJSObject() *goja.Object {
 		ok := deepEqual(vm, e.actual, expected, 0, e.runner)
 		e.assert(ok,
 			func() string {
-				return fmt.Sprintf("expected %s to deeply equal %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, expected))
+				return fmt.Sprintf("expected %s to deeply equal %s", e.formatValue(e.actual), e.formatValue(expected))
 			},
 			func() string {
-				return fmt.Sprintf("expected %s not to deeply equal %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, expected))
+				return fmt.Sprintf("expected %s not to deeply equal %s", e.formatValue(e.actual), e.formatValue(expected))
 			},
 		)
 		return e.clone().toJSObject()
@@ -181,10 +228,10 @@ func (e *expectation) toJSObject() *goja.Object {
 			ok := aOK && bOK && cmp(a, b)
 			e.assert(ok,
 				func() string {
-					return fmt.Sprintf("expected %s to be %s %s", safeFormatValue(vm, e.actual), op, safeFormatValue(vm, target))
+					return fmt.Sprintf("expected %s to be %s %s", e.formatValue(e.actual), op, e.formatValue(target))
 				},
 				func() string {
-					return fmt.Sprintf("expected %s not to be %s %s", safeFormatValue(vm, e.actual), op, safeFormatValue(vm, target))
+					return fmt.Sprintf("expected %s not to be %s %s", e.formatValue(e.actual), op, e.formatValue(target))
 				},
 			)
 			return e.clone().toJSObject()
@@ -210,10 +257,10 @@ func (e *expectation) toJSObject() *goja.Object {
 		ok := gotType == wantType
 		e.assert(ok,
 			func() string {
-				return fmt.Sprintf("expected %s (type %s) to be a %s", safeFormatValue(vm, e.actual), gotType, wantType)
+				return fmt.Sprintf("expected %s (type %s) to be a %s", e.formatValue(e.actual), gotType, wantType)
 			},
 			func() string {
-				return fmt.Sprintf("expected %s not to be a %s", safeFormatValue(vm, e.actual), wantType)
+				return fmt.Sprintf("expected %s not to be a %s", e.formatValue(e.actual), wantType)
 			},
 		)
 		return e.clone().toJSObject()
@@ -234,10 +281,10 @@ func (e *expectation) toJSObject() *goja.Object {
 		ok := checkInclude(vm, e.actual, needle, e.deep, e.runner)
 		e.assert(ok,
 			func() string {
-				return fmt.Sprintf("expected %s to include %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, needle))
+				return fmt.Sprintf("expected %s to include %s", e.formatValue(e.actual), e.formatValue(needle))
 			},
 			func() string {
-				return fmt.Sprintf("expected %s not to include %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, needle))
+				return fmt.Sprintf("expected %s not to include %s", e.formatValue(e.actual), e.formatValue(needle))
 			},
 		)
 		return e.clone().toJSObject()
@@ -279,20 +326,20 @@ func (e *expectation) toJSObject() *goja.Object {
 			e.assert(hasProp && valMatch,
 				func() string {
 					return fmt.Sprintf("expected %s to have property %q equal to %s (got %s)",
-						safeFormatValue(vm, e.actual), propName, safeFormatValue(vm, expectedVal), safeFormatValue(vm, propVal))
+						e.formatValue(e.actual), propName, e.formatValue(expectedVal), e.formatValue(propVal))
 				},
 				func() string {
 					return fmt.Sprintf("expected %s not to have property %q equal to %s",
-						safeFormatValue(vm, e.actual), propName, safeFormatValue(vm, expectedVal))
+						e.formatValue(e.actual), propName, e.formatValue(expectedVal))
 				},
 			)
 		} else {
 			e.assert(hasProp,
 				func() string {
-					return fmt.Sprintf("expected %s to have property %q", safeFormatValue(vm, e.actual), propName)
+					return fmt.Sprintf("expected %s to have property %q", e.formatValue(e.actual), propName)
 				},
 				func() string {
-					return fmt.Sprintf("expected %s not to have property %q", safeFormatValue(vm, e.actual), propName)
+					return fmt.Sprintf("expected %s not to have property %q", e.formatValue(e.actual), propName)
 				},
 			)
 		}
@@ -311,10 +358,10 @@ func (e *expectation) toJSObject() *goja.Object {
 		ok := wantOK && gotOK && float64(gotLen) == wantLen
 		e.assert(ok,
 			func() string {
-				return fmt.Sprintf("expected %s to have length %s (got %d)", safeFormatValue(vm, e.actual), safeFormatValue(vm, call.Argument(0)), gotLen)
+				return fmt.Sprintf("expected %s to have length %s (got %d)", e.formatValue(e.actual), e.formatValue(call.Argument(0)), gotLen)
 			},
 			func() string {
-				return fmt.Sprintf("expected %s not to have length %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, call.Argument(0)))
+				return fmt.Sprintf("expected %s not to have length %s", e.formatValue(e.actual), e.formatValue(call.Argument(0)))
 			},
 		)
 		return e.clone().toJSObject()
@@ -328,10 +375,10 @@ func (e *expectation) toJSObject() *goja.Object {
 		ok := matchRegex(vm, e.actual, pattern)
 		e.assert(ok,
 			func() string {
-				return fmt.Sprintf("expected %s to match %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, pattern))
+				return fmt.Sprintf("expected %s to match %s", e.formatValue(e.actual), e.formatValue(pattern))
 			},
 			func() string {
-				return fmt.Sprintf("expected %s not to match %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, pattern))
+				return fmt.Sprintf("expected %s not to match %s", e.formatValue(e.actual), e.formatValue(pattern))
 			},
 		)
 		return e.clone().toJSObject()
@@ -375,10 +422,10 @@ func (e *expectation) toJSObject() *goja.Object {
 		}
 		e.assert(ok,
 			func() string {
-				return fmt.Sprintf("expected %s to be one of %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, listVal))
+				return fmt.Sprintf("expected %s to be one of %s", e.formatValue(e.actual), e.formatValue(listVal))
 			},
 			func() string {
-				return fmt.Sprintf("expected %s not to be one of %s", safeFormatValue(vm, e.actual), safeFormatValue(vm, listVal))
+				return fmt.Sprintf("expected %s not to be one of %s", e.formatValue(e.actual), e.formatValue(listVal))
 			},
 		)
 		return e.clone().toJSObject()
@@ -410,7 +457,7 @@ func (e *expectation) assertKeys(call goja.FunctionCall) {
 	if e.actual == nil || goja.IsNull(e.actual) || goja.IsUndefined(e.actual) {
 		e.assert(false,
 			func() string {
-				return fmt.Sprintf("expected %s to have keys %v", safeFormatValue(vm, e.actual), truncateStrings(wantKeys, maxFormatItems))
+				return fmt.Sprintf("expected %s to have keys %v", e.formatValue(e.actual), truncateStrings(wantKeys, maxFormatItems))
 			},
 			func() string { return "expected not to have keys" },
 		)
@@ -455,11 +502,11 @@ func (e *expectation) assertKeys(call goja.FunctionCall) {
 	e.assert(ok,
 		func() string {
 			return fmt.Sprintf("expected %s to have keys %v (got %v)",
-				safeFormatValue(vm, e.actual), truncateStrings(wantKeys, maxFormatItems), truncateStrings(actualKeys, maxFormatItems))
+				e.formatValue(e.actual), truncateStrings(wantKeys, maxFormatItems), truncateStrings(actualKeys, maxFormatItems))
 		},
 		func() string {
 			return fmt.Sprintf("expected %s not to have keys %v",
-				safeFormatValue(vm, e.actual), truncateStrings(wantKeys, maxFormatItems))
+				e.formatValue(e.actual), truncateStrings(wantKeys, maxFormatItems))
 		},
 	)
 }
@@ -475,88 +522,162 @@ func throwAssertionError(vm *goja.Runtime, msg string) {
 }
 
 func safeFormatValue(vm *goja.Runtime, v goja.Value) string {
-	return formatGojaValue(vm, v, 0, make(map[*goja.Object]bool))
+	return safeFormatValueWithRunner(vm, v, nil)
 }
 
-func formatGojaValue(vm *goja.Runtime, v goja.Value, depth int, visited map[*goja.Object]bool) string {
+func safeFormatValueWithRunner(vm *goja.Runtime, v goja.Value, r *Runner) string {
+	st := &formatState{
+		runner:  r,
+		visited: make(map[*goja.Object]bool),
+	}
+	out := formatGojaValue(vm, v, 0, st)
+	if len(out) > maxFormatBytes {
+		out, _ = truncateUTF8Bytes(out, maxFormatBytes, "... (truncated)")
+	}
+	return out
+}
+
+func formatGojaValue(vm *goja.Runtime, v goja.Value, depth int, st *formatState) string {
+	st.runner.checkBudget(vm)
+	if st.exceeded || st.nodes >= maxFormatNodes || st.written >= maxFormatBytes {
+		st.exceeded = true
+		return "[Truncated]"
+	}
+	st.nodes++
+
+	recordScalar := func(s string) string {
+		rem := st.remainingBytes()
+		if rem == 0 {
+			st.exceeded = true
+			return "[Truncated]"
+		}
+		if len(s) > rem {
+			s, _ = truncateUTF8Bytes(s, rem, "... (truncated)")
+			st.exceeded = true
+		}
+		st.written += len(s)
+		return s
+	}
+
 	if v == nil || goja.IsUndefined(v) {
-		return "undefined"
+		return recordScalar("undefined")
 	}
 	if goja.IsNull(v) {
-		return "null"
+		return recordScalar("null")
 	}
 	obj, ok := v.(*goja.Object)
 	if !ok {
 		if s, isStr := v.Export().(string); isStr {
-			return fmt.Sprintf("%q", s)
+			rem := st.remainingBytes()
+			maxRaw := rem - 2
+			if maxRaw < 32 {
+				maxRaw = 32
+			}
+			truncatedStr, wasTrunc := truncateUTF8Bytes(s, maxRaw, "... (truncated)")
+			quoted := fmt.Sprintf("%q", truncatedStr)
+			if wasTrunc {
+				st.exceeded = true
+			}
+			return recordScalar(quoted)
 		}
-		return safeValueToString(vm, v, "")
+		return recordScalar(safeValueToString(vm, v, ""))
 	}
 
-	if visited[obj] {
-		return "[Circular]"
+	if st.visited[obj] {
+		return recordScalar("[Circular]")
 	}
 	if depth >= maxFormatDepth {
-		return "[MaxDepth]"
+		return recordScalar("[MaxDepth]")
 	}
 
 	className := obj.ClassName()
 	switch className {
 	case "Function":
-		return "[Function]"
+		return recordScalar("[Function]")
 	case "RegExp":
-		return safeValueToString(vm, obj, "[RegExp]")
+		return recordScalar(safeValueToString(vm, obj, "[RegExp]"))
 	case "Date":
 		if t, ok := getDateTime(vm, obj); ok {
 			if math.IsNaN(t) {
-				return "Invalid Date"
+				return recordScalar("Invalid Date")
 			}
-			return "Date(" + safeValueToString(vm, obj, fmt.Sprintf("%v", t)) + ")"
+			return recordScalar("Date(" + safeValueToString(vm, obj, fmt.Sprintf("%v", t)) + ")")
 		}
-		return "[Date]"
+		return recordScalar("[Date]")
 	case "Array":
-		visited[obj] = true
-		defer delete(visited, obj)
+		st.visited[obj] = true
+		defer delete(st.visited, obj)
 
+		st.written += 2 // "[" + "]"
 		n, _ := safeArrayLength(vm, obj)
 		limit := n
 		if limit > maxFormatItems {
 			limit = maxFormatItems
 		}
 		parts := make([]string, 0, limit+1)
+		hitTruncated := false
 		for i := int64(0); i < limit; i++ {
+			st.runner.checkBudget(vm)
+			if st.exceeded || st.nodes >= maxFormatNodes || st.written >= maxFormatBytes {
+				st.exceeded = true
+				hitTruncated = true
+				parts = append(parts, "... [Truncated]")
+				break
+			}
+			if i > 0 {
+				st.written += 2 // ", "
+			}
 			elem, throws := safeGetPropChecked(vm, obj, strconv.FormatInt(i, 10))
 			if throws {
+				st.written += len("[Throws]")
 				parts = append(parts, "[Throws]")
 			} else {
-				parts = append(parts, formatGojaValue(vm, elem, depth+1, visited))
+				parts = append(parts, formatGojaValue(vm, elem, depth+1, st))
 			}
 		}
-		if n > maxFormatItems {
-			parts = append(parts, fmt.Sprintf("... (%d more)", n-maxFormatItems))
+		if !hitTruncated && !st.exceeded && n > maxFormatItems {
+			more := fmt.Sprintf("... (%d more)", n-maxFormatItems)
+			st.written += len(more)
+			parts = append(parts, more)
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	default:
-		visited[obj] = true
-		defer delete(visited, obj)
+		st.visited[obj] = true
+		defer delete(st.visited, obj)
 
+		st.written += 2 // "{" + "}"
 		keys := obj.Keys()
 		limit := len(keys)
 		if limit > maxFormatItems {
 			limit = maxFormatItems
 		}
 		parts := make([]string, 0, limit+1)
+		hitTruncated := false
 		for i := 0; i < limit; i++ {
-			k := keys[i]
-			val, throws := safeGetPropChecked(vm, obj, k)
+			st.runner.checkBudget(vm)
+			if st.exceeded || st.nodes >= maxFormatNodes || st.written >= maxFormatBytes {
+				st.exceeded = true
+				hitTruncated = true
+				parts = append(parts, "... [Truncated]")
+				break
+			}
+			if i > 0 {
+				st.written += 2 // ", "
+			}
+			k, _ := truncateUTF8Bytes(keys[i], 128, "...")
+			st.written += len(k) + 2 // k + ": "
+			val, throws := safeGetPropChecked(vm, obj, keys[i])
 			if throws {
+				st.written += len("[Throws]")
 				parts = append(parts, k+": [Throws]")
 			} else {
-				parts = append(parts, k+": "+formatGojaValue(vm, val, depth+1, visited))
+				parts = append(parts, k+": "+formatGojaValue(vm, val, depth+1, st))
 			}
 		}
-		if len(keys) > maxFormatItems {
-			parts = append(parts, fmt.Sprintf("... (%d more)", len(keys)-maxFormatItems))
+		if !hitTruncated && !st.exceeded && len(keys) > maxFormatItems {
+			more := fmt.Sprintf("... (%d more)", len(keys)-maxFormatItems)
+			st.written += len(more)
+			parts = append(parts, more)
 		}
 		return "{" + strings.Join(parts, ", ") + "}"
 	}

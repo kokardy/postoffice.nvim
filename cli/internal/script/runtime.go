@@ -13,8 +13,16 @@ import (
 )
 
 const (
-	DefaultTimeout    = 5 * time.Second
-	maxHostIterations = 100000
+	DefaultTimeout            = 5 * time.Second
+	maxHostIterations         = 100000
+	maxConsoleLogs            = 200
+	maxConsoleLogMessageBytes = 4096
+	maxConsoleTotalBytes      = 256 * 1024 // 256 KB
+	maxTests                  = 500
+	maxTestNameBytes          = 512
+	maxTestErrorBytes         = 2048
+	maxScriptErrors           = 50
+	maxScriptErrorBytes       = 4096
 )
 
 type scriptTimeoutError struct {
@@ -76,12 +84,17 @@ type RunOptions struct {
 
 // Runner は複数スクリプト（Collection -> Folder -> Request）を通して結果を蓄積する。
 type Runner struct {
-	opts         RunOptions
-	deadline     time.Time
-	hostSteps    int
-	Tests        []TestResult
-	ConsoleLogs  []ConsoleLog
-	ScriptErrors []string
+	opts                  RunOptions
+	deadline              time.Time
+	hostSteps             int
+	consoleTotalBytes     int
+	consoleTruncated      bool
+	testsTruncated        bool
+	scriptErrorsTruncated bool
+	Tests                 []TestResult
+	ConsoleLogs           []ConsoleLog
+	ScriptErrors          []string
+	Warnings              []string
 }
 
 // NewRunner は新しい Runner を生成する。
@@ -115,6 +128,47 @@ func (r *Runner) checkBudget(vm *goja.Runtime) {
 	}
 }
 
+func (r *Runner) appendConsoleLog(level, msg string) {
+	msg, _ = truncateUTF8Bytes(msg, maxConsoleLogMessageBytes, "... (truncated)")
+	if r.consoleTruncated || len(r.ConsoleLogs) >= maxConsoleLogs || r.consoleTotalBytes+len(msg) > maxConsoleTotalBytes {
+		if !r.consoleTruncated {
+			r.consoleTruncated = true
+			r.Warnings = append(r.Warnings, fmt.Sprintf("console ログが上限（%d件 / %dKB）を超えたため以降の出力を省略しました", maxConsoleLogs, maxConsoleTotalBytes/1024))
+		}
+		return
+	}
+	r.ConsoleLogs = append(r.ConsoleLogs, ConsoleLog{
+		Level:   level,
+		Message: msg,
+	})
+	r.consoleTotalBytes += len(msg)
+}
+
+func (r *Runner) appendTestResult(tr TestResult) {
+	tr.Name, _ = truncateUTF8Bytes(tr.Name, maxTestNameBytes, "... (truncated)")
+	tr.Error, _ = truncateUTF8Bytes(tr.Error, maxTestErrorBytes, "... (truncated)")
+	if r.testsTruncated || len(r.Tests) >= maxTests {
+		if !r.testsTruncated {
+			r.testsTruncated = true
+			r.Warnings = append(r.Warnings, fmt.Sprintf("pm.test の件数が上限（%d件）を超えたため以降の結果を省略しました", maxTests))
+		}
+		return
+	}
+	r.Tests = append(r.Tests, tr)
+}
+
+func (r *Runner) appendScriptError(msg string) {
+	msg, _ = truncateUTF8Bytes(msg, maxScriptErrorBytes, "... (truncated)")
+	if r.scriptErrorsTruncated || len(r.ScriptErrors) >= maxScriptErrors {
+		if !r.scriptErrorsTruncated {
+			r.scriptErrorsTruncated = true
+			r.Warnings = append(r.Warnings, fmt.Sprintf("スクリプトエラー件数が上限（%d件）を超えたため以降のエラーを省略しました", maxScriptErrors))
+		}
+		return
+	}
+	r.ScriptErrors = append(r.ScriptErrors, msg)
+}
+
 // Run は 1つの JS スクリプトを実行する。エラー発生時は ScriptErrors に記録して継続可能とする。
 func (r *Runner) Run(code string) {
 	if strings.TrimSpace(code) == "" {
@@ -132,7 +186,7 @@ func (r *Runner) Run(code string) {
 		r.deadline = time.Time{}
 		if rec := recover(); rec != nil {
 			if te, ok := rec.(scriptTimeoutError); ok {
-				r.ScriptErrors = append(r.ScriptErrors, te.Error())
+				r.appendScriptError(te.Error())
 				return
 			}
 			panic(rec)
@@ -144,7 +198,7 @@ func (r *Runner) Run(code string) {
 	r.setupPM(vm)
 
 	if _, err := vm.RunString(code); err != nil {
-		r.ScriptErrors = append(r.ScriptErrors, formatScriptError(vm, err))
+		r.appendScriptError(formatScriptError(vm, err))
 	}
 }
 
@@ -205,14 +259,32 @@ func (r *Runner) setupConsole(vm *goja.Runtime) {
 	console := vm.NewObject()
 	logFn := func(level string) func(goja.FunctionCall) goja.Value {
 		return func(call goja.FunctionCall) goja.Value {
-			parts := make([]string, 0, len(call.Arguments))
-			for _, arg := range call.Arguments {
-				parts = append(parts, formatConsoleArg(vm, arg, r))
+			r.checkBudget(vm)
+			if r.consoleTruncated {
+				return goja.Undefined()
 			}
-			r.ConsoleLogs = append(r.ConsoleLogs, ConsoleLog{
-				Level:   level,
-				Message: strings.Join(parts, " "),
-			})
+			var sb strings.Builder
+			for i, arg := range call.Arguments {
+				r.checkBudget(vm)
+				rem := maxConsoleLogMessageBytes - sb.Len()
+				if i > 0 {
+					if rem <= 1 {
+						break
+					}
+					sb.WriteByte(' ')
+					rem--
+				} else if rem <= 0 {
+					break
+				}
+				part := formatConsoleArg(vm, arg, r)
+				if len(part) > rem {
+					part, _ = truncateUTF8Bytes(part, rem, "... (truncated)")
+					sb.WriteString(part)
+					break
+				}
+				sb.WriteString(part)
+			}
+			r.appendConsoleLog(level, sb.String())
 			return goja.Undefined()
 		}
 	}
@@ -231,87 +303,169 @@ func formatConsoleArg(vm *goja.Runtime, v goja.Value, r *Runner) string {
 		return "null"
 	}
 	if _, ok := v.(*goja.Object); ok {
-		return formatConsoleJSONLike(vm, v, 0, make(map[*goja.Object]bool), r)
+		st := &formatState{
+			runner:  r,
+			visited: make(map[*goja.Object]bool),
+		}
+		out := formatConsoleJSONLike(vm, v, 0, st)
+		if len(out) > maxFormatBytes {
+			out, _ = truncateUTF8Bytes(out, maxFormatBytes, "... (truncated)")
+		}
+		return out
 	}
-	return safeValueToString(vm, v, "")
+	out := safeValueToString(vm, v, "")
+	if len(out) > maxConsoleLogMessageBytes {
+		out, _ = truncateUTF8Bytes(out, maxConsoleLogMessageBytes, "... (truncated)")
+	}
+	return out
 }
 
-func formatConsoleJSONLike(vm *goja.Runtime, v goja.Value, depth int, visited map[*goja.Object]bool, r *Runner) string {
-	r.checkBudget(vm)
+func formatConsoleJSONLike(vm *goja.Runtime, v goja.Value, depth int, st *formatState) string {
+	st.runner.checkBudget(vm)
+	if st.exceeded || st.nodes >= maxFormatNodes || st.written >= maxFormatBytes {
+		st.exceeded = true
+		return `"[Truncated]"`
+	}
+	st.nodes++
+
+	recordJSONScalar := func(s string) string {
+		rem := st.remainingBytes()
+		if rem == 0 || len(s) > rem {
+			st.exceeded = true
+			return `"[Truncated]"`
+		}
+		st.written += len(s)
+		return s
+	}
+
 	if v == nil || goja.IsUndefined(v) {
-		return "null"
+		return recordJSONScalar("null")
 	}
 	if goja.IsNull(v) {
-		return "null"
+		return recordJSONScalar("null")
 	}
 	obj, ok := v.(*goja.Object)
 	if !ok {
 		if s, isStr := v.Export().(string); isStr {
-			b, _ := json.Marshal(s)
-			return string(b)
+			rem := st.remainingBytes()
+			maxRaw := rem - 2
+			if maxRaw < 32 {
+				maxRaw = 32
+			}
+			truncatedStr, wasTrunc := truncateUTF8Bytes(s, maxRaw, "... (truncated)")
+			b, _ := json.Marshal(truncatedStr)
+			if wasTrunc {
+				st.exceeded = true
+			}
+			out := string(b)
+			st.written += len(out)
+			return out
 		}
-		return safeValueToString(vm, v, "null")
+		return recordJSONScalar(safeValueToString(vm, v, "null"))
 	}
-	if visited[obj] {
-		return `"[Circular]"`
+	if st.visited[obj] {
+		return recordJSONScalar(`"[Circular]"`)
 	}
 	if depth >= maxFormatDepth {
-		return `"[MaxDepth]"`
+		return recordJSONScalar(`"[MaxDepth]"`)
 	}
 	className := obj.ClassName()
 	if className == "Function" {
-		return `"[Function]"`
+		return recordJSONScalar(`"[Function]"`)
 	}
 	if className == "Date" || className == "RegExp" {
-		b, _ := json.Marshal(safeValueToString(vm, obj, "["+className+"]"))
-		return string(b)
+		s := safeValueToString(vm, obj, "["+className+"]")
+		rem := st.remainingBytes()
+		if rem < 2 {
+			st.exceeded = true
+			return `"[Truncated]"`
+		}
+		var wasTrunc bool
+		s, wasTrunc = truncateUTF8Bytes(s, rem, "... (truncated)")
+		if wasTrunc {
+			st.exceeded = true
+		}
+		b, _ := json.Marshal(s)
+		out := string(b)
+		st.written += len(out)
+		return out
 	}
-	visited[obj] = true
-	defer delete(visited, obj)
+	st.visited[obj] = true
+	defer delete(st.visited, obj)
 
 	if className == "Array" {
+		st.written += 2 // "[" + "]"
 		n, _ := safeArrayLength(vm, obj)
 		limit := n
 		if limit > maxFormatItems {
 			limit = maxFormatItems
 		}
 		parts := make([]string, 0, limit+1)
+		hitTruncated := false
 		for i := int64(0); i < limit; i++ {
-			r.checkBudget(vm)
+			st.runner.checkBudget(vm)
+			if st.exceeded || st.nodes >= maxFormatNodes || st.written >= maxFormatBytes {
+				st.exceeded = true
+				hitTruncated = true
+				parts = append(parts, `"[Truncated]"`)
+				break
+			}
+			if i > 0 {
+				st.written++ // ","
+			}
 			elem, throws := safeGetPropChecked(vm, obj, fmt.Sprintf("%d", i))
 			if throws {
+				st.written += len(`"[Throws]"`)
 				parts = append(parts, `"[Throws]"`)
 			} else {
-				parts = append(parts, formatConsoleJSONLike(vm, elem, depth+1, visited, r))
+				parts = append(parts, formatConsoleJSONLike(vm, elem, depth+1, st))
 			}
 		}
-		if n > maxFormatItems {
-			parts = append(parts, fmt.Sprintf(`"... (%d more)"`, n-maxFormatItems))
+		if !hitTruncated && !st.exceeded && n > maxFormatItems {
+			more := fmt.Sprintf(`"... (%d more)"`, n-maxFormatItems)
+			st.written += len(more)
+			parts = append(parts, more)
 		}
 		return "[" + strings.Join(parts, ",") + "]"
 	}
 
+	st.written += 2 // "{" + "}"
 	keys := obj.Keys()
 	limit := len(keys)
 	if limit > maxFormatItems {
 		limit = maxFormatItems
 	}
 	parts := make([]string, 0, limit+1)
+	hitTruncated := false
 	for i := 0; i < limit; i++ {
-		r.checkBudget(vm)
-		k := keys[i]
-		kb, _ := json.Marshal(k)
-		val, throws := safeGetPropChecked(vm, obj, k)
-		if throws {
-			parts = append(parts, string(kb)+`:`+`"[Throws]"`)
-		} else if goja.IsUndefined(val) {
+		st.runner.checkBudget(vm)
+		if st.exceeded || st.nodes >= maxFormatNodes || st.written >= maxFormatBytes {
+			st.exceeded = true
+			hitTruncated = true
+			parts = append(parts, `"...":"[Truncated]"`)
+			break
+		}
+		val, throws := safeGetPropChecked(vm, obj, keys[i])
+		if !throws && goja.IsUndefined(val) {
 			continue
+		}
+		if len(parts) > 0 {
+			st.written++ // ","
+		}
+		k, _ := truncateUTF8Bytes(keys[i], 128, "...")
+		kb, _ := json.Marshal(k)
+		st.written += len(kb) + 1 // key + ":"
+		if throws {
+			st.written += len(`"[Throws]"`)
+			parts = append(parts, string(kb)+`:`+`"[Throws]"`)
 		} else {
-			parts = append(parts, string(kb)+`:`+formatConsoleJSONLike(vm, val, depth+1, visited, r))
+			parts = append(parts, string(kb)+`:`+formatConsoleJSONLike(vm, val, depth+1, st))
 		}
 	}
-	if len(keys) > maxFormatItems {
-		parts = append(parts, fmt.Sprintf(`"...":"(%d more)"`, len(keys)-maxFormatItems))
+	if !hitTruncated && !st.exceeded && len(keys) > maxFormatItems {
+		more := fmt.Sprintf(`"...":"(%d more)"`, len(keys)-maxFormatItems)
+		st.written += len(more)
+		parts = append(parts, more)
 	}
 	return "{" + strings.Join(parts, ",") + "}"
 }
@@ -338,10 +492,11 @@ func (r *Runner) setupPM(vm *goja.Runtime) {
 	}
 
 	_ = pm.Set("test", func(call goja.FunctionCall) goja.Value {
+		r.checkBudget(vm)
 		name := call.Argument(0).String()
 		fn, ok := goja.AssertFunction(call.Argument(1))
 		if !ok {
-			r.Tests = append(r.Tests, TestResult{
+			r.appendTestResult(TestResult{
 				Name:   name,
 				Passed: false,
 				Error:  "pm.test callback is not a function",
@@ -355,14 +510,14 @@ func (r *Runner) setupPM(vm *goja.Runtime) {
 			if errors.As(err, &intr) {
 				panic(err)
 			}
-			r.Tests = append(r.Tests, TestResult{
+			r.appendTestResult(TestResult{
 				Name:   name,
 				Passed: false,
 				Error:  formatScriptError(vm, err),
 			})
 			return goja.Undefined()
 		}
-		r.Tests = append(r.Tests, TestResult{
+		r.appendTestResult(TestResult{
 			Name:   name,
 			Passed: true,
 		})
@@ -785,10 +940,10 @@ func buildResponseToObject(vm *goja.Runtime, resp *ResponseInfo, negate bool, r 
 			ok := exists && deepEqual(vm, vm.ToValue(got), want, 0, r)
 			assertResp(ok,
 				func() string {
-					return fmt.Sprintf("expected JSON body path %q to equal %s (got %s)", path, safeFormatValue(vm, want), safeFormatValue(vm, vm.ToValue(got)))
+					return fmt.Sprintf("expected JSON body path %q to equal %s (got %s)", path, safeFormatValueWithRunner(vm, want, r), safeFormatValueWithRunner(vm, vm.ToValue(got), r))
 				},
 				func() string {
-					return fmt.Sprintf("expected JSON body path %q not to equal %s", path, safeFormatValue(vm, want))
+					return fmt.Sprintf("expected JSON body path %q not to equal %s", path, safeFormatValueWithRunner(vm, want, r))
 				},
 			)
 			return goja.Undefined()
@@ -803,8 +958,12 @@ func buildResponseToObject(vm *goja.Runtime, resp *ResponseInfo, negate bool, r 
 		}
 		ok := deepEqual(vm, vm.ToValue(parsed), arg0, 0, r)
 		assertResp(ok,
-			func() string { return fmt.Sprintf("expected JSON body to equal %s", safeFormatValue(vm, arg0)) },
-			func() string { return fmt.Sprintf("expected JSON body not to equal %s", safeFormatValue(vm, arg0)) },
+			func() string {
+				return fmt.Sprintf("expected JSON body to equal %s", safeFormatValueWithRunner(vm, arg0, r))
+			},
+			func() string {
+				return fmt.Sprintf("expected JSON body not to equal %s", safeFormatValueWithRunner(vm, arg0, r))
+			},
 		)
 		return goja.Undefined()
 	})
