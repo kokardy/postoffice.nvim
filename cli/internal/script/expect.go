@@ -42,7 +42,10 @@ func truncateUTF8Bytes(s string, maxBytes int, suffix string) (string, bool) {
 	if maxBytes <= 0 {
 		return "", true
 	}
-	if maxBytes <= len(suffix) {
+	if maxBytes == len(suffix) {
+		return suffix, true
+	}
+	if maxBytes < len(suffix) {
 		cut := maxBytes
 		for cut > 0 && !utf8.RuneStart(suffix[cut]) {
 			cut--
@@ -632,7 +635,7 @@ func formatGojaValue(vm *goja.Runtime, v goja.Value, depth int, st *formatState)
 				parts = append(parts, formatGojaValue(vm, elem, depth+1, st))
 			}
 		}
-		if !hitTruncated && n > maxFormatItems {
+		if !hitTruncated && !st.exceeded && n > maxFormatItems {
 			more := fmt.Sprintf("... (%d more)", n-maxFormatItems)
 			st.written += len(more)
 			parts = append(parts, more)
@@ -671,7 +674,7 @@ func formatGojaValue(vm *goja.Runtime, v goja.Value, depth int, st *formatState)
 				parts = append(parts, k+": "+formatGojaValue(vm, val, depth+1, st))
 			}
 		}
-		if !hitTruncated && len(keys) > maxFormatItems {
+		if !hitTruncated && !st.exceeded && len(keys) > maxFormatItems {
 			more := fmt.Sprintf("... (%d more)", len(keys)-maxFormatItems)
 			st.written += len(more)
 			parts = append(parts, more)

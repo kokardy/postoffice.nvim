@@ -266,11 +266,14 @@ func (r *Runner) setupConsole(vm *goja.Runtime) {
 			var sb strings.Builder
 			for i, arg := range call.Arguments {
 				r.checkBudget(vm)
-				if i > 0 {
-					sb.WriteByte(' ')
-				}
 				rem := maxConsoleLogMessageBytes - sb.Len()
-				if rem <= 0 {
+				if i > 0 {
+					if rem <= 1 {
+						break
+					}
+					sb.WriteByte(' ')
+					rem--
+				} else if rem <= 0 {
 					break
 				}
 				part := formatConsoleArg(vm, arg, r)
@@ -327,17 +330,9 @@ func formatConsoleJSONLike(vm *goja.Runtime, v goja.Value, depth int, st *format
 
 	recordJSONScalar := func(s string) string {
 		rem := st.remainingBytes()
-		if rem == 0 {
+		if rem == 0 || len(s) > rem {
 			st.exceeded = true
 			return `"[Truncated]"`
-		}
-		if len(s) > rem {
-			b, _ := json.Marshal(func() string {
-				cut, _ := truncateUTF8Bytes(s, rem, "... (truncated)")
-				return cut
-			}())
-			s = string(b)
-			st.exceeded = true
 		}
 		st.written += len(s)
 		return s
@@ -380,7 +375,16 @@ func formatConsoleJSONLike(vm *goja.Runtime, v goja.Value, depth int, st *format
 	}
 	if className == "Date" || className == "RegExp" {
 		s := safeValueToString(vm, obj, "["+className+"]")
-		s, _ = truncateUTF8Bytes(s, st.remainingBytes(), "... (truncated)")
+		rem := st.remainingBytes()
+		if rem < 2 {
+			st.exceeded = true
+			return `"[Truncated]"`
+		}
+		var wasTrunc bool
+		s, wasTrunc = truncateUTF8Bytes(s, rem, "... (truncated)")
+		if wasTrunc {
+			st.exceeded = true
+		}
 		b, _ := json.Marshal(s)
 		out := string(b)
 		st.written += len(out)
@@ -417,7 +421,7 @@ func formatConsoleJSONLike(vm *goja.Runtime, v goja.Value, depth int, st *format
 				parts = append(parts, formatConsoleJSONLike(vm, elem, depth+1, st))
 			}
 		}
-		if !hitTruncated && n > maxFormatItems {
+		if !hitTruncated && !st.exceeded && n > maxFormatItems {
 			more := fmt.Sprintf(`"... (%d more)"`, n-maxFormatItems)
 			st.written += len(more)
 			parts = append(parts, more)
@@ -441,23 +445,24 @@ func formatConsoleJSONLike(vm *goja.Runtime, v goja.Value, depth int, st *format
 			parts = append(parts, `"...":"[Truncated]"`)
 			break
 		}
-		if i > 0 {
+		val, throws := safeGetPropChecked(vm, obj, keys[i])
+		if !throws && goja.IsUndefined(val) {
+			continue
+		}
+		if len(parts) > 0 {
 			st.written++ // ","
 		}
 		k, _ := truncateUTF8Bytes(keys[i], 128, "...")
 		kb, _ := json.Marshal(k)
 		st.written += len(kb) + 1 // key + ":"
-		val, throws := safeGetPropChecked(vm, obj, keys[i])
 		if throws {
 			st.written += len(`"[Throws]"`)
 			parts = append(parts, string(kb)+`:`+`"[Throws]"`)
-		} else if goja.IsUndefined(val) {
-			continue
 		} else {
 			parts = append(parts, string(kb)+`:`+formatConsoleJSONLike(vm, val, depth+1, st))
 		}
 	}
-	if !hitTruncated && len(keys) > maxFormatItems {
+	if !hitTruncated && !st.exceeded && len(keys) > maxFormatItems {
 		more := fmt.Sprintf(`"...":"(%d more)"`, len(keys)-maxFormatItems)
 		st.written += len(more)
 		parts = append(parts, more)

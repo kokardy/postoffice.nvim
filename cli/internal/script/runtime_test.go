@@ -563,4 +563,63 @@ func TestConsoleLogsTestsAndScriptErrorsLimits(t *testing.T) {
 			t.Fatalf("expected 1 script errors truncation warning, got %v", runner.Warnings)
 		}
 	})
+
+	t.Run("truncateUTF8Bytes boundary cases do not panic", func(t *testing.T) {
+		suffix := "... (truncated)" // len == 15
+		for _, tc := range []struct {
+			input    string
+			maxBytes int
+			want     string
+			wantTr   bool
+		}{
+			{"hello", 10, "hello", false},
+			{"hello", 0, "", true},
+			{"hello", -5, "", true},
+			{"0123456789abcdefghij", len(suffix), suffix, true},
+			{"0123456789abcdefghij", 5, "... (", true},
+			{"あいうえおかきくけこ", len(suffix) + 1, "... (truncated)", true},
+			{"あいうえおかきくけこ", len(suffix) + 3, "あ... (truncated)", true},
+		} {
+			got, gotTr := truncateUTF8Bytes(tc.input, tc.maxBytes, suffix)
+			if got != tc.want || gotTr != tc.wantTr || !utf8.ValidString(got) || (tc.maxBytes >= 0 && len(got) > tc.maxBytes) {
+				t.Fatalf("truncateUTF8Bytes(%q, %d) = (%q, %v), want (%q, %v)", tc.input, tc.maxBytes, got, gotTr, tc.want, tc.wantTr)
+			}
+		}
+	})
+
+	t.Run("console.log 4096 boundary and nested getter logging stay within limits", func(t *testing.T) {
+		runner := NewRunner(RunOptions{EventName: "test"})
+		runner.Run(`
+			// First arg exactly 4096 bytes followed by second arg: must preserve exact 4096 bytes without trailing space truncation
+			console.log("a".repeat(4096), "tail");
+			// Remaining space equals len("... (truncated)") (15 bytes): must not panic
+			console.log("b".repeat(4080), "c".repeat(20));
+
+			// Nested console.log inside getter exceeding maxConsoleLogs
+			var nested = {
+				get x() {
+					for (var i = 0; i < 250; i++) {
+						console.log("inner", i);
+					}
+					return "ok";
+				}
+			};
+			console.log(nested);
+		`)
+		if len(runner.ScriptErrors) != 0 {
+			t.Fatalf("unexpected script errors: %v", runner.ScriptErrors)
+		}
+		if len(runner.ConsoleLogs) != maxConsoleLogs {
+			t.Fatalf("expected %d console logs, got %d", maxConsoleLogs, len(runner.ConsoleLogs))
+		}
+		if runner.ConsoleLogs[0].Message != strings.Repeat("a", 4096) {
+			t.Fatalf("expected exact 4096-byte first log preserved, got len=%d", len(runner.ConsoleLogs[0].Message))
+		}
+		if !strings.HasSuffix(runner.ConsoleLogs[1].Message, "... (truncated)") || len(runner.ConsoleLogs[1].Message) > maxConsoleLogMessageBytes {
+			t.Fatalf("unexpected second boundary log: len=%d", len(runner.ConsoleLogs[1].Message))
+		}
+		if len(runner.Warnings) != 1 {
+			t.Fatalf("expected 1 truncation warning across nested logging, got %v", runner.Warnings)
+		}
+	})
 }
