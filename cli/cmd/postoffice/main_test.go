@@ -495,12 +495,26 @@ pm.request.headers.add({ key: "X-Pre", value: "ran" });
 		}
 		assertErrorJSON(t, stderr0, "EXEC_ERROR")
 
+		_, stderrNeg, codeNeg := runCLI(t, tomlInput, "run", "--index", "0", "--max-redirects", "-1")
+		if codeNeg != 2 {
+			t.Fatalf("expected exit code 2 when --max-redirects -1, got %d (stderr: %s)", codeNeg, stderrNeg)
+		}
+		assertErrorJSON(t, stderrNeg, "EXEC_ERROR")
+
 		stdout2, stderr2, code2 := runCLI(t, tomlInput, "run", "--index", "0", "--max-redirects", "2")
 		if code2 != 0 {
 			t.Fatalf("expected success with --max-redirects 2, got code=%d stderr=%s", code2, stderr2)
 		}
 		if !strings.Contains(stdout2, "redirect-ok") {
 			t.Fatalf("unexpected body for --max-redirects 2:\n%s", stdout2)
+		}
+
+		stdout100, stderr100, code100 := runCLI(t, tomlInput, "run", "--index", "0", "--max-redirects", "100")
+		if code100 != 0 {
+			t.Fatalf("expected success with --max-redirects 100 (clamped to 50), got code=%d stderr=%s", code100, stderr100)
+		}
+		if !strings.Contains(stdout100, "ハード上限 (50)") {
+			t.Fatalf("expected hard cap warning for --max-redirects 100:\n%s", stdout100)
 		}
 	})
 

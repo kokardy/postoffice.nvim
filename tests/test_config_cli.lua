@@ -380,6 +380,39 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       local args_ws = h.read_file(captured_file)
       assert.contains("--response-body-dir\n" .. expected_cache_dir, args_ws)
       assert.contains("--response-body-cleanup", args_ws)
+
+      -- Negative and non-numeric max_redirects clamp/fallback safely
+      h.write_file(captured_file, "")
+      config.setup({
+        cli_path = mock_cli,
+        max_redirects = -5,
+      })
+      local done4, err4 = false, nil
+      postoffice.run(function(_, err)
+        err4 = err
+        done4 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done4
+      end, 10))
+      assert.is_nil(err4)
+      assert.contains("--max-redirects\n0", h.read_file(captured_file))
+
+      h.write_file(captured_file, "")
+      config.setup({
+        cli_path = mock_cli,
+        max_redirects = "invalid",
+      })
+      local done5, err5 = false, nil
+      postoffice.run(function(_, err)
+        err5 = err
+        done5 = true
+      end)
+      assert.is_true(vim.wait(3000, function()
+        return done5
+      end, 10))
+      assert.is_nil(err5)
+      assert.contains("--max-redirects\n10", h.read_file(captured_file))
     end)
 
     treesitter.get_request_index = orig_get_request_index

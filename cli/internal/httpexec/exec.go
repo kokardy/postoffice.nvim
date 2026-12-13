@@ -702,7 +702,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		}
 	}
 	maxRedirects := userMaxRedirects
-	if effPPB != nil && effPPB.MaxRedirects != nil && *effPPB.MaxRedirects >= 0 {
+	if followRedirects && effPPB != nil && effPPB.MaxRedirects != nil && *effPPB.MaxRedirects >= 0 {
 		if *effPPB.MaxRedirects > userMaxRedirects {
 			redirectWarnings = append(redirectWarnings, fmt.Sprintf("コレクションの max_redirects (%d) が上限 (%d) を超えているため %d 回に制限しました (変更するには max_redirects を設定してください)", *effPPB.MaxRedirects, userMaxRedirects, userMaxRedirects))
 		} else {
@@ -2045,7 +2045,6 @@ func (rc *redirectController) prepareHop(nextReq, prevReq *http.Request, viaCoun
 	}
 
 	if rc.crossedOrigin {
-		nextReq.Header.Del("Cookie")
 		restoredAuth := rc.followAuthHeader && !rc.downgraded && len(rc.initialAuthHeader) > 0
 		strippedHeaders := stripRedirectAuthHeaders(nextReq.Header, rc.appliedAuth, rc.lastAppliedAuth, rc.resolver, !restoredAuth)
 		if len(strippedHeaders) > 0 {
@@ -2164,7 +2163,7 @@ func executeWithOriginalMethodRedirects(
 		if blockedCrossOriginBody {
 			rc.addWarning("クロスオリジンリダイレクト先へのリクエストボディ・元 HTTP メソッドの転送を保護のため抑止しました")
 		}
-		if initialReq.Host != "" && locURL.Host == initialReq.URL.Host {
+		if !isCrossOriginHop && initialReq.Host != "" && locURL.Host == initialReq.URL.Host {
 			nextReq.Host = initialReq.Host
 		}
 		if err := rc.prepareHop(nextReq, curReq, len(via)); err != nil {
@@ -2224,7 +2223,14 @@ func stripCrossOriginBody(req *http.Request) bool {
 	}
 	hasBody := req.Body != nil || req.ContentLength > 0 || req.GetBody != nil
 	isNonSafeMethod := req.Method != http.MethodGet && req.Method != http.MethodHead
-	if !hasBody && !isNonSafeMethod {
+	hasBodyHeader := false
+	for _, h := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Content-MD5"} {
+		if _, exists := req.Header[textproto.CanonicalMIMEHeaderKey(h)]; exists {
+			hasBodyHeader = true
+			break
+		}
+	}
+	if !hasBody && !isNonSafeMethod && !hasBodyHeader {
 		return false
 	}
 	req.Body = nil
@@ -2261,6 +2267,7 @@ func stripRedirectAuthHeaders(h http.Header, initialApplied, lastApplied *auth.A
 		h.Del("Authorization")
 	}
 	for _, fixed := range []string{
+		"Cookie",
 		"Proxy-Authorization",
 		"X-Amz-Security-Token",
 		"X-Amz-Date",

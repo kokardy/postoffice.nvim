@@ -407,11 +407,14 @@ for (var i = 0; i < 550; i++) {
 }
 
 func TestCrossOriginRedirectStripsSensitiveHeaders(t *testing.T) {
-	var evilProxyAuth, evilAPIKey, evilAuthTok, evilCustomSec, evilNormal string
+	var evilAuth, evilProxyAuth, evilAPIKey, evilApiKeyHdr, evilAuthTok, evilCookie, evilCustomSec, evilNormal string
 	evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilAuth = r.Header.Get("Authorization")
 		evilProxyAuth = r.Header.Get("Proxy-Authorization")
 		evilAPIKey = r.Header.Get("X-API-Key")
+		evilApiKeyHdr = r.Header.Get("Api-Key")
 		evilAuthTok = r.Header.Get("X-Auth-Token")
+		evilCookie = r.Header.Get("Cookie")
 		evilCustomSec = r.Header.Get("X-Custom-Secret")
 		evilNormal = r.Header.Get("X-Normal")
 		_, _ = w.Write([]byte("landed"))
@@ -419,6 +422,11 @@ func TestCrossOriginRedirectStripsSensitiveHeaders(t *testing.T) {
 	defer evilSrv.Close()
 
 	origSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/direct" {
+			// リダイレクトなし時は機密ヘッダとボディがそのまま届く
+			_, _ = w.Write([]byte("direct:" + r.Header.Get("Proxy-Authorization") + ":" + r.Header.Get("Api-Key")))
+			return
+		}
 		http.Redirect(w, r, evilSrv.URL+"/steal", http.StatusFound)
 	}))
 	defer origSrv.Close()
@@ -432,8 +440,31 @@ func TestCrossOriginRedirectStripsSensitiveHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// リダイレクト 0 回のベースライン: 機密ヘッダ維持・警告なし
+	directTOML := `
+[[request]]
+method = "POST"
+url = "` + origSrv.URL + `/direct"
+body_type = "json"
+body = '{"k":"v"}'
+
+[request.headers]
+Proxy-Authorization = "Basic dXNlcjpwYXNz"
+Api-Key = "raw-api-key"
+`
+	directRes, err := Execute(directTOML, Options{Index: 0, EnvPath: envPath})
+	if err != nil {
+		t.Fatalf("direct Execute failed: %v", err)
+	}
+	if directRes.Body != "direct:Basic dXNlcjpwYXNz:raw-api-key" {
+		t.Fatalf("expected direct sensitive headers preserved, got %q", directRes.Body)
+	}
+	if len(directRes.Warnings) != 0 {
+		t.Fatalf("expected no redirect warnings on 0 hops, got: %v", directRes.Warnings)
+	}
+
 	for _, origMethod := range []bool{false, true} {
-		evilProxyAuth, evilAPIKey, evilAuthTok, evilCustomSec, evilNormal = "", "", "", "", ""
+		evilAuth, evilProxyAuth, evilAPIKey, evilApiKeyHdr, evilAuthTok, evilCookie, evilCustomSec, evilNormal = "", "", "", "", "", "", "", ""
 		tomlText := `
 [[request]]
 method = "POST"
@@ -443,9 +474,12 @@ url = "` + origSrv.URL + `/start"
 follow_original_http_method = ` + map[bool]string{true: "true", false: "false"}[origMethod] + `
 
 [request.headers]
+Authorization = "Bearer init-auth"
 Proxy-Authorization = "Basic dXNlcjpwYXNz"
 X-API-Key = "api-key-val"
+Api-Key = "api-key-2"
 X-Auth-Token = "auth-tok-val"
+Cookie = "sid=123"
 X-Custom-Secret = "prefix-{{dyn_secret}}"
 X-Normal = "keep-me"
 `
@@ -456,36 +490,80 @@ X-Normal = "keep-me"
 		if res.Body != "landed" {
 			t.Fatalf("origMethod=%v unexpected body: %q", origMethod, res.Body)
 		}
-		if evilProxyAuth != "" || evilAPIKey != "" || evilAuthTok != "" || evilCustomSec != "" {
-			t.Fatalf("origMethod=%v leaked sensitive headers: proxy=%q apiKey=%q authTok=%q customSec=%q", origMethod, evilProxyAuth, evilAPIKey, evilAuthTok, evilCustomSec)
+		if evilAuth != "" || evilProxyAuth != "" || evilAPIKey != "" || evilApiKeyHdr != "" || evilAuthTok != "" || evilCookie != "" || evilCustomSec != "" {
+			t.Fatalf("origMethod=%v leaked sensitive headers: auth=%q proxy=%q apiKey=%q apiKey2=%q authTok=%q cookie=%q customSec=%q",
+				origMethod, evilAuth, evilProxyAuth, evilAPIKey, evilApiKeyHdr, evilAuthTok, evilCookie, evilCustomSec)
 		}
 		if evilNormal != "keep-me" {
 			t.Fatalf("origMethod=%v expected non-sensitive header preserved, got %q", origMethod, evilNormal)
 		}
 		joined := strings.Join(res.Warnings, "\n")
-		if !strings.Contains(joined, "Proxy-Authorization") || !strings.Contains(joined, "X-Api-Key") || !strings.Contains(joined, "X-Custom-Secret") {
-			t.Fatalf("origMethod=%v expected header removal warnings, got: %v", origMethod, res.Warnings)
+		for _, wantHdr := range []string{"Proxy-Authorization", "X-Api-Key", "Api-Key", "X-Custom-Secret"} {
+			if !strings.Contains(joined, wantHdr) {
+				t.Fatalf("origMethod=%v expected %q in warnings, got: %v", origMethod, wantHdr, res.Warnings)
+			}
 		}
+		if origMethod && !strings.Contains(joined, "Cookie") {
+			t.Fatalf("origMethod=true expected Cookie in warnings, got: %v", res.Warnings)
+		}
+	}
+
+	// follow_authorization_header = true 時も Authorization 以外は除去・警告される
+	evilAuth, evilProxyAuth, evilAPIKey, evilCustomSec = "", "", "", ""
+	followAuthTOML := `
+[[request]]
+method = "GET"
+url = "` + origSrv.URL + `/start"
+
+[request.protocol_profile_behavior]
+follow_authorization_header = true
+follow_original_http_method = true
+
+[request.headers]
+Authorization = "Bearer keep-on-optin"
+Proxy-Authorization = "Basic secret"
+X-API-Key = "strip-me"
+X-Custom-Secret = "{{dyn_secret}}"
+`
+	resFA, err := Execute(followAuthTOML, Options{Index: 0, EnvPath: envPath})
+	if err != nil {
+		t.Fatalf("follow_authorization_header Execute failed: %v", err)
+	}
+	if evilAuth != "Bearer keep-on-optin" {
+		t.Fatalf("expected Authorization kept with follow_authorization_header=true, got %q", evilAuth)
+	}
+	if evilProxyAuth != "" || evilAPIKey != "" || evilCustomSec != "" {
+		t.Fatalf("expected other sensitive headers stripped even with follow_authorization_header=true, got proxy=%q api=%q custom=%q", evilProxyAuth, evilAPIKey, evilCustomSec)
+	}
+	if !strings.Contains(strings.Join(resFA.Warnings, "\n"), "Proxy-Authorization") {
+		t.Fatalf("expected warning for non-Authorization headers when follow_authorization_header=true, got: %v", resFA.Warnings)
 	}
 }
 
 func TestCrossOriginRedirectBlocksBodyForwarding(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
+		method         string
 		status         int
 		origMethodFlag bool
 	}{
-		{"follow_original_http_method with 302", http.StatusFound, true},
-		{"standard 307 redirect", http.StatusTemporaryRedirect, false},
+		{"follow_original_http_method with 302", "POST", http.StatusFound, true},
+		{"standard 302 drops Content headers", "POST", http.StatusFound, false},
+		{"standard 307 redirect", "POST", http.StatusTemporaryRedirect, false},
+		{"standard 308 PUT redirect", "PUT", http.StatusPermanentRedirect, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var sameMethod, sameBody, crossMethod, crossBody, crossCT string
+			var sameMethod, sameBody, crossMethod, crossBody, crossCT, crossCE, crossMD5 string
+			var bounceMethod, bounceBody, bounceCT string
+			var sameSrvURL string
 			crossSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				b, _ := io.ReadAll(r.Body)
 				crossMethod = r.Method
 				crossBody = string(b)
 				crossCT = r.Header.Get("Content-Type")
-				_, _ = w.Write([]byte("cross-done"))
+				crossCE = r.Header.Get("Content-Encoding")
+				crossMD5 = r.Header.Get("Content-MD5")
+				http.Redirect(w, r, sameSrvURL+"/bounced-back", tc.status)
 			}))
 			defer crossSrv.Close()
 
@@ -498,16 +576,27 @@ func TestCrossOriginRedirectBlocksBodyForwarding(t *testing.T) {
 					sameMethod = r.Method
 					sameBody = string(b)
 					http.Redirect(w, r, crossSrv.URL+"/target", tc.status)
+				case "/bounced-back":
+					b, _ := io.ReadAll(r.Body)
+					bounceMethod = r.Method
+					bounceBody = string(b)
+					bounceCT = r.Header.Get("Content-Type")
+					_, _ = w.Write([]byte("cross-done"))
 				}
 			}))
 			defer sameSrv.Close()
+			sameSrvURL = sameSrv.URL
 
 			tomlText := `
 [[request]]
-method = "POST"
+method = "` + tc.method + `"
 url = "` + sameSrv.URL + `/start"
 body_type = "json"
 body = '{"secretPayload":"top-secret"}'
+
+[request.headers]
+Content-Encoding = "identity"
+Content-MD5 = "dGVzdA=="
 
 [request.protocol_profile_behavior]
 follow_original_http_method = ` + map[bool]string{true: "true", false: "false"}[tc.origMethodFlag] + `
@@ -519,11 +608,19 @@ follow_original_http_method = ` + map[bool]string{true: "true", false: "false"}[
 			if res.Body != "cross-done" {
 				t.Fatalf("expected cross-done, got %q", res.Body)
 			}
-			if sameMethod != http.MethodPost || sameBody != `{"secretPayload":"top-secret"}` {
-				t.Fatalf("expected same-origin hop to keep POST and body, got method=%q body=%q", sameMethod, sameBody)
+			// 302 standard (origMethodFlag=false) drops method on same-hop too, 307/308 or origMethodFlag=true keeps method/body on same-hop
+			if tc.status == http.StatusTemporaryRedirect || tc.status == http.StatusPermanentRedirect || tc.origMethodFlag {
+				if sameMethod != tc.method || sameBody != `{"secretPayload":"top-secret"}` {
+					t.Fatalf("expected same-origin hop to keep %s and body, got method=%q body=%q", tc.method, sameMethod, sameBody)
+				}
 			}
-			if crossMethod != http.MethodGet || crossBody != "" || crossCT != "" {
-				t.Fatalf("expected cross-origin hop body/method suppressed, got method=%q body=%q ct=%q", crossMethod, crossBody, crossCT)
+			if crossMethod != http.MethodGet || crossBody != "" || crossCT != "" || crossCE != "" || crossMD5 != "" {
+				t.Fatalf("expected cross-origin hop body/Content-* suppressed, got method=%q body=%q ct=%q ce=%q md5=%q",
+					crossMethod, crossBody, crossCT, crossCE, crossMD5)
+			}
+			if bounceMethod != http.MethodGet || bounceBody != "" || bounceCT != "" {
+				t.Fatalf("expected bounce-back after cross-origin not to restore method/body, got method=%q body=%q ct=%q",
+					bounceMethod, bounceBody, bounceCT)
 			}
 			if !strings.Contains(strings.Join(res.Warnings, "\n"), "リクエストボディ・元 HTTP メソッドの転送を保護のため抑止") {
 				t.Fatalf("expected cross-origin body suppression warning, got: %v", res.Warnings)
@@ -597,5 +694,23 @@ max_redirects = %d
 	}
 	if _, err := Execute(makeTOML(51, 100), Options{Index: 0, MaxRedirects: 100}); err == nil {
 		t.Fatal("51 hops expected to fail at hard cap 50")
+	}
+
+	// 4. follow_redirects = false のときはコレクションの max_redirects 超過警告を出さない
+	noFollowTOML := `
+[[request]]
+method = "GET"
+url = "` + srv.URL + `/hop/1"
+
+[request.protocol_profile_behavior]
+follow_redirects = false
+max_redirects = 100
+`
+	resNoFollow, err := Execute(noFollowTOML, Options{Index: 0})
+	if err != nil {
+		t.Fatalf("follow_redirects=false Execute failed: %v", err)
+	}
+	if resNoFollow.StatusCode != http.StatusFound || len(resNoFollow.Warnings) != 0 {
+		t.Fatalf("expected 302 and no max_redirects clamp warning when follow_redirects=false, status=%d warnings=%v", resNoFollow.StatusCode, resNoFollow.Warnings)
 	}
 }
