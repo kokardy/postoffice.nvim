@@ -183,4 +183,130 @@ exit 1
 
     assert.equals({ "untouched" }, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
   end)
+
+  ctx.it("preserves original file permissions (0600, 0640) on save and uses 0644 default for new files", function()
+    local uv = vim.uv or vim.loop
+    local mock_cli = h.write_mock_script(
+      tmp_dir,
+      "mock-perm-cli",
+      [[#!/usr/bin/env bash
+if [ "${1:-}" = "convert" ] && [ "${2:-}" = "json-to-toml" ]; then
+  printf '[collection]\nname = "Secret"\n'
+  exit 0
+fi
+printf '{"info":{"name":"UpdatedSecret"}}\n'
+exit 0
+]]
+    )
+    config.setup({ cli_path = mock_cli })
+    vim.notify = function() end
+
+    -- 1. 0600 ファイルを開いて :write しても 0600 のまま維持されること
+    local secret_col = tmp_dir .. "/secret.postman_collection.json"
+    h.write_file(secret_col, '{"info":{"name":"Secret"}}\n')
+    assert.is_true(uv.fs_chmod(secret_col, tonumber("600", 8)))
+
+    buffer.open(secret_col)
+    local bufnr = vim.api.nvim_get_current_buf()
+    table.insert(opened_bufs, bufnr)
+    vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { 'name = "Changed"' })
+    vim.cmd.write()
+
+    assert.equals('{"info":{"name":"UpdatedSecret"}}\n', h.read_file(secret_col))
+    local st_600 = uv.fs_stat(secret_col)
+    assert.is_not_nil(st_600)
+    assert.equals(tonumber("600", 8), st_600.mode % 512)
+
+    -- 2. 0640 ファイルもそのまま 0640 を維持すること
+    local group_file = tmp_dir .. "/group.postman_collection.json"
+    h.write_file(group_file, "initial\n")
+    assert.is_true(uv.fs_chmod(group_file, tonumber("640", 8)))
+    local ok_grp, grp_err = buffer._write_file_atomic(group_file, "updated\n")
+    assert.is_true(ok_grp, tostring(grp_err))
+    local st_640 = uv.fs_stat(group_file)
+    assert.is_not_nil(st_640)
+    assert.equals(tonumber("640", 8), st_640.mode % 512)
+
+    -- 3. 新規ファイルは 0644 デフォルト（umask 適用範囲内の 0600〜0644、実行ビットなし）で作成されること
+    local new_file = tmp_dir .. "/brand-new.json"
+    local ok_new, new_err = buffer._write_file_atomic(new_file, '{"ok":true}\n')
+    assert.is_true(ok_new, tostring(new_err))
+    local st_new = uv.fs_stat(new_file)
+    assert.is_not_nil(st_new)
+    local mode_new = st_new.mode % 512
+    assert.is_true(mode_new >= tonumber("600", 8) and mode_new <= tonumber("644", 8))
+    assert.equals(0, mode_new % 2)
+  end)
+
+  ctx.it("creates temp files with O_EXCL (wx) and never overwrites pre-planted temp symlinks", function()
+    local uv = vim.uv or vim.loop
+    local target = tmp_dir .. "/target.json"
+    local victim = tmp_dir .. "/victim.txt"
+    h.write_file(target, '{"orig":1}\n')
+    h.write_file(victim, "KEEP_VICTIM")
+
+    local planted_tmp = string.format("%s.postoffice.tmp.%d.fixedtoken", target, vim.fn.getpid())
+    local ok_sym, sym_err = uv.fs_symlink(victim, planted_tmp)
+    assert.is_true(ok_sym, tostring(sym_err))
+
+    -- 全試行が衝突する設定ではエラー終了し、victim も target も変更されないこと
+    local ok_fail, err_fail = buffer._write_file_atomic(target, '{"new":2}\n', {
+      random_hex = function()
+        return "fixedtoken"
+      end,
+      max_attempts = 2,
+    })
+    assert.is_false(ok_fail)
+    assert.is_not_nil(err_fail)
+    assert.equals("KEEP_VICTIM", h.read_file(victim))
+    assert.equals('{"orig":1}\n', h.read_file(target))
+
+    -- 1 回目が EEXIST で衝突しても 2 回目のランダム名で成功し、victim は無傷なこと
+    local calls = 0
+    local ok_retry, err_retry = buffer._write_file_atomic(target, '{"new":2}\n', {
+      random_hex = function()
+        calls = calls + 1
+        return calls == 1 and "fixedtoken" or "fresh999"
+      end,
+      max_attempts = 3,
+    })
+    assert.is_true(ok_retry, tostring(err_retry))
+    assert.equals(2, calls)
+    assert.equals("KEEP_VICTIM", h.read_file(victim))
+    assert.equals('{"new":2}\n', h.read_file(target))
+  end)
+
+  ctx.it("preserves symlink and target permissions on save and rejects dangling symlinks", function()
+    local uv = vim.uv or vim.loop
+    local sub_dir = tmp_dir .. "/linked"
+    assert.equals(1, vim.fn.mkdir(sub_dir, "p"))
+
+    local real_path = sub_dir .. "/real.postman_collection.json"
+    local link_path = tmp_dir .. "/link.postman_collection.json"
+    h.write_file(real_path, '{"v":1}\n')
+    assert.is_true(uv.fs_chmod(real_path, tonumber("600", 8)))
+    local ok_sym, sym_err = uv.fs_symlink(real_path, link_path)
+    assert.is_true(ok_sym, tostring(sym_err))
+
+    local ok_save, save_err = buffer._write_file_atomic(link_path, '{"v":2}\n')
+    assert.is_true(ok_save, tostring(save_err))
+
+    local lstat_link = uv.fs_lstat(link_path)
+    assert.is_not_nil(lstat_link)
+    assert.equals("link", lstat_link.type)
+    assert.equals('{"v":2}\n', h.read_file(real_path))
+    local st_real = uv.fs_stat(real_path)
+    assert.equals(tonumber("600", 8), st_real.mode % 512)
+
+    -- 壊れたシンボリックリンクは拒否し、リンク先を新規作成しないこと
+    local missing_target = tmp_dir .. "/never-created.json"
+    local dangling_link = tmp_dir .. "/dangling.json"
+    local ok_dangling_sym, dangling_sym_err = uv.fs_symlink(missing_target, dangling_link)
+    assert.is_true(ok_dangling_sym, tostring(dangling_sym_err))
+
+    local ok_dangling, err_dangling = buffer._write_file_atomic(dangling_link, '{"evil":true}\n')
+    assert.is_false(ok_dangling)
+    assert.is_not_nil(err_dangling)
+    assert.is_nil(uv.fs_lstat(missing_target))
+  end)
 end)
