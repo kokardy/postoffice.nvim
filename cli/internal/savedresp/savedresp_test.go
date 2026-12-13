@@ -453,22 +453,72 @@ func TestSaveMasksSensitiveHeadersAndEmitsWarning(t *testing.T) {
 }
 
 func TestNewUUIDv4FormatAndFailClosed(t *testing.T) {
+	// NOTE: パッケージグローバル変数 randRead を差し替えるため t.Parallel() とは併用しないこと
 	uuidRe := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	u1, u2 := newUUIDv4(), newUUIDv4()
+	u1, err := newUUIDv4()
+	if err != nil {
+		t.Fatalf("newUUIDv4 1 failed: %v", err)
+	}
+	u2, err := newUUIDv4()
+	if err != nil {
+		t.Fatalf("newUUIDv4 2 failed: %v", err)
+	}
 	if !uuidRe.MatchString(u1) || !uuidRe.MatchString(u2) || u1 == u2 {
 		t.Fatalf("unexpected newUUIDv4 outputs: u1=%q u2=%q", u1, u2)
 	}
 
 	orig := randRead
 	defer func() { randRead = orig }()
-	randRead = func([]byte) (int, error) {
-		return 0, errors.New("mock entropy failure")
+
+	colJSON := `{
+  "info": { "name": "RandFailCol", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+  "item": [
+    {
+      "id": "req-1",
+      "name": "Get",
+      "request": { "method": "GET", "url": "https://example.com" }
+    }
+  ]
+}
+`
+	dir := t.TempDir()
+	colPath := filepath.Join(dir, "col.postman_collection.json")
+	if err := os.WriteFile(colPath, []byte(colJSON), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("expected newUUIDv4 to panic on randRead failure")
+	for _, tc := range []struct {
+		name string
+		fn   func([]byte) (int, error)
+	}{
+		{
+			name: "error",
+			fn:   func([]byte) (int, error) { return 0, errors.New("mock entropy failure") },
+		},
+		{
+			name: "short_read",
+			fn:   func(b []byte) (int, error) { return len(b) - 1, nil },
+		},
+	} {
+		randRead = tc.fn
+		if got, err := newUUIDv4(); err == nil || got != "" {
+			t.Fatalf("%s newUUIDv4: expected error, got got=%q err=%v", tc.name, got, err)
 		}
-	}()
-	_ = newUUIDv4()
+		if _, err := Save(colPath, 0, "req-1", SaveInput{Name: "ShouldFail", StatusCode: 200}); err == nil {
+			t.Fatalf("%s Save: expected error when randRead fails", tc.name)
+		}
+
+		// .lock ファイルや一時ファイルが残存せず collection.json が未変更であること
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if len(entries) != 1 || entries[0].Name() != "col.postman_collection.json" {
+			t.Fatalf("%s: unexpected leftover files after failed Save: %+v", tc.name, entries)
+		}
+		after, readFileErr := os.ReadFile(colPath)
+		if readFileErr != nil || string(after) != colJSON {
+			t.Fatalf("%s: expected collection.json unchanged after failed Save", tc.name)
+		}
+	}
 }

@@ -124,7 +124,11 @@ func BuildDigestAuthorization(p DigestParams) (string, string, error) {
 			cnonce = p.NonceGen()
 		}
 		if cnonce == "" {
-			cnonce = randomHex(8)
+			var cErr error
+			cnonce, cErr = randomHex(8)
+			if cErr != nil {
+				return "", "", cErr
+			}
 		}
 	}
 

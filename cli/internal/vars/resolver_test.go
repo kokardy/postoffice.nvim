@@ -329,6 +329,7 @@ func TestEmptySecretAndRFC3986Variants(t *testing.T) {
 }
 
 func TestUUIDAndRandIntFailClosed(t *testing.T) {
+	// NOTE: パッケージグローバル変数 randRead を差し替えるため t.Parallel() とは併用しないこと
 	uuidRe := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	u1, u2 := newUUIDv4(), newUUIDv4()
 	if !uuidRe.MatchString(u1) || !uuidRe.MatchString(u2) || u1 == u2 {
@@ -341,22 +342,47 @@ func TestUUIDAndRandIntFailClosed(t *testing.T) {
 		}
 	}
 
+	r := NewResolver(nil, nil, nil, nil)
+	if guid, _ := r.Expand("{{$guid}}"); !uuidRe.MatchString(guid) {
+		t.Fatalf("expected valid UUID from Expand({{$guid}}), got %q", guid)
+	}
+
 	orig := randRead
 	defer func() { randRead = orig }()
-	randRead = func([]byte) (int, error) {
-		return 0, errors.New("mock entropy failure")
-	}
 
 	assertPanics := func(name string, fn func()) {
 		t.Helper()
 		defer func() {
-			if r := recover(); r == nil {
+			if rec := recover(); rec == nil {
 				t.Fatalf("%s: expected panic when randRead fails, got none", name)
 			}
 		}()
 		fn()
 	}
 
-	assertPanics("newUUIDv4", func() { _ = newUUIDv4() })
-	assertPanics("randInt", func() { _ = randInt(10, 20) })
+	for _, tc := range []struct {
+		name string
+		fn   func([]byte) (int, error)
+	}{
+		{
+			name: "error",
+			fn:   func([]byte) (int, error) { return 0, errors.New("mock entropy failure") },
+		},
+		{
+			name: "short_read",
+			fn: func(b []byte) (int, error) {
+				if len(b) > 1 {
+					return len(b) - 1, nil
+				}
+				return 0, nil
+			},
+		},
+	} {
+		randRead = tc.fn
+		assertPanics(tc.name+"/newUUIDv4", func() { _ = newUUIDv4() })
+		assertPanics(tc.name+"/randInt", func() { _ = randInt(10, 20) })
+		assertPanics(tc.name+"/Expand($guid)", func() { _, _ = NewResolver(nil, nil, nil, nil).Expand("{{$guid}}") })
+		assertPanics(tc.name+"/Expand($randomInt)", func() { _, _ = NewResolver(nil, nil, nil, nil).Expand("{{$randomInt}}") })
+		assertPanics(tc.name+"/Expand($randomEmail)", func() { _, _ = NewResolver(nil, nil, nil, nil).Expand("{{$randomEmail}}") })
+	}
 }

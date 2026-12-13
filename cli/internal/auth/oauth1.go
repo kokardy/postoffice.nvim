@@ -52,7 +52,11 @@ func applyOAuth1(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 		timestamp = strconv.FormatInt(ctx.now().Unix(), 10)
 	}
 	if strings.TrimSpace(nonce) == "" {
-		nonce = ctx.nonce(8)
+		var nErr error
+		nonce, nErr = ctx.nonce(8)
+		if nErr != nil {
+			return nil, nErr
+		}
 	}
 	if strings.TrimSpace(version) == "" {
 		version = "1.0"

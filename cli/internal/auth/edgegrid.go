@@ -49,7 +49,11 @@ func applyEdgeGrid(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied,
 			n = ctx.Nonce()
 		}
 		if n == "" {
-			n = newEdgeGridUUIDv4()
+			var nErr error
+			n, nErr = newEdgeGridUUIDv4()
+			if nErr != nil {
+				return nil, nErr
+			}
 		}
 	}
 
@@ -156,13 +160,13 @@ func buildEdgeGridHeaders(headersToSignRaw string, headers []HeaderKV) string {
 	return strings.Join(entries, "\t")
 }
 
-func newEdgeGridUUIDv4() string {
+func newEdgeGridUUIDv4() (string, error) {
 	var b [16]byte
-	if _, err := randRead(b[:]); err != nil {
-		panic(fmt.Errorf("edgegrid: 暗号学的乱数の生成に失敗しました: %w", err))
+	if err := fillRandomBytes(b[:], "edgegrid: UUID"); err != nil {
+		return "", err
 	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
-		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }

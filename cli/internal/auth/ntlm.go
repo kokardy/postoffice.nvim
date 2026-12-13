@@ -139,8 +139,8 @@ func BuildNTLMType3Message(ch *NTLMChallenge, username, password, domain, workst
 	if len(clientChallenge) == 8 {
 		copy(cc[:], clientChallenge)
 	} else {
-		if _, err := randRead(cc[:]); err != nil {
-			return "", fmt.Errorf("ntlm: クライアントチャレンジの生成に失敗しました: %w", err)
+		if err := fillRandomBytes(cc[:], "ntlm: クライアントチャレンジ"); err != nil {
+			return "", err
 		}
 	}
 
