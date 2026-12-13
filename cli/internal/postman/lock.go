@@ -15,11 +15,10 @@ var (
 
 // WithFileLock はクロスプラットフォームな排他ロックファイルを用いて load -> merge -> atomic write を直列化する。
 func WithFileLock(targetPath string, fn func() error) error {
-	return WithFileLockWithDirPerm(targetPath, 0o755, fn)
+	return withFileLockWithDirPerm(targetPath, 0o755, fn)
 }
 
-// WithFileLockWithDirPerm はロックディレクトリの作成パーミッションを指定して排他ロックを実行する。
-func WithFileLockWithDirPerm(targetPath string, dirPerm os.FileMode, fn func() error) error {
+func withFileLockWithDirPerm(targetPath string, dirPerm os.FileMode, fn func() error) error {
 	if targetPath == "" {
 		return fn()
 	}

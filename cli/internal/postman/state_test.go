@@ -473,6 +473,31 @@ func TestSaveCollectionStateDirPermissions(t *testing.T) {
 	if perm := projInfo.Mode().Perm(); perm != refInfo.Mode().Perm() {
 		t.Fatalf("expected project lock dir perm %04o, got %04o", refInfo.Mode().Perm(), perm)
 	}
+
+	// writeFileAtomicWithDirPerm (0700) および writeFileAtomic (0755 維持) の単体動作も検証
+	atomicPrivateDir := filepath.Join(root, "atomic-private")
+	if err := writeFileAtomicWithDirPerm(filepath.Join(atomicPrivateDir, "state.json"), []byte("{}\n"), 0o600, 0o700); err != nil {
+		t.Fatalf("writeFileAtomicWithDirPerm failed: %v", err)
+	}
+	atomicPrivateInfo, err := os.Stat(atomicPrivateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := atomicPrivateInfo.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("expected writeFileAtomicWithDirPerm dir perm 0700, got %04o", perm)
+	}
+
+	projWriteDir := filepath.Join(root, "project-write-dir")
+	if err := writeFileAtomic(filepath.Join(projWriteDir, "env.local.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("writeFileAtomic failed: %v", err)
+	}
+	projWriteInfo, err := os.Stat(projWriteDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := projWriteInfo.Mode().Perm(); perm != refInfo.Mode().Perm() {
+		t.Fatalf("expected project writeFileAtomic dir perm %04o, got %04o", refInfo.Mode().Perm(), perm)
+	}
 }
 
 func strPtr(s string) *string {
