@@ -84,6 +84,7 @@ Optional setup function. Calling it merges `{opts}` deeply with defaults: >lua
     cli_path = nil,
     split_direction = "vsplit",
     timeout_ms = 30000,
+    max_redirects = 10,
     insecure = false,
     allow_collection_insecure = false,
     allow_external_files = false,
@@ -126,6 +127,15 @@ Options: ~
                                                *postoffice-config-timeout_ms*
 `timeout_ms` (number, default: `30000`)
     HTTP request timeout in milliseconds, forwarded to CLI `--timeout`.
+
+                                             *postoffice-config-max_redirects*
+`max_redirects` (integer, default: `10`)
+    Maximum number of HTTP redirects followed by `:PostofficeRun` (`0` disables
+    redirects, hard cap `50`). Collection `protocol_profile_behavior.max_redirects`
+    values above this limit are clamped with a warning. Cross-origin redirects
+    strip sensitive headers (`Cookie`, `Authorization`, `Proxy-Authorization`,
+    `X-API-Key`, `X-Auth-Token`, `Api-Key`, and headers containing secret
+    variables) and suppress forwarding request bodies and non-GET/HEAD methods.
 
                                                  *postoffice-config-insecure*
 `insecure` (boolean, default: `false`)

@@ -29,7 +29,11 @@ import (
 	"github.com/kokardy/postoffice.nvim/cli/internal/vars"
 )
 
-const maxVerboseBodyBytes = 8192
+const (
+	maxVerboseBodyBytes = 8192
+	defaultMaxRedirects = 10
+	hardMaxRedirects    = 50
+)
 
 // Options は run / curl 共通の実行オプション。
 type Options struct {
@@ -40,6 +44,7 @@ type Options struct {
 	StateDir                    string
 	BaseDir                     string
 	TimeoutMS                   int
+	MaxRedirects                int
 	Insecure                    bool
 	AllowCollectionInsecure     bool
 	AllowExternalFiles          bool
@@ -684,9 +689,25 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	if effPPB != nil && effPPB.FollowRedirects != nil {
 		followRedirects = *effPPB.FollowRedirects
 	}
-	maxRedirects := 10
-	if effPPB != nil && effPPB.MaxRedirects != nil && *effPPB.MaxRedirects >= 0 {
-		maxRedirects = *effPPB.MaxRedirects
+	var redirectWarnings []string
+	userMaxRedirects := defaultMaxRedirects
+	if opts.MaxRedirects < 0 {
+		userMaxRedirects = 0
+	} else if opts.MaxRedirects > 0 {
+		if opts.MaxRedirects > hardMaxRedirects {
+			userMaxRedirects = hardMaxRedirects
+			redirectWarnings = append(redirectWarnings, fmt.Sprintf("max_redirects (%d) がハード上限 (%d) を超えているため %d 回に制限しました", opts.MaxRedirects, hardMaxRedirects, hardMaxRedirects))
+		} else {
+			userMaxRedirects = opts.MaxRedirects
+		}
+	}
+	maxRedirects := userMaxRedirects
+	if followRedirects && effPPB != nil && effPPB.MaxRedirects != nil && *effPPB.MaxRedirects >= 0 {
+		if *effPPB.MaxRedirects > userMaxRedirects {
+			redirectWarnings = append(redirectWarnings, fmt.Sprintf("コレクションの max_redirects (%d) が上限 (%d) を超えているため %d 回に制限しました (変更するには max_redirects を設定してください)", *effPPB.MaxRedirects, userMaxRedirects, userMaxRedirects))
+		} else {
+			maxRedirects = *effPPB.MaxRedirects
+		}
 	}
 	followOriginalMethod := effPPB != nil && effPPB.FollowOriginalHttpMethod != nil && *effPPB.FollowOriginalHttpMethod
 	followAuthHeader := effPPB != nil && effPPB.FollowAuthorizationHeader != nil && *effPPB.FollowAuthorizationHeader
@@ -853,8 +874,10 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 
 	bodyFile := streamed.BodyFile
 	var bodyWarnings []string
+	bodyWarnings = append(bodyWarnings, redirectWarnings...)
+	bodyWarnings = append(bodyWarnings, rc.warnings...)
 	bodyWarnings = append(bodyWarnings, streamed.Warnings...)
-	for _, wMsg := range streamed.Warnings {
+	for _, wMsg := range bodyWarnings {
 		tl.logf("* %s", wMsg)
 	}
 	displayBody := ""
@@ -1941,6 +1964,22 @@ type redirectController struct {
 	tl                 *traceLogger
 	crossedOrigin      bool
 	downgraded         bool
+	warnings           []string
+	warningSet         map[string]bool
+}
+
+func (rc *redirectController) addWarning(msg string) {
+	if rc == nil || msg == "" {
+		return
+	}
+	if rc.warningSet == nil {
+		rc.warningSet = make(map[string]bool)
+	}
+	if rc.warningSet[msg] {
+		return
+	}
+	rc.warningSet[msg] = true
+	rc.warnings = append(rc.warnings, msg)
 }
 
 func newRedirectController(
@@ -2006,10 +2045,16 @@ func (rc *redirectController) prepareHop(nextReq, prevReq *http.Request, viaCoun
 	}
 
 	if rc.crossedOrigin {
-		nextReq.Header.Del("Cookie")
-		stripRedirectAuthHeaders(nextReq.Header, rc.appliedAuth, rc.lastAppliedAuth)
-		if rc.followAuthHeader && !rc.downgraded && len(rc.initialAuthHeader) > 0 {
+		restoredAuth := rc.followAuthHeader && !rc.downgraded && len(rc.initialAuthHeader) > 0
+		strippedHeaders := stripRedirectAuthHeaders(nextReq.Header, rc.appliedAuth, rc.lastAppliedAuth, rc.resolver, !restoredAuth)
+		if len(strippedHeaders) > 0 {
+			rc.addWarning(fmt.Sprintf("クロスオリジンリダイレクトのため機密ヘッダ (%s) を除去しました", strings.Join(strippedHeaders, ", ")))
+		}
+		if restoredAuth {
 			nextReq.Header["Authorization"] = append([]string(nil), rc.initialAuthHeader...)
+		}
+		if stripCrossOriginBody(nextReq) {
+			rc.addWarning("クロスオリジンリダイレクト先へのリクエストボディ・元 HTTP メソッドの転送を保護のため抑止しました")
 		}
 	} else if auth.IsRequestBound(rc.effAuth) {
 		if rc.appliedAuth != nil {
@@ -2071,11 +2116,29 @@ func executeWithOriginalMethodRedirects(
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 
-		nextReq, reqErr := http.NewRequestWithContext(ctx, initialReq.Method, locURL.String(), makeBody())
+		nextOrigin := auth.OriginKey(locURL)
+		curOrigin := auth.OriginKey(curReq.URL)
+		isCrossOriginHop := rc.crossedOrigin || nextOrigin != rc.initialOrigin || (curOrigin != "" && nextOrigin != curOrigin)
+
+		nextMethod := initialReq.Method
+		var nextBody io.ReadCloser
+		blockedCrossOriginBody := false
+		if isCrossOriginHop {
+			if len(bodyBytes) > 0 || (nextMethod != http.MethodGet && nextMethod != http.MethodHead) {
+				blockedCrossOriginBody = true
+			}
+			if nextMethod != http.MethodGet && nextMethod != http.MethodHead {
+				nextMethod = http.MethodGet
+			}
+		} else {
+			nextBody = makeBody()
+		}
+
+		nextReq, reqErr := http.NewRequestWithContext(ctx, nextMethod, locURL.String(), nextBody)
 		if reqErr != nil {
 			return nil, fmt.Errorf("リダイレクト先リクエストの生成に失敗しました: %w", reqErr)
 		}
-		if len(bodyBytes) > 0 {
+		if !isCrossOriginHop && len(bodyBytes) > 0 {
 			nextReq.ContentLength = int64(len(bodyBytes))
 			nextReq.GetBody = func() (io.ReadCloser, error) {
 				return io.NopCloser(bytes.NewReader(bodyBytes)), nil
@@ -2086,6 +2149,9 @@ func executeWithOriginalMethodRedirects(
 			if strings.EqualFold(k, "Content-Length") {
 				continue
 			}
+			if isCrossOriginHop && isCrossOriginBodyHeader(k) {
+				continue
+			}
 			if vals == nil {
 				nextReq.Header[k] = nil
 			} else {
@@ -2094,7 +2160,10 @@ func executeWithOriginalMethodRedirects(
 				nextReq.Header[k] = cp
 			}
 		}
-		if initialReq.Host != "" && locURL.Host == initialReq.URL.Host {
+		if blockedCrossOriginBody {
+			rc.addWarning("クロスオリジンリダイレクト先へのリクエストボディ・元 HTTP メソッドの転送を保護のため抑止しました")
+		}
+		if !isCrossOriginHop && initialReq.Host != "" && locURL.Host == initialReq.URL.Host {
 			nextReq.Host = initialReq.Host
 		}
 		if err := rc.prepareHop(nextReq, curReq, len(via)); err != nil {
@@ -2141,24 +2210,104 @@ func appendAuthQueryParams(rawURL string, authQueries []auth.QueryKV, resolver *
 	return rawURL + sep + strings.Join(qParts, "&")
 }
 
-func stripRedirectAuthHeaders(h http.Header, initialApplied, lastApplied *auth.Applied) {
-	if h == nil {
-		return
+func isCrossOriginBodyHeader(key string) bool {
+	return strings.EqualFold(key, "Content-Type") ||
+		strings.EqualFold(key, "Content-Length") ||
+		strings.EqualFold(key, "Content-Encoding") ||
+		strings.EqualFold(key, "Content-MD5")
+}
+
+func stripCrossOriginBody(req *http.Request) bool {
+	if req == nil {
+		return false
 	}
-	h.Del("Authorization")
-	h.Del("X-Amz-Security-Token")
-	h.Del("X-Amz-Date")
-	h.Del("X-Amz-Content-Sha256")
+	hasBody := req.Body != nil || req.ContentLength > 0 || req.GetBody != nil
+	isNonSafeMethod := req.Method != http.MethodGet && req.Method != http.MethodHead
+	hasBodyHeader := false
+	for _, h := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Content-MD5"} {
+		if _, exists := req.Header[textproto.CanonicalMIMEHeaderKey(h)]; exists {
+			hasBodyHeader = true
+			break
+		}
+	}
+	if !hasBody && !isNonSafeMethod && !hasBodyHeader {
+		return false
+	}
+	req.Body = nil
+	req.GetBody = nil
+	req.ContentLength = 0
+	req.Header.Del("Content-Type")
+	req.Header.Del("Content-Length")
+	req.Header.Del("Content-Encoding")
+	req.Header.Del("Content-MD5")
+	if isNonSafeMethod {
+		req.Method = http.MethodGet
+	}
+	return true
+}
+
+func stripRedirectAuthHeaders(h http.Header, initialApplied, lastApplied *auth.Applied, resolver *vars.Resolver, includeAuthorization bool) []string {
+	if h == nil {
+		return nil
+	}
+	removedSet := make(map[string]bool)
+	delAndTrack := func(key string, trackWarning bool) {
+		canon := textproto.CanonicalMIMEHeaderKey(key)
+		if _, exists := h[canon]; exists {
+			h.Del(canon)
+			if trackWarning {
+				removedSet[canon] = true
+			}
+		}
+	}
+
+	if includeAuthorization {
+		delAndTrack("Authorization", true)
+	} else {
+		h.Del("Authorization")
+	}
+	for _, fixed := range []string{
+		"Cookie",
+		"Proxy-Authorization",
+		"X-Amz-Security-Token",
+		"X-Amz-Date",
+		"X-Amz-Content-Sha256",
+		"X-Api-Key",
+		"X-Auth-Token",
+		"Api-Key",
+	} {
+		delAndTrack(fixed, true)
+	}
 	for _, applied := range []*auth.Applied{initialApplied, lastApplied} {
 		if applied == nil {
 			continue
 		}
 		for _, ah := range applied.AllHeaders() {
 			if ah.Key != "" {
-				h.Del(ah.Key)
+				track := includeAuthorization || !strings.EqualFold(ah.Key, "Authorization")
+				delAndTrack(ah.Key, track)
 			}
 		}
 	}
+	if resolver != nil {
+		for k, vals := range h {
+			for _, v := range vals {
+				if v != "" && resolver.Mask(v) != v {
+					delAndTrack(k, true)
+					break
+				}
+			}
+		}
+	}
+	if len(removedSet) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(removedSet))
+	for k := range removedSet {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func resignRedirectRequest(

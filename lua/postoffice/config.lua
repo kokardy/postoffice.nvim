@@ -29,6 +29,7 @@ local M = {}
 ---@field cli_path? string
 ---@field split_direction "vsplit"|"split"
 ---@field timeout_ms number
+---@field max_redirects integer
 ---@field insecure boolean
 ---@field allow_collection_insecure boolean
 ---@field allow_external_files boolean
@@ -44,6 +45,7 @@ M.defaults = {
   cli_path = nil,
   split_direction = "vsplit",
   timeout_ms = 30000,
+  max_redirects = 10,
   insecure = false,
   allow_collection_insecure = false,
   allow_external_files = false,

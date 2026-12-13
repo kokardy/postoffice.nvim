@@ -498,13 +498,13 @@ follow_authorization_header = %v
 		if uErr := json.Unmarshal([]byte(res.Body), &echo); uErr != nil {
 			t.Fatalf("unmarshal redirect echo failed: %v (body=%q)", uErr, res.Body)
 		}
-		if followOriginalMethod {
+		if followOriginalMethod && !crossHost {
 			if echo.Method != "POST" || echo.Body != `{"hop":1}` {
-				t.Fatalf("expected POST and body preserved, got method=%q body=%q", echo.Method, echo.Body)
+				t.Fatalf("expected POST and body preserved on same-origin, got method=%q body=%q", echo.Method, echo.Body)
 			}
 		} else {
 			if echo.Method != "GET" || echo.Body != "" {
-				t.Fatalf("expected POST->GET on 302, got method=%q body=%q", echo.Method, echo.Body)
+				t.Fatalf("expected GET without body (followOriginalMethod=%v, crossHost=%v), got method=%q body=%q", followOriginalMethod, crossHost, echo.Method, echo.Body)
 			}
 		}
 		if crossHost && authKind == "bearer" && echo.HasAuth != followAuthHeader {

@@ -56,6 +56,9 @@ require("postoffice").setup({
   -- HTTP request timeout in milliseconds.
   timeout_ms = 30000,
 
+  -- Maximum HTTP redirects allowed (0 disables redirects, hard cap 50).
+  max_redirects = 10,
+
   -- Skip TLS certificate verification (useful for local self-signed certs).
   insecure = false,
 
@@ -109,6 +112,7 @@ require("postoffice").setup({
 | `cli_path` | `string \| nil` | `nil` | Explicit path to the `postoffice` CLI executable. When `nil`, falls back to `bin/postoffice` (or `bin/postoffice.exe`) and then `$PATH`. |
 | `split_direction` | `"vsplit" \| "split"` | `"vsplit"` | Window split direction when opening the response buffer (`botright vsplit` or `botright split`). |
 | `timeout_ms` | `number` | `30000` | HTTP request timeout in milliseconds passed to `--timeout`. |
+| `max_redirects` | `integer` | `10` | Maximum HTTP redirects allowed (`0` disables redirects, hard cap `50`). Collection `protocol_profile_behavior.max_redirects` exceeding this value is clamped with a warning. On cross-origin redirects, sensitive headers (`Cookie`, `Authorization`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Api-Key`, secret-expanded headers) are stripped and request bodies/non-GET/HEAD methods are suppressed. |
 | `insecure` | `boolean` | `false` | When `true`, passes `--insecure` to skip TLS certificate verification for both `:PostofficeRun` and `:PostofficeCopyCurl`. |
 | `allow_collection_insecure` | `boolean` | `false` | When `true`, passes `--allow-collection-insecure` so `protocol_profile_behavior.strict_ssl = false` in a collection/folder/request can skip TLS certificate verification (emits a warning on `:PostofficeRun` and includes `-k` in `:PostofficeCopyCurl`). When `false` (default), `strict_ssl = false` is ignored (with a warning on `:PostofficeRun`, and without `-k` in `:PostofficeCopyCurl`). |
 | `allow_external_files` | `boolean` | `false` | When `true`, passes `--allow-external-files` so `body.mode = "file"` and `formdata` files can reference paths outside `base_dir` (absolute paths, `..`, or symlinks escaping `base_dir`). When `false` (default), references outside `base_dir` are rejected. |

@@ -112,6 +112,7 @@ func runExec(args []string) {
 	stateDir := fs.String("state-dir", "", "local state persistence directory")
 	baseDir := fs.String("base-dir", "", "base directory for relative paths")
 	timeoutMS := fs.Int("timeout", 30000, "timeout in milliseconds")
+	maxRedirects := fs.Int("max-redirects", 10, "maximum HTTP redirects allowed (<=0 disables redirects, max 50)")
 	insecure := fs.Bool("insecure", false, "skip TLS verification")
 	allowCollectionInsecure := fs.Bool("allow-collection-insecure", false, "allow collection strict_ssl=false to skip TLS verification")
 	allowExternalFiles := fs.Bool("allow-external-files", false, "allow file/formdata references outside base-dir")
@@ -162,6 +163,11 @@ func runExec(args []string) {
 		}
 	}
 
+	optMaxRedirects := *maxRedirects
+	if optMaxRedirects <= 0 {
+		optMaxRedirects = -1
+	}
+
 	res, err := httpexec.Execute(string(stdinBytes), httpexec.Options{
 		Index:                       *index,
 		EnvPath:                     *envPath,
@@ -170,6 +176,7 @@ func runExec(args []string) {
 		StateDir:                    *stateDir,
 		BaseDir:                     *baseDir,
 		TimeoutMS:                   *timeoutMS,
+		MaxRedirects:                optMaxRedirects,
 		Insecure:                    *insecure,
 		AllowCollectionInsecure:     *allowCollectionInsecure,
 		AllowExternalFiles:          *allowExternalFiles,

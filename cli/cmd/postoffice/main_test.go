@@ -474,6 +474,50 @@ pm.request.headers.add({ key: "X-Pre", value: "ran" });
 		}
 	})
 
+	t.Run("max-redirects flag", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/r1":
+				http.Redirect(w, r, "/r2", http.StatusFound)
+			case "/r2":
+				http.Redirect(w, r, "/done", http.StatusFound)
+			default:
+				_, _ = w.Write([]byte("redirect-ok"))
+			}
+		}))
+		defer srv.Close()
+
+		tomlInput := "[[request]]\nmethod = \"GET\"\nurl = \"" + srv.URL + "/r1\"\n"
+
+		_, stderr0, code0 := runCLI(t, tomlInput, "run", "--index", "0", "--max-redirects", "0")
+		if code0 != 2 {
+			t.Fatalf("expected exit code 2 when --max-redirects 0, got %d (stderr: %s)", code0, stderr0)
+		}
+		assertErrorJSON(t, stderr0, "EXEC_ERROR")
+
+		_, stderrNeg, codeNeg := runCLI(t, tomlInput, "run", "--index", "0", "--max-redirects", "-1")
+		if codeNeg != 2 {
+			t.Fatalf("expected exit code 2 when --max-redirects -1, got %d (stderr: %s)", codeNeg, stderrNeg)
+		}
+		assertErrorJSON(t, stderrNeg, "EXEC_ERROR")
+
+		stdout2, stderr2, code2 := runCLI(t, tomlInput, "run", "--index", "0", "--max-redirects", "2")
+		if code2 != 0 {
+			t.Fatalf("expected success with --max-redirects 2, got code=%d stderr=%s", code2, stderr2)
+		}
+		if !strings.Contains(stdout2, "redirect-ok") {
+			t.Fatalf("unexpected body for --max-redirects 2:\n%s", stdout2)
+		}
+
+		stdout100, stderr100, code100 := runCLI(t, tomlInput, "run", "--index", "0", "--max-redirects", "100")
+		if code100 != 0 {
+			t.Fatalf("expected success with --max-redirects 100 (clamped to 50), got code=%d stderr=%s", code100, stderr100)
+		}
+		if !strings.Contains(stdout100, "ハード上限 (50)") {
+			t.Fatalf("expected hard cap warning for --max-redirects 100:\n%s", stdout100)
+		}
+	})
+
 	t.Run("execution errors", func(t *testing.T) {
 		_, stderr, code := runCLI(t, "[[request]]\nurl = \"http://127.0.0.1:1\"", "run", "--index", "5")
 		if code != 2 {
