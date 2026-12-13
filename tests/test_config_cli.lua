@@ -25,6 +25,7 @@ return h.suite("config & cli", function(ctx)
     assert.is_false(config.options.allow_collection_insecure)
     assert.is_false(config.options.allow_external_files)
     assert.equals("auto", config.options.curl_shell)
+    assert.equals(10, config.options.max_redirects)
     assert.is_nil(config.options.env_search_dirs)
     assert.equals({ enabled = true }, config.options.diagnostics)
     assert.equals({ enabled = "ask" }, config.options.scripts)
@@ -53,6 +54,7 @@ return h.suite("config & cli", function(ctx)
     config.setup({
       split_direction = "split",
       timeout_ms = 5000,
+      max_redirects = 5,
       insecure = true,
       allow_collection_insecure = true,
       allow_external_files = true,
@@ -80,6 +82,7 @@ return h.suite("config & cli", function(ctx)
 
     assert.equals("split", config.options.split_direction)
     assert.equals(5000, config.options.timeout_ms)
+    assert.equals(5, config.options.max_redirects)
     assert.is_true(config.options.insecure)
     assert.is_true(config.options.allow_collection_insecure)
     assert.is_true(config.options.allow_external_files)
@@ -122,6 +125,7 @@ return h.suite("config & cli", function(ctx)
     assert.equals("q", config.options.response_keymaps.close)
     assert.equals("vsplit", config.options.split_direction)
     assert.equals(30000, config.options.timeout_ms)
+    assert.equals(10, config.options.max_redirects)
     assert.equals({ enabled = true }, config.options.diagnostics)
     assert.equals({
       max_inline_bytes = 262144,
@@ -319,6 +323,7 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       assert.contains("--response-body-max-age-days\n7", args_default)
       assert.contains("--response-body-max-files\n100", args_default)
       assert.contains("--max-response-bytes\n52428800", args_default)
+      assert.contains("--max-redirects\n10", args_default)
       assert.is_nil(args_default:find("--response-body-extra-extensions", 1, true))
 
       -- Custom output_dir + extra_extensions: no --response-body-cleanup
@@ -326,6 +331,7 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       local custom_dir = tmp_dir .. "/custom-cache"
       config.setup({
         cli_path = mock_cli,
+        max_redirects = 0,
         response_body = {
           max_response_bytes = 1048576,
           output_dir = custom_dir,
@@ -351,6 +357,7 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       assert.contains("--response-body-max-age-days\n3", args_custom)
       assert.contains("--response-body-max-files\n25", args_custom)
       assert.contains("--response-body-extra-extensions\n.html,svg", args_custom)
+      assert.contains("--max-redirects\n0", args_custom)
 
       -- Whitespace-only output_dir falls back to default cache dir + cleanup
       h.write_file(captured_file, "")

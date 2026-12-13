@@ -155,6 +155,13 @@ function M.run(on_done)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local toml_text = table.concat(lines, "\n") .. "\n"
 
+  local max_redirects = config.options.max_redirects
+  if type(max_redirects) == "number" then
+    max_redirects = math.max(0, math.floor(max_redirects))
+  else
+    max_redirects = 10
+  end
+
   local args = {
     "run",
     "--index",
@@ -165,6 +172,8 @@ function M.run(on_done)
     vim.fn.stdpath("state") .. "/postoffice",
     "--timeout",
     tostring(config.options.timeout_ms or 30000),
+    "--max-redirects",
+    tostring(max_redirects),
   }
 
   local source_path = env.get_source_path(bufnr)
