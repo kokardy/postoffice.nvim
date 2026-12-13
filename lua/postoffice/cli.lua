@@ -12,6 +12,35 @@ local function get_plugin_root()
 end
 
 ---@param p string
+---@return string|nil, string
+local function split_win_root(p)
+  local drv_abs = p:match("^([a-zA-Z]:)/")
+  if drv_abs then
+    return drv_abs:lower() .. "/", p:sub(4)
+  end
+  local unc_srv, unc_share = p:match("^//([^/]+)/([^/]+)")
+  if unc_srv and unc_share then
+    local root = "//" .. unc_srv .. "/" .. unc_share
+    local rest = p:sub(#root + 1)
+    if rest:sub(1, 1) == "/" then
+      rest = rest:sub(2)
+    end
+    return root:lower(), rest
+  end
+  if p:sub(1, 2) == "//" then
+    return nil, ""
+  end
+  if p:sub(1, 1) == "/" then
+    return "/", p:sub(2)
+  end
+  local drv_rel, tail = p:match("^([a-zA-Z]:)(.*)$")
+  if drv_rel then
+    return drv_rel:lower(), tail
+  end
+  return "", p
+end
+
+---@param p string
 ---@return boolean
 local function is_windows_abs_path(p)
   return p:match("^[a-zA-Z]:[/\\]") ~= nil or p:match("^[/\\][/\\]") ~= nil or p:sub(1, 1) == "/"
@@ -32,28 +61,38 @@ local function normalize_win_path(p, base_dir)
     norm = norm:gsub("^//%./([a-zA-Z]:/)", "%1")
   end
 
-  if not is_windows_abs_path(norm) and type(base_dir) == "string" and base_dir ~= "" then
-    local norm_base = normalize_win_path(base_dir)
-    if norm_base ~= "" then
-      if norm_base:sub(-1) ~= "/" then
-        norm_base = norm_base .. "/"
+  local norm_base = ""
+  if type(base_dir) == "string" and base_dir ~= "" then
+    norm_base = normalize_win_path(base_dir)
+  end
+
+  if norm_base ~= "" then
+    local base_root = select(1, split_win_root(norm_base))
+    local drv_rel, drv_tail = norm:match("^([a-zA-Z]:)(.*)$")
+    if drv_rel and drv_tail:sub(1, 1) ~= "/" then
+      -- ドライブ相対パス (C:foo 等) は同一ドライブなら base_dir 基準で解決する
+      if base_root and base_root:sub(1, 2) == drv_rel:lower() then
+        local sep = norm_base:sub(-1) == "/" and "" or "/"
+        norm = norm_base .. sep .. drv_tail
       end
-      norm = norm_base .. norm
+    elseif norm:sub(1, 1) == "/" and norm:sub(1, 2) ~= "//" then
+      -- ルート相対パス (\work\repo\... 等) は base_dir のドライブまたは UNC ルートを補完する
+      if base_root and base_root:match("^[a-zA-Z]:/$") then
+        norm = base_root:sub(1, 2) .. norm
+      elseif base_root and base_root:match("^//[^/]+/[^/]+$") then
+        norm = base_root .. norm
+      end
+    elseif not is_windows_abs_path(norm) then
+      local sep = norm_base:sub(-1) == "/" and "" or "/"
+      norm = norm_base .. sep .. norm
     end
   end
 
-  local prefix = norm:match("^([a-zA-Z]:/)")
+  local prefix, rest = split_win_root(norm)
   if not prefix then
-    if norm:sub(1, 2) == "//" then
-      prefix = "//"
-    elseif norm:sub(1, 1) == "/" then
-      prefix = "/"
-    else
-      prefix = ""
-    end
+    return ""
   end
 
-  local rest = norm:sub(#prefix + 1)
   local parts = {}
   for seg in rest:gmatch("[^/]+") do
     if seg == "." then
@@ -69,7 +108,16 @@ local function normalize_win_path(p, base_dir)
     end
   end
 
-  local joined = prefix .. table.concat(parts, "/")
+  local joined
+  if prefix:match("^//[^/]+/[^/]+$") or prefix:match("^[a-zA-Z]:$") then
+    if #parts > 0 then
+      joined = prefix .. (prefix:sub(-1) == ":" and "" or "/") .. table.concat(parts, "/")
+    else
+      joined = prefix
+    end
+  else
+    joined = prefix .. table.concat(parts, "/")
+  end
   if #joined > #prefix and joined:sub(-1) == "/" then
     joined = joined:sub(1, -2)
   end
@@ -83,7 +131,7 @@ end
 local function is_same_or_under_win_dir(file_path, dir_path, cwd)
   local norm_file = normalize_win_path(file_path, cwd)
   local norm_dir = normalize_win_path(dir_path, cwd)
-  if norm_file == "" or norm_dir == "" then
+  if norm_file == "" or norm_dir == "" or norm_dir == "//" then
     return false
   end
   if norm_dir:sub(-1) == "/" then
@@ -93,12 +141,20 @@ local function is_same_or_under_win_dir(file_path, dir_path, cwd)
 end
 
 ---@param path string
+---@param cwd? string
 ---@return string[]
-local function resolve_realpath_candidates(path)
+local function resolve_realpath_candidates(path, cwd)
   local candidates = { path }
   local uv = vim.uv or vim.loop
   if uv and type(uv.fs_realpath) == "function" then
-    local ok, resolved = pcall(uv.fs_realpath, path)
+    local target = path
+    local fwd = path:gsub("\\", "/")
+    local is_drive_rel = fwd:match("^[a-zA-Z]:[^/]") ~= nil or fwd:match("^[a-zA-Z]:$") ~= nil
+    if not is_windows_abs_path(fwd) and not is_drive_rel and type(cwd) == "string" and cwd ~= "" then
+      local cwd_clean = cwd:gsub("[/\\]+$", "")
+      target = cwd_clean .. "/" .. path
+    end
+    local ok, resolved = pcall(uv.fs_realpath, target)
     if ok and type(resolved) == "string" and resolved ~= "" and resolved ~= path then
       table.insert(candidates, resolved)
     end
@@ -118,10 +174,29 @@ local function collect_untrusted_windows_dirs()
     table.insert(dirs, buf_base)
   end
   local bufname = vim.api.nvim_buf_get_name(0)
-  if type(bufname) == "string" and bufname ~= "" and not bufname:match("^postoffice://") then
-    local buf_dir = vim.fn.expand("%:p:h")
-    if type(buf_dir) == "string" and buf_dir ~= "" then
-      table.insert(dirs, buf_dir)
+  if type(bufname) == "string" and bufname ~= "" then
+    if bufname:match("^postoffice://") then
+      if bufname ~= "postoffice://response" then
+        local src = bufname:gsub("^postoffice://", "")
+        if src:match("^/[A-Za-z]:/") then
+          src = src:sub(2)
+        end
+        local src_fwd = src:gsub("\\", "/")
+        local src_dir
+        if src_fwd:match("^[a-zA-Z]:/") or src_fwd:match("^//") or src_fwd:sub(1, 1) == "/" then
+          src_dir = vim.fs.dirname(src_fwd)
+        else
+          src_dir = vim.fn.fnamemodify(src, ":p:h")
+        end
+        if type(src_dir) == "string" and src_dir ~= "" then
+          table.insert(dirs, src_dir)
+        end
+      end
+    else
+      local buf_dir = vim.fn.fnamemodify(bufname, ":p:h")
+      if type(buf_dir) == "string" and buf_dir ~= "" then
+        table.insert(dirs, buf_dir)
+      end
     end
   end
   return dirs
@@ -135,10 +210,10 @@ function M._is_untrusted_windows_binary(bin_path, untrusted_dirs, cwd)
   if type(bin_path) ~= "string" or bin_path == "" or type(untrusted_dirs) ~= "table" then
     return false
   end
-  local bin_candidates = resolve_realpath_candidates(bin_path)
+  local bin_candidates = resolve_realpath_candidates(bin_path, cwd)
   for _, dir in ipairs(untrusted_dirs) do
     if type(dir) == "string" and dir ~= "" then
-      local dir_candidates = resolve_realpath_candidates(dir)
+      local dir_candidates = resolve_realpath_candidates(dir, cwd)
       for _, b in ipairs(bin_candidates) do
         for _, d in ipairs(dir_candidates) do
           if is_same_or_under_win_dir(b, d, cwd) then

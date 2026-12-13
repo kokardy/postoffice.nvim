@@ -169,12 +169,71 @@ return h.suite("config & cli", function(ctx)
     assert.is_true(cli._is_untrusted_windows_binary([[C:\work\repo\postoffice.exe]], dirs, cwd))
     assert.is_true(cli._is_untrusted_windows_binary([[c:/work/REPO/bin/postoffice.exe]], dirs, cwd))
     assert.is_true(cli._is_untrusted_windows_binary([[\\?\C:\work\repo\postoffice.exe]], dirs, cwd))
+    assert.is_true(cli._is_untrusted_windows_binary([[\\.\C:\work\repo\postoffice.exe]], dirs, cwd))
     assert.is_true(cli._is_untrusted_windows_binary([[.\postoffice.exe]], dirs, cwd))
     assert.is_true(cli._is_untrusted_windows_binary([[postoffice.exe]], dirs, cwd))
     assert.is_true(cli._is_untrusted_windows_binary([[..\repo\postoffice.exe]], dirs, cwd))
+    -- ドライブ相対パス / ルート相対パス
+    assert.is_true(cli._is_untrusted_windows_binary([[C:postoffice.exe]], dirs, cwd))
+    assert.is_true(cli._is_untrusted_windows_binary([[C:../repo/postoffice.exe]], dirs, cwd))
+    assert.is_true(cli._is_untrusted_windows_binary([[\work\repo\postoffice.exe]], dirs, cwd))
+    assert.is_false(cli._is_untrusted_windows_binary([[D:postoffice.exe]], dirs, cwd))
+    assert.is_false(cli._is_untrusted_windows_binary([[C:../other/postoffice.exe]], dirs, cwd))
+    assert.is_false(cli._is_untrusted_windows_binary([[\other\postoffice.exe]], dirs, cwd))
+
+    -- UNC パス・\\?\UNC\・共有ルート越えの .. 境界
     assert.is_true(
       cli._is_untrusted_windows_binary([[\\server\share\repo\postoffice.exe]], { [[\\server\share\repo]] }, cwd)
     )
+    assert.is_true(
+      cli._is_untrusted_windows_binary([[\\?\UNC\server\share\repo\postoffice.exe]], { [[\\server\share\repo]] }, cwd)
+    )
+    assert.is_false(
+      cli._is_untrusted_windows_binary(
+        [[\\server\share\repo\..\..\..\other\postoffice.exe]],
+        { [[\\server\share\repo]] },
+        cwd
+      )
+    )
+    assert.is_true(
+      cli._is_untrusted_windows_binary(
+        [[\\server\share\repo\..\..\..\other\postoffice.exe]],
+        { [[\\server\share]] },
+        cwd
+      )
+    )
+    assert.is_false(cli._is_untrusted_windows_binary([[\\server\share\repo\postoffice.exe]], { [[//]] }, cwd))
+
+    -- uv.fs_realpath によるシンボリックリンク先および相対パス解決基準 (cwd) の検証
+    local uv = vim.uv or vim.loop
+    local orig_realpath = uv.fs_realpath
+    local seen_realpath_targets = {}
+    uv.fs_realpath = function(target)
+      table.insert(seen_realpath_targets, target)
+      if target == [[Z:\safe\postoffice.exe]] then
+        return [[C:\work\repo\real-postoffice.exe]]
+      end
+      if target == [[C:\work\repo/link-bin.exe]] then
+        return [[C:\work\repo\sub\target.exe]]
+      end
+      return orig_realpath(target)
+    end
+    local ok_rp, rp_err = pcall(function()
+      assert.is_true(cli._is_untrusted_windows_binary([[Z:\safe\postoffice.exe]], dirs, cwd))
+      assert.is_true(cli._is_untrusted_windows_binary([[link-bin.exe]], dirs, cwd))
+      local found_cwd_joined = false
+      for _, seen in ipairs(seen_realpath_targets) do
+        if seen == [[C:\work\repo/link-bin.exe]] then
+          found_cwd_joined = true
+          break
+        end
+      end
+      assert.is_true(found_cwd_joined, "relative binary path should be resolved against cwd for fs_realpath")
+    end)
+    uv.fs_realpath = orig_realpath
+    if not ok_rp then
+      error(rp_err, 0)
+    end
 
     -- プレフィックス部分一致の別ディレクトリやシステム領域は誤検知しないこと
     assert.is_false(cli._is_untrusted_windows_binary([[C:\work\repo-tools\postoffice.exe]], dirs, cwd))
@@ -186,7 +245,7 @@ return h.suite("config & cli", function(ctx)
     local orig_executable = vim.fn.executable
     local orig_exepath = vim.fn.exepath
     local orig_getcwd = vim.fn.getcwd
-    local orig_expand = vim.fn.expand
+    local orig_fnamemodify = vim.fn.fnamemodify
     local orig_buf_name = vim.api.nvim_buf_get_name
     local orig_buf_base = vim.b.postoffice_base_dir
 
@@ -194,7 +253,7 @@ return h.suite("config & cli", function(ctx)
     local mock_exepath = ""
     local mock_cwd = [[C:\work\repo]]
     local mock_bufname = ""
-    local mock_expand_dir = ""
+    local mock_buf_dir = ""
     local exec_map = {}
 
     vim.fn.has = function(feature)
@@ -221,11 +280,11 @@ return h.suite("config & cli", function(ctx)
     vim.fn.getcwd = function()
       return mock_cwd
     end
-    vim.fn.expand = function(expr)
-      if expr == "%:p:h" then
-        return mock_expand_dir
+    vim.fn.fnamemodify = function(p, mod)
+      if p == mock_bufname and mod == ":p:h" and mock_buf_dir ~= "" then
+        return mock_buf_dir
       end
-      return orig_expand(expr)
+      return orig_fnamemodify(p, mod)
     end
     vim.api.nvim_buf_get_name = function(bufnr)
       if bufnr == 0 then
@@ -252,18 +311,27 @@ return h.suite("config & cli", function(ctx)
       assert.contains("セキュリティ上の理由により", e2)
       vim.b.postoffice_base_dir = nil
 
-      -- 3. 通常バッファのディレクトリ配下の postoffice.exe も拒否
+      -- 3. postoffice:// URI バッファで postoffice_base_dir 設定前でも URI 先のディレクトリ配下なら拒否
+      mock_bufname = "postoffice:///F:/uri-opened/collection.json"
+      mock_exepath = [[F:\uri-opened\postoffice.exe]]
+      exec_map[mock_exepath] = 1
+      local b_uri, e_uri = cli.resolve_binary()
+      assert.is_nil(b_uri)
+      assert.contains("セキュリティ上の理由により", e_uri)
+      mock_bufname = ""
+
+      -- 4. 通常バッファのディレクトリ配下の postoffice.exe も拒否
       mock_bufname = [[E:\opened\project\req.toml]]
-      mock_expand_dir = [[E:\opened\project]]
+      mock_buf_dir = [[E:\opened\project]]
       mock_exepath = [[E:\opened\project\postoffice.exe]]
       exec_map[mock_exepath] = 1
       local b3, e3 = cli.resolve_binary()
       assert.is_nil(b3)
       assert.contains("セキュリティ上の理由により", e3)
       mock_bufname = ""
-      mock_expand_dir = ""
+      mock_buf_dir = ""
 
-      -- 4. 外部の安全なパス（Program Files / プレフィックス隣接別ディレクトリ）は許可
+      -- 5. 外部の安全なパス（Program Files / プレフィックス隣接別ディレクトリ）は許可
       for _, safe_bin in ipairs({
         [[C:\Program Files\postoffice\postoffice.exe]],
         [[C:\work\repo-tools\postoffice.exe]],
@@ -275,7 +343,7 @@ return h.suite("config & cli", function(ctx)
         assert.is_nil(e_safe)
       end
 
-      -- 5. 明示的な cli_path 指定は cwd 配下でも許可
+      -- 6. 明示的な cli_path 指定は cwd 配下でも許可
       local explicit_bin = [[C:\work\repo\postoffice.exe]]
       exec_map[explicit_bin] = 1
       config.setup({ cli_path = explicit_bin })
@@ -284,7 +352,7 @@ return h.suite("config & cli", function(ctx)
       assert.is_nil(e_exp)
       config.setup({})
 
-      -- 6. 非 Windows 環境では exepath フォールバックがブロックされないこと
+      -- 7. 非 Windows 環境では exepath フォールバックがブロックされないこと
       win_mode = false
       mock_cwd = tmp_dir
       mock_exepath = tmp_dir .. "/postoffice"
@@ -298,7 +366,7 @@ return h.suite("config & cli", function(ctx)
     vim.fn.executable = orig_executable
     vim.fn.exepath = orig_exepath
     vim.fn.getcwd = orig_getcwd
-    vim.fn.expand = orig_expand
+    vim.fn.fnamemodify = orig_fnamemodify
     vim.api.nvim_buf_get_name = orig_buf_name
     vim.b.postoffice_base_dir = orig_buf_base
 
