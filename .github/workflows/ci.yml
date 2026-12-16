@@ -50,7 +50,9 @@ jobs:
       - name: Verify build script
         run: |
           bash -n scripts/build.sh
+          bash -n scripts/install.sh
           ./scripts/build.sh
+          POSTOFFICE_FROM_SOURCE=1 ./scripts/install.sh
 
   lua:
     name: Lua (Neovim)

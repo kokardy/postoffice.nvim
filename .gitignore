@@ -27,3 +27,7 @@ doc/tags
 # Build artifacts
 bin/
 
+# Go tests
+testdata/rapid/
+
+

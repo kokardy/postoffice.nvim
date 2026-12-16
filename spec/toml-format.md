@@ -53,6 +53,11 @@ api_version = "v1"
 
 コレクション全体に適用されるデフォルト認証設定です。各リクエストまたはフォルダで上書き・解除（`type = "noauth"`）されない限り継承されます。設定項目は「5.3 認証 `[request.auth]`」と同一です。
 
+### 3.3 `[collection.scripts]` と `[collection.protocol_profile_behavior]`
+
+- `[collection.scripts]`: コレクション単位の `prerequest` / `test` JavaScript 文字列を定義します（形式は「5.5 スクリプト `[request.scripts]`」と同一）。
+- `[collection.protocol_profile_behavior]`: コレクション単位の HTTP 動作設定を定義します（形式は「5.6 `[request.protocol_profile_behavior]`」と同一）。
+
 ---
 
 ## 4. `[[folder]]` セクション定義
@@ -69,10 +74,12 @@ api_version = "v1"
 
 フォルダ名自体に `/` が含まれる場合は、パス区切りと区別するためにバックスラッシュでエスケープします（例: `"Auth\\/OAuth2/Tokens"` は親フォルダ `"Auth/OAuth2"` 配下の `"Tokens"` を表します）。同様にバックスラッシュ自体は `\\` で表します。
 
-### 4.2 `[folder.auth]` と `[folder.variables]`
+### 4.2 `[folder.auth]` / `[folder.variables]` / `[folder.scripts]` / `[folder.protocol_profile_behavior]`
 
 - `[folder.auth]`: そのフォルダ配下のサブフォルダおよびリクエストに継承される認証設定です。形式は「5.3 認証 `[request.auth]`」と同一です。
 - `[folder.variables]`: フォルダスコープ変数（`key = "value"` マップ）を定義できます。
+- `[folder.scripts]`: フォルダ単位の `prerequest` / `test` スクリプトを定義できます（形式は「5.5 スクリプト `[request.scripts]`」と同一）。
+- `[folder.protocol_profile_behavior]`: フォルダ配下へ継承される HTTP 動作設定を定義できます（形式は「5.6 `[request.protocol_profile_behavior]`」と同一）。
 
 ```toml
 [[folder]]
@@ -134,14 +141,21 @@ status = "active"
 
 ### 5.3 認証 `[request.auth]`
 
-初期フェーズでは Postman Collection 互換の主要 4 方式をサポートします。
+Postman Collection v2.0 / v2.1 互換の全 11 方式をサポートします。
 
-| `type` | 必須キー | 任意キー | 説明・送信動作 |
-| :--- | :--- | :--- | :--- |
-| `"noauth"` | なし | なし | 親フォルダやコレクションの `auth` 継承を明示的に解除し、認証を付与しない |
-| `"bearer"` | `token` | なし | `Authorization: Bearer <token>` ヘッダを付与 |
-| `"basic"` | `username`, `password` | なし | `<username>:<password>` を Base64 エンコードし `Authorization: Basic ...` を付与 |
-| `"apikey"` | `key`, `value` | `in` (`"header"` \| `"query"`, デフォルト `"header"`) | `in = "header"` ならヘッダ `<key>: <value>`、`in = "query"` ならクエリ `?<key>=<value>` として付与 |
+| `type` | 主要パラメータ | 説明・送信動作 |
+| :--- | :--- | :--- |
+| `"noauth"` | なし | 親フォルダやコレクションの `auth` 継承を明示的に解除し、認証を付与しない |
+| `"bearer"` | `token` | `Authorization: Bearer <token>` ヘッダを付与 |
+| `"basic"` | `username`, `password` | `<username>:<password>` を Base64 エンコードし `Authorization: Basic ...` を付与 |
+| `"apikey"` | `key`, `value`, `in` (`"header"` \| `"query"`) | `in = "header"`（デフォルト）ならヘッダ `<key>: <value>`、`in = "query"` ならクエリ `?<key>=<value>` を付与 |
+| `"oauth2"` | `accessToken` (`token`), `headerPrefix` (`tokenType`), `addTokenTo`, `queryParamKey`, `grant_type` (`grantType`), `accessTokenUrl` (`tokenUrl`), `clientId`, `clientSecret`, `scope`, `audience`, `client_authentication` (`clientAuthentication`) | 静的トークン付与または `client_credentials` フローによるトークン取得・付与 |
+| `"awsv4"` | `accessKey` (`accessKeyId`), `secretKey` (`secretAccessKey`), `region`, `service`, `sessionToken`, `addAuthDataToQuery`, `expires` (`X-Amz-Expires`) | AWS Signature Version 4 署名ヘッダまたは署名付きクエリを付与 |
+| `"digest"` | `username`, `password`, `realm`, `nonce`, `algorithm`, `qop`, `nc`, `cnonce`, `opaque` | HTTP Digest 認証（チャレンジ応答・事前指定パラメータ対応、MD5 / SHA-256、`auth` / `auth-int`） |
+| `"oauth1"` | `consumerKey`, `consumerSecret`, `token`, `tokenSecret`, `signatureMethod`, `timestamp`, `nonce`, `version`, `realm`, `callback`, `verifier`, `addParamsToHeader`, `encodeOAuthSign`, `addEmptyParamsToSign` | OAuth 1.0 署名ヘッダまたはクエリパラメータを付与 |
+| `"ntlm"` | `username`, `password`, `domain`, `workstation` | NTLM 認証（ネゴシエーション応答） |
+| `"hawk"` | `authId`, `authKey`, `algorithm`, `user`, `nonce`, `timestamp`, `extraData` (`ext`), `app`, `dlg` (`delegation`), `includePayloadHash` | Hawk MAC 認証ヘッダを生成・付与 |
+| `"edgegrid"` | `accessToken`, `clientToken`, `clientSecret`, `baseUri`, `nonce`, `timestamp`, `headersToSign`, `maxBody` | Akamai EdgeGrid 署名ヘッダを生成・付与 |
 
 #### 認証の継承優先順位
 
@@ -151,10 +165,6 @@ status = "active"
 4. `[collection.auth]`
 
 いずれかの階層で有効な `auth` が見つかった時点で解決を確定します（`type = "noauth"` が見つかった場合は継承を打ち切り「認証なし」で確定します）。リクエストの `[request.headers]` に `Authorization` 等が明示されている場合の重複制御は、明示ヘッダ優先（`auth` による自動付与を上書き）を基本とします。
-
-#### 将来の拡張予約
-
-Postman Collection v2.1.0 の残りの認証方式（`digest`, `awsv4`, `oauth1`, `oauth2`, `ntlm`, `hawk`, `edgegrid`）についても、`type = "<方式名>"` とフラットな `key = "value"` 属性で同じテーブル構造へ自然に拡張できるよう設計します。未対応の `type` が `collection.json` に含まれる場合は、TOML 変換時に `[request.auth]` / `[collection.auth]` へ属性を保持するか、未表示の元 JSON データを保持して書き戻し時に破壊しないようにします。
 
 ### 5.4 リクエストボディ（2 種類の記法と排他ルール）
 
@@ -167,9 +177,9 @@ Postman Collection v2.1.0 の残りの認証方式（`digest`, `awsv4`, `oauth1`
 | キー | 型 | 必須/任意 | 説明 |
 | :--- | :--- | :--- | :--- |
 | `body` | `string` | 任意 | 送信する本文文字列（複数行 JSON 等は `'''...'''` のリテラル複数行文字列を推奨） |
-| `body_type` | `string` | 任意 | `"json"` \| `"text"` \| `"xml"` \| `"html"` \| `"javascript"`。省略時は `[request.headers]` の `Content-Type` から推定、なければ `"text"` |
+| `body_type` | `string` | 任意 | `"json"` \| `"text"` \| `"xml"` \| `"html"` \| `"javascript"`。省略時は `Content-Type` を自動推定・付与しない |
 
-- `body_type = "json"` が指定されており、かつ `[request.headers]` に `Content-Type`（大文字小文字不問）が明示されていない場合、実行時・`curl` 生成時に `Content-Type: application/json` を自動付与します。同様に `"xml"` は `application/xml`、`"html"` は `text/html`、`"javascript"` は `application/javascript`、`"text"` は `text/plain` を既定とします。
+- `body_type = "json"` が指定されており、かつ `[request.headers]` に `Content-Type`（大文字小文字不問）が明示されていない場合、実行時・`curl` 生成時に `Content-Type: application/json` を自動付与します。同様に `"xml"` は `application/xml`、`"html"` は `text/html`、`"javascript"` は `application/javascript`、`"text"` は `text/plain` を自動付与します。`body_type` を省略した場合は `Content-Type` を自動付与しません。
 
 ```toml
 [[request]]
@@ -252,6 +262,36 @@ body = '''
 
 同一の `[[request]]` 内で **簡潔記法（`body` / `body_type`）とサブテーブル記法（`[request.body]`）を同時に指定することは禁止** とし、変換・実行・`curl` 生成時に明確なバリデーションエラーを返します。
 
+### 5.5 スクリプト `[request.scripts]`
+
+`[collection.scripts]`, `[folder.scripts]`, `[request.scripts]` の各セクションに `prerequest` および `test` フィールド（JavaScript 文字列、複数行は `'''...'''` 推奨）を定義できます。
+
+```toml
+[request.scripts]
+prerequest = '''
+pm.variables.set("ts", String(Date.now()));
+'''
+test = '''
+pm.test("ok", function () {
+  pm.response.to.have.status(200);
+});
+'''
+```
+
+### 5.6 `[request.protocol_profile_behavior]`
+
+`[collection.protocol_profile_behavior]`, `[folder.protocol_profile_behavior]`, `[request.protocol_profile_behavior]` の各セクションで HTTP 動作を設定できます（`Request -> Folder -> Collection` でマージ・継承、未知プロパティも round-trip 保持）。
+
+| キー | 型 | 説明 |
+| :--- | :--- | :--- |
+| `follow_redirects` | `boolean` | 3xx リダイレクトの自動追跡可否 |
+| `max_redirects` | `integer` | 最大リダイレクト回数（CLI の `--max-redirects` 上限でクランプ） |
+| `follow_original_http_method` | `boolean` | リダイレクト時に元の HTTP メソッドを維持するか |
+| `follow_authorization_header` | `boolean` | 同一オリジン以外を含むリダイレクト時の `Authorization` ヘッダ扱い制御 |
+| `disable_body_pruning` | `boolean` | GET/HEAD 等でのボディ保持制御 |
+| `strict_ssl` | `boolean` | `false` 指定かつ `--allow-collection-insecure` 有効時に TLS 検証をスキップ |
+| `disabled_system_headers` | サブテーブル | `[*.protocol_profile_behavior.disabled_system_headers]` 内の `<HeaderName> = true` で既定ヘッダ付与を抑止 |
+
 ---
 
 ## 6. `collection.json` <-> TOML 変換および非破壊マージ仕様
@@ -283,10 +323,10 @@ body = '''
    - コレクションルートの `_postman_id`, `event`, `protocolProfileBehavior`, `info.schema`, その他未知プロパティをそのまま維持します。
 2. **フォルダツリーの再構築とメタデータ保持**:
    - TOML 内の各 `[[request]]` の `folder` パスおよび `[[folder]]` の出現順から、`item-group` のネスト構造を再構築します。
-   - 元 JSON に同パス（または同 `id`）の `item-group` が存在した場合、その `event`, `protocolProfileBehavior`, `description`（TOML 側で未編集の場合）, 未知フィールドを保持してマージします。
+   - 元 JSON に同パス（または同 `id`）の `item-group` が存在した場合、その `event`（`scripts` 未編集分）, `protocolProfileBehavior`（TOML 側マージ）, `description`（TOML 側で未編集の場合）, 未知フィールドを保持してマージします。
 3. **リクエスト `item` の照合とマージ**:
-   - `[[request]]` に `id` がある場合、元 JSON 内の該当 `item` を特定し、以下を保持したまま `name`, `request`（`method`, `url`, `header`, `body`, `auth`）, `description` を TOML 側の最新内容で更新します。
-     - 保持対象: `event`（`prerequest` / `test`）, `response`（保存済みサンプルレスポンス）, `protocolProfileBehavior`, `variable`, `request.proxy`, `request.certificate`, `_postman_previewlanguage`, およびスキーマ外の未知プロパティ。
+   - `[[request]]` に `id` がある場合、元 JSON 内の該当 `item` を特定し、以下を保持したまま `name`, `request`（`method`, `url`, `header`, `body`, `auth`）, `event`（`prerequest` / `test`）, `protocolProfileBehavior`, `description` を TOML 側の最新内容で更新します。
+     - 保持対象: `event` 内の未知プロパティ・他イベント、 `response`（保存済みサンプルレスポンス）、`protocolProfileBehavior` 内の未知プロパティ、`variable`, `request.proxy`, `request.certificate`, `_postman_previewlanguage`, およびスキーマ外の未知プロパティ。
    - `[[request]]` に `id` が無い場合（手書きで新規追加された場合）は、新しい `item` オブジェクトを生成して該当フォルダへ追加します。
    - 元 JSON に存在したが TOML から削除された `id` の `item` は、出力 JSON からも削除します。
 4. **`disabled: true` エントリのマージ**:

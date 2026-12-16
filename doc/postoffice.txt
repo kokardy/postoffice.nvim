@@ -17,6 +17,7 @@ CONTENTS                                                 *postoffice-contents*
   8. TOML Format Overview .................. |postoffice-toml|
   9. Environments, Variables & Secrets ..... |postoffice-env|
  10. Response Window & Keymaps ............. |postoffice-response|
+ 11. Scripts, Saved Responses & Editor UX .. |postoffice-advanced|
 
 ==============================================================================
 1. INTRODUCTION                                              *postoffice.nvim*
@@ -33,18 +34,24 @@ Key features:
 - Standalone `.toml` execution and transparent editing of Postman Collections
   (v2.0.0 / v2.1.0) with non-destructive merge on save.
 - Treesitter-based cursor detection of the current `[[request]]` block.
-- Asynchronous HTTP execution with a 4-view response window (`Body`, `Headers`,
-  `Request`, and `curl -v`-style `Verbose` trace).
+- Asynchronous HTTP execution with a multi-view response window (`Body`,
+  `Headers`, `Request`, `curl -v`-style `Verbose`, and `Tests`).
 - Environment, `.local.json` override, and globals variable scoping with
   dynamic variables and `type: "secret"` masking.
 - Runnable and secret-masked `curl` command export via `:PostofficeCopyCurl`.
+- `prerequest` and `test` JavaScript execution (`pm.*` runtime) with local
+  state persistence and `protocol_profile_behavior` support.
+- Advanced auth (`oauth2`, `awsv4`, `digest`, `oauth1`, `ntlm`, `hawk`,
+  `edgegrid`), saved responses (`item.response`), and editor UX (diagnostics,
+  omnifunc completion, hover, and request picker).
 
 ==============================================================================
 2. REQUIREMENTS                                      *postoffice-requirements*
 
 - Neovim >= 0.10
-- Go >= 1.27.5 (required to build the `postoffice` CLI binary)
 - Treesitter `toml` parser (installed via `:TSInstall toml` or bundled)
+- Go >= 1.27.5 (only required when building from source; prebuilt binaries
+  are downloaded automatically from GitHub Releases when available)
 
 Note: If the Treesitter `toml` parser is missing, `:PostofficeRun` and
 `:PostofficeCopyCurl` abort with a warning rather than falling back to regex
@@ -53,19 +60,34 @@ parsing.
 ==============================================================================
 3. INSTALLATION & BUILD                                     *postoffice-setup*
 
-Example using `lazy.nvim`: >lua
+Example using `lazy.nvim` (Linux / macOS): >lua
 
   {
     "kokardy/postoffice.nvim",
-    build = "cd cli && go build -o ../bin/postoffice ./cmd/postoffice",
+    build = "./scripts/install.sh",
     opts = {},
   }
 <
-Manual build from the plugin root directory: >sh
+On Windows (PowerShell): >lua
 
-  cd cli && go build -o ../bin/postoffice ./cmd/postoffice
+  {
+    "kokardy/postoffice.nvim",
+    build = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1",
+    opts = {},
+  }
 <
-On Windows, output `../bin/postoffice.exe`.
+`scripts/install.sh` and `scripts/install.ps1` download a prebuilt binary from
+GitHub Releases, verify its SHA256 checksum against `checksums.txt`, and place
+it in `bin/postoffice` (`bin/postoffice.exe` on Windows), falling back to a
+local Go build if downloading fails (checksum mismatches abort immediately).
+- Set `POSTOFFICE_VERSION=v0.1.0` to pin a specific release tag.
+- Set `POSTOFFICE_FROM_SOURCE=1` to skip prebuilt downloads and build with Go.
+
+Manual installation: ~
+- Prebuilt: download the release archive and `checksums.txt` from GitHub
+  Releases, verify SHA256, and place the binary at `<plugin_root>/bin/`.
+- From source (Unix): `./scripts/build.sh`
+- From source (Windows): `scripts/build.ps1`
 
 Binary resolution order: ~
   1. `cli_path` passed to `require("postoffice").setup()`
@@ -93,6 +115,9 @@ Optional setup function. Calling it merges `{opts}` deeply with defaults: >lua
       enabled = "ask",
     },
     env_search_dirs = nil,
+    diagnostics = {
+      enabled = true,
+    },
     response_body = {
       max_inline_bytes = 262144,
       max_response_bytes = 52428800,
@@ -106,8 +131,10 @@ Optional setup function. Calling it merges `{opts}` deeply with defaults: >lua
       headers = "2",
       request = "3",
       verbose = "4",
+      tests = "5",
       next_view = "<Tab>",
       prev_view = "<S-Tab>",
+      save = "s",
       close = "q",
     },
   })
@@ -184,6 +211,12 @@ Options: ~
     Directories to scan for `*.postman_environment.json`. When `nil`, searches
     the buffer's base directory, the nearest `.git` root, and `getcwd()`.
 
+                                              *postoffice-config-diagnostics*
+`diagnostics` (table)
+    Controls real-time `vim.diagnostic` warnings for undefined or disabled
+    `{{var}}` references:
+      `enabled`  `true`  Set `false` to disable diagnostic warnings.
+
                                             *postoffice-config-response_body*
 `response_body` (table)
     Controls streaming and saving large text or binary response bodies to disk
@@ -212,8 +245,10 @@ Options: ~
       `headers`    `"2"`      Switch to Headers view
       `request`    `"3"`      Switch to Request view
       `verbose`    `"4"`      Switch to Verbose view
+      `tests`      `"5"`      Switch to Tests view
       `next_view`  `"<Tab>"`  Cycle to next view
       `prev_view`  `"<S-Tab>"` Cycle to previous view
+      `save`       `"s"`      Save latest response to `collection.json`
       `close`      `"q"`      Close response window
     Set any field to `""` or `false` to disable that mapping.
 
@@ -230,6 +265,10 @@ User keymaps example: >lua
       map("<leader>pc", "<cmd>PostofficeCopyCurl<CR>", "Copy curl")
       map("<leader>pC", "<cmd>PostofficeCopyCurl!<CR>", "Copy masked curl")
       map("<leader>pv", "<cmd>PostofficeResponse<CR>", "Toggle response")
+      map("<leader>ph", "<cmd>PostofficeHover<CR>", "Hover variable")
+      map("<leader>pf", "<cmd>PostofficeRequests<CR>", "Pick request")
+      map("<leader>pb", "<cmd>PostofficeSavedResponses<CR>", "Saved responses")
+      map("<leader>ps", "<cmd>PostofficeSaveResponse<CR>", "Save response")
     end,
   })
 <
@@ -260,15 +299,40 @@ User keymaps example: >lua
     cursor and copy it to registers `+` and `"`.
     - Without `!`: expands all variables, including `type: "secret"`, so the
       command can be executed immediately.
-    - With `!`: passes `--mask-secrets` so literal `type: "secret"` values
-      (and derived auth header values) are masked as `********`. Note that
-      URL-encoded values (e.g., `a+b` -> `a%2Bb` in query params) may remain
-      unmasked, so inspect and redact output before sharing.
+    - With `!`: passes `--mask-secrets` so `type: "secret"` values (including
+      URL/path/form-encoded forms and derived auth header values) are masked
+      as `********`. Inspect output before sharing externally as good practice.
 
                                                          *:PostofficeResponse*
 :PostofficeResponse
     Toggle the `postoffice://response` split window if a previous response
     exists.
+
+                                                            *:PostofficeHover*
+:PostofficeHover
+    Display variable resolution details (`status`, `scope`, `environment`, and
+    masked or resolved value) for the `{{var}}` under the cursor in a floating
+    window.
+
+                                                         *:PostofficeRequests*
+:PostofficeRequests
+    Open a `vim.ui.select` picker listing all `[[request]]` blocks in the
+    current buffer and jump the cursor to the selected request.
+
+                                                      *:PostofficeDiagnostics*
+:PostofficeDiagnostics
+    Manually refresh `vim.diagnostic` variable warnings in the current buffer.
+
+                                                   *:PostofficeSavedResponses*
+:PostofficeSavedResponses
+    Open a `vim.ui.select` picker to browse saved `item.response` examples for
+    the `[[request]]` under the cursor (`postoffice://` buffers only).
+
+                                                     *:PostofficeSaveResponse*
+:PostofficeSaveResponse [name]
+    Save the most recent execution response into `collection.json`
+    (`item.response`), prompting for `[name]` when omitted. Sensitive headers
+    are automatically masked as `********`.
 
 ==============================================================================
 6. LUA API                                                    *postoffice-api*
@@ -297,6 +361,26 @@ Module: `require("postoffice")`
                                                 *postoffice.toggle_response()*
 `toggle_response()`
     Same as `:PostofficeResponse`.
+
+                                                          *postoffice.hover()*
+`hover()`
+    Same as `:PostofficeHover`.
+
+                                                   *postoffice.pick_request()*
+`pick_request()`
+    Same as `:PostofficeRequests`.
+
+                                            *postoffice.refresh_diagnostics()*
+`refresh_diagnostics()`
+    Same as `:PostofficeDiagnostics`.
+
+                                                *postoffice.saved_responses()*
+`saved_responses()`
+    Same as `:PostofficeSavedResponses`.
+
+                                                  *postoffice.save_response()*
+`save_response([{name}])`
+    Same as `:PostofficeSaveResponse [name]`.
 
 ==============================================================================
 7. TRANSPARENT EDITING (postoffice://)         *postoffice-transparent-editing*
@@ -385,14 +469,34 @@ Common structure: >toml
   expand = "profile"
 <
 Supported `[*.auth]` types: ~
-  - `noauth`  Disable inherited auth from parent folder or collection
-  - `bearer`  `token` -> `Authorization: Bearer <token>`
-  - `basic`   `username`, `password` -> `Authorization: Basic ...`
-  - `apikey`  `key`, `value`, `in` (`"header"` default, or `"query"`)
+  - `noauth`    Disable inherited auth from parent folder or collection
+  - `bearer`    `token` -> `Authorization: Bearer <token>`
+  - `basic`     `username`, `password` -> `Authorization: Basic ...`
+  - `apikey`    `key`, `value`, `in` (`"header"` default, or `"query"`)
+  - `oauth2`    Static `accessToken` or `client_credentials` token exchange
+  - `awsv4`     AWS Signature Version 4 (`accessKey`, `secretKey`, `region`,
+                `service`, `sessionToken`, `addAuthDataToQuery`, `expires`)
+  - `digest`    HTTP Digest auth (`username`, `password`, `realm`, `nonce`,
+                `algorithm`, `qop`, `nc`, `cnonce`, `opaque`)
+  - `oauth1`    OAuth 1.0 signing (`consumerKey`, `consumerSecret`, `token`,
+                `tokenSecret`, `signatureMethod`, etc.)
+  - `ntlm`      NTLM authentication (`username`, `password`, `domain`,
+                `workstation`)
+  - `hawk`      Hawk authentication (`authId`, `authKey`, `algorithm`, etc.)
+  - `edgegrid`  Akamai EdgeGrid (`accessToken`, `clientToken`, `clientSecret`,
+                `baseUri`, etc.)
 
 Auth inheritance order (first match wins, `noauth` stops inheritance):
   `[request.auth]` -> nearest `[folder.auth]` -> outer `[folder.auth]` ->
   `[collection.auth]`. Explicit headers in `[request.headers]` take priority.
+
+Optional `[*.scripts]` and `[*.protocol_profile_behavior]` tables: ~
+  `[collection.scripts]`, `[folder.scripts]`, and `[request.scripts]` hold
+  `prerequest` and `test` JavaScript strings.
+  `[collection.protocol_profile_behavior]`, `[folder.protocol_profile_behavior]`,
+  and `[request.protocol_profile_behavior]` configure `follow_redirects`,
+  `max_redirects`, `follow_original_http_method`, `follow_authorization_header`,
+  `disable_body_pruning`, `strict_ssl`, and `disabled_system_headers`.
 
 Supported request body formats: ~
   - Concise syntax on `[[request]]`:
@@ -467,14 +571,16 @@ without warning. Only variables with no effective definition remain literal
 supports up to 10 levels and detects circular references.
 
 Secret Protection (`type: "secret"`): ~
-Variables with `"type": "secret"` in Environment or Globals JSON are tracked
-and masked by literal matching as `********` in:
-  - Response window `Request` and `Verbose` views (including derived auth
-    header values such as `Bearer ...` or `Basic ...`).
-  - `:PostofficeCopyCurl!` output (`--mask-secrets`).
-  Note: URL-encoded secret values (such as `a+b` encoded as `a%2Bb` in query
-  parameters or form bodies) can survive literal-string masking; inspect and
-  redact encoded values manually before sharing externally.
+Variables with `"type": "secret"` in Environment or Globals JSON, as well as
+auth credentials (`bearer`, `basic`, `apikey`, `oauth2`, etc.), are tracked
+and masked as `********` across:
+  - Response window `Request` and `Verbose` views (including URL/path/form-
+    encoded forms and derived auth header values such as `Bearer ...`,
+    `Basic ...`, `Digest ...`, and `AWS4-HMAC-SHA256 ...`).
+  - CLI error messages and `:PostofficeCopyCurl!` (`--mask-secrets`) output.
+  - `:PostofficeSaveResponse` (masks sensitive request/response headers such
+    as `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`,
+    `X-API-Key`, `API-Key`, `X-Auth-Token`, `X-Access-Token`).
 `:PostofficeCopyCurl` without `!` keeps real values for immediate execution.
 
 ==============================================================================
@@ -495,14 +601,19 @@ The `winbar` shows HTTP status, elapsed time (`ms`), payload size, and tabs:
   - `Verbose`: `curl -v`-style trace (`* `, `> `, `< ` lines) followed by the
                formatted response body without prefix (or the saved file
                notice), with secrets masked (`filetype=postoffice_verbose`).
+  - `Tests`:   Shown when `tests`, `console_logs`, or `script_errors` are
+               present from `prerequest` / `test` scripts (`Tests (pass/total)`
+               in winbar, `filetype=postoffice_tests`).
 
 Default buffer-local keymaps (customizable via |postoffice-config-response_keymaps|):
   `1`        Switch to Body view
   `2`        Switch to Headers view
   `3`        Switch to Request view
   `4`        Switch to Verbose view
+  `5`        Switch to Tests view
   `<Tab>`    Cycle to next view
   `<S-Tab>`  Cycle to previous view
+  `s`        Save latest response to `collection.json`
   `q`        Close response window
 
                                                        *postoffice-highlights*
@@ -515,6 +626,42 @@ Highlight Groups (all defined with `default = true`): ~
   `PostofficeVerboseMeta`     `* ` lines in Verbose (links to `Comment`)
   `PostofficeVerboseReq`      `> ` lines in Verbose (links to `DiagnosticWarn`)
   `PostofficeVerboseResp`     `< ` lines in Verbose (links to `DiagnosticOk`)
+
+==============================================================================
+11. SCRIPTS, SAVED RESPONSES & EDITOR UX                 *postoffice-advanced*
+
+                                                          *postoffice-scripts*
+Scripts (`prerequest` / `test`): ~
+Collections, folders, and requests can define JavaScript `prerequest` and
+`test` blocks in `[collection.scripts]`, `[folder.scripts]`, and
+`[request.scripts]`.
+- Execution order: `Collection -> Folder (outer to inner) -> Request`.
+- Goja `pm.*` API: `pm.environment`, `pm.collectionVariables`, `pm.globals`,
+  `pm.variables`, `pm.info`, `pm.request`, `pm.response`, `pm.test`, `pm.expect`,
+  `console.log/info/warn/error`, and `btoa`/`atob`.
+- Local state persistence: mutations to `environment`, `collectionVariables`,
+  and `globals` persist under `stdpath("state")/postoffice` (`0700`).
+- Policy: controlled by |postoffice-config-scripts| (`"ask"` | `true` | `false`).
+
+                                                  *postoffice-saved-responses*
+Saved Responses: ~
+Inside `postoffice://` buffers backed by a `collection.json`:
+- `:PostofficeSavedResponses` lists `item.response` examples for the current
+  `[[request]]` and opens the selected example in the response window.
+- `:PostofficeSaveResponse [name]` (or `s` in the response window) appends the
+  latest execution response to `collection.json` non-destructively with
+  sensitive headers automatically masked.
+
+                                                        *postoffice-editor-ux*
+Editor UX: ~
+Enabled automatically for `postoffice://` buffers and `.toml` buffers
+containing `[[request]]`:
+- Diagnostics: real-time `vim.diagnostic` warnings for undefined or disabled
+  `{{var}}` references (|postoffice-config-diagnostics|, `:PostofficeDiagnostics`).
+- Completion: `omnifunc` (`<C-x><C-o>`) completes scope and dynamic `{{$...}}`
+  variables after `{{`.
+- Hover: `:PostofficeHover` previews resolution details for `{{var}}`.
+- Picker: `:PostofficeRequests` jumps to any `[[request]]` in the buffer.
 
 ==============================================================================
 vim:tw=78:ts=8:ft=help:norl:

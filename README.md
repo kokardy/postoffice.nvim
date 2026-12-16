@@ -7,32 +7,54 @@ Edit standalone `.toml` files or transparently open and save `*.postman_collecti
 ## Requirements
 
 - Neovim >= 0.10
-- Go >= 1.27.5 (for building the CLI binary)
 - Treesitter `toml` parser (`:TSInstall toml` or bundled parser)
+- Go >= 1.27.5 (only required when building from source; prebuilt binaries are downloaded automatically from GitHub Releases when available)
 
 ## Installation
 
 ### [lazy.nvim](https://github.com/folke/lazy.nvim)
 
+Linux / macOS:
+
 ```lua
 {
   "kokardy/postoffice.nvim",
-  build = "cd cli && go build -o ../bin/postoffice ./cmd/postoffice",
+  build = "./scripts/install.sh",
   opts = {
     -- See Configuration section for all available options
   },
 }
 ```
 
-### Manual CLI Build & Binary Resolution
+On Windows (PowerShell):
 
-If you do not use a plugin manager `build` hook, build the Go CLI manually from the plugin root directory:
-
-```bash
-cd cli && go build -o ../bin/postoffice ./cmd/postoffice
+```lua
+{
+  "kokardy/postoffice.nvim",
+  build = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1",
+  opts = {},
+}
 ```
 
-On Windows, output `../bin/postoffice.exe`.
+`scripts/install.sh` and `scripts/install.ps1` download the matching prebuilt binary from GitHub Releases, verify its SHA256 checksum against `checksums.txt`, and place it in `bin/postoffice` (`bin/postoffice.exe` on Windows). If downloading fails or your platform is unsupported, they automatically fall back to building from source with `go` (`scripts/build.sh` / `scripts/build.ps1`). Checksum mismatches abort installation without falling back.
+
+Optional environment variables:
+
+- `POSTOFFICE_VERSION=v0.1.0`: Install a specific release tag instead of the checked-out tag or `latest`.
+- `POSTOFFICE_FROM_SOURCE=1`: Skip downloading and always build from source using Go.
+
+### Manual CLI Build & Binary Resolution
+
+You can also download a prebuilt archive (`postoffice-<tag>-<os>-<arch>.tar.gz` or `.zip`) and `checksums.txt` manually from [GitHub Releases](https://github.com/kokardy/postoffice.nvim/releases), verify the SHA256 checksum, and place the binary at `<plugin_root>/bin/postoffice` (`<plugin_root>/bin/postoffice.exe` on Windows).
+
+Or build from source manually from the plugin root directory:
+
+```bash
+./scripts/build.sh
+# or directly: cd cli && go build -o ../bin/postoffice ./cmd/postoffice
+```
+
+On Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1` (outputs `bin/postoffice.exe`).
 
 `postoffice.nvim` resolves the CLI binary in the following order:
 
@@ -81,6 +103,11 @@ require("postoffice").setup({
   -- When nil, searches the buffer directory, git root, and current working directory.
   env_search_dirs = nil,
 
+  -- Real-time variable diagnostics (vim.diagnostic) for undefined/disabled {{var}}.
+  diagnostics = {
+    enabled = true,
+  },
+
   -- Large text / binary response body file offloading settings.
   response_body = {
     max_inline_bytes = 262144,    -- 256 KB (<= 0 disables inline limit; max_response_bytes still applies)
@@ -98,8 +125,10 @@ require("postoffice").setup({
     headers = "2",
     request = "3",
     verbose = "4",
+    tests = "5",
     next_view = "<Tab>",
     prev_view = "<S-Tab>",
+    save = "s",
     close = "q",
   },
 })
@@ -119,8 +148,9 @@ require("postoffice").setup({
 | `curl_shell` | `"auto" \| "posix" \| "powershell"` | `"auto"` | Target shell quoting style forwarded via `--shell` for `:PostofficeCopyCurl`. `"auto"` selects `"posix"` on Unix (`curl`) and `"powershell"` on Windows (`curl.exe` with single-quote/smart-quote escaping). Assumes PowerShell 7.3+ (`$PSNativeCommandArgumentPassing = 'Standard'` or `'Windows'`); Windows PowerShell 5.1 (`powershell.exe`) / `Legacy` mode cannot safely pass unescaped `"` inside single quotes to native commands. `cmd.exe` is intentionally unsupported because safe quoting cannot be guaranteed. |
 | `scripts` | `table` | `{ enabled = "ask" }` | Script execution policy (`enabled = "ask" \| true \| false`). When `"ask"` (default), `:PostofficeRun` prompts via `vim.ui.select` before running `prerequest` / `test` scripts for a buffer/collection; `false` passes `--disable-scripts` unconditionally; `true` always runs scripts. `:PostofficeCopyCurl` skips `prerequest` scripts and OAuth2 network token fetches by default. |
 | `env_search_dirs` | `string[] \| nil` | `nil` | List of directories to scan for `*.postman_environment.json`. When `nil`, scans the active buffer's directory, the nearest `.git` project root, and `getcwd()`. |
+| `diagnostics` | `table` | `{ enabled = true }` | Real-time `vim.diagnostic` warnings for undefined or disabled `{{var}}` references in `postoffice://` and `.toml` buffers containing `[[request]]`. |
 | `response_body` | `table` | `{ max_inline_bytes = 262144, max_response_bytes = 52428800, output_dir = nil, max_age_days = 7, max_files = 100, extra_extensions = {} }` | Response body streaming and offloading settings. Streams in 32 KB chunks with a hard `max_response_bytes` cap (50 MB default). Text responses larger than `max_inline_bytes` (`<= 0` disables inline limit) and non-empty binary responses are streamed directly to `output_dir` (defaults to `stdpath("cache")/postoffice/responses` with `0700`, symlink/ownership checks, and automatic cleanup after `max_age_days` days or `max_files` files). Extensions are restricted to a safe allowlist plus `extra_extensions`. |
-| `response_keymaps` | `table` | See above | Buffer-local normal-mode keymaps bound in the response window (`body`, `headers`, `request`, `verbose`, `next_view`, `prev_view`, `close`). |
+| `response_keymaps` | `table` | See above | Buffer-local normal-mode keymaps bound in the response window (`body`, `headers`, `request`, `verbose`, `tests`, `next_view`, `prev_view`, `save`, `close`). |
 
 ### Keymap Configuration Example
 
@@ -138,6 +168,10 @@ vim.api.nvim_create_autocmd("FileType", {
     map("<leader>pc", "<cmd>PostofficeCopyCurl<CR>", "Postoffice: Copy curl command")
     map("<leader>pC", "<cmd>PostofficeCopyCurl!<CR>", "Postoffice: Copy masked curl command")
     map("<leader>pv", "<cmd>PostofficeResponse<CR>", "Postoffice: Toggle response window")
+    map("<leader>ph", "<cmd>PostofficeHover<CR>", "Postoffice: Hover variable under cursor")
+    map("<leader>pf", "<cmd>PostofficeRequests<CR>", "Postoffice: Pick request in buffer")
+    map("<leader>pb", "<cmd>PostofficeSavedResponses<CR>", "Postoffice: Browse saved responses")
+    map("<leader>ps", "<cmd>PostofficeSaveResponse<CR>", "Postoffice: Save latest response")
   end,
 })
 
@@ -154,6 +188,11 @@ vim.keymap.set("n", "<leader>po", "<cmd>PostofficeOpen<CR>", { desc = "Postoffic
 | `:PostofficeCopyCurl` | Copy the request under cursor as a runnable `curl` command to registers (`+` and `"`) |
 | `:PostofficeCopyCurl!` | Copy the `curl` command with sensitive values and `type: "secret"` variables masked as `********` |
 | `:PostofficeResponse` | Toggle the latest response split window |
+| `:PostofficeHover` | Show variable resolution details for `{{var}}` under the cursor in a floating window |
+| `:PostofficeRequests` | Open a `vim.ui.select` picker to jump to a `[[request]]` in the current buffer |
+| `:PostofficeDiagnostics` | Refresh variable diagnostics (`vim.diagnostic`) in the current buffer |
+| `:PostofficeSavedResponses` | Browse saved `item.response` examples for the `[[request]]` under cursor (`postoffice://` buffers) |
+| `:PostofficeSaveResponse [name]` | Save the latest execution response into `collection.json` (`item.response`) with sensitive headers masked |
 
 ## Transparent Editing (`postoffice://`)
 
@@ -202,7 +241,7 @@ Accept = "application/json"
 
 Move your cursor anywhere inside a `[[request]]` block (including its sub-tables such as `[request.headers]`, `[request.query]`, `[request.path_variables]`, `[request.auth]`, or `[request.body]`) and run `:PostofficeRun`.
 
-Supported authentication types in `[collection.auth]`, `[folder.auth]`, and `[request.auth]` are `noauth`, `bearer`, `basic`, and `apikey`. Supported body formats are concise `body` / `body_type` (`json`, `text`, `xml`, `html`, `javascript` — when a recognized `body_type` is specified without an explicit `Content-Type` header, its corresponding `Content-Type` is added automatically; omitting `body_type` does not infer or add `Content-Type`) or `[request.body]` with `mode` set to `urlencoded`, `formdata`, `graphql`, `file`, or `raw` (concise and sub-table syntax cannot be mixed in the same `[[request]]`). See [TOML Format & Non-Destructive Merge](./spec/toml-format.md) for the complete schema.
+Supported authentication types in `[collection.auth]`, `[folder.auth]`, and `[request.auth]` are `noauth`, `bearer`, `basic`, `apikey`, as well as advanced schemes `oauth2`, `awsv4`, `digest`, `oauth1`, `ntlm`, `hawk`, and `edgegrid`. Supported body formats are concise `body` / `body_type` (`json`, `text`, `xml`, `html`, `javascript` — when a recognized `body_type` is specified without an explicit `Content-Type` header, its corresponding `Content-Type` is added automatically; omitting `body_type` does not infer or add `Content-Type`) or `[request.body]` with `mode` set to `urlencoded`, `formdata`, `graphql`, `file`, or `raw` (concise and sub-table syntax cannot be mixed in the same `[[request]]`). See [TOML Format & Non-Destructive Merge](./spec/toml-format.md) for the complete schema.
 
 ## Environments & Variables
 
@@ -261,12 +300,13 @@ Variables marked with `"type": "secret"` in Environment or Globals JSON, as well
 
 Execution results open in a single reusable read-only split buffer (`postoffice://response`) without creating duplicate splits on subsequent runs. Focus returns to your editing window after running a request.
 
-The `winbar` displays the HTTP status code/text (color-coded by status class), response duration (`ms`), payload size (`B` / `KB` / `MB`), and the 4 view tabs:
+The `winbar` displays the HTTP status code/text (color-coded by status class), response duration (`ms`), payload size (`B` / `KB` / `MB`), and the view tabs (`Tests` appears when script assertions, console logs, or script errors are present):
 
 - `Body`: Formatted response body with `filetype` inferred from `Content-Type` (`json`, `xml`, `html`, `yaml`, `javascript`, or `text`). Binary responses and text responses exceeding `response_body.max_inline_bytes` are saved raw to disk and display the file path (openable with `gf`).
 - `Headers`: HTTP protocol, status line, and response headers (`filetype=http`).
 - `Request`: Resolved HTTP method, URL, headers, and body with secrets masked (`filetype=http`).
 - `Verbose`: `curl -v`-style trace log (`* ` connection/TLS/timing info, `> ` sent request, `< ` received response headers followed by the formatted response body without prefix or the saved file notice) with secrets masked (`filetype=postoffice_verbose`).
+- `Tests`: Shown when `tests`, `console_logs`, or `script_errors` are returned from `prerequest` / `test` scripts (`Tests (passed/total)` in the `winbar`, `filetype=postoffice_tests`).
 
 ### Response Window Keymaps
 
@@ -276,8 +316,10 @@ The `winbar` displays the HTTP status code/text (color-coded by status class), r
 | Switch to `Headers` view | `2` | `headers` |
 | Switch to `Request` view | `3` | `request` |
 | Switch to `Verbose` view | `4` | `verbose` |
+| Switch to `Tests` view | `5` | `tests` |
 | Cycle to next view | `<Tab>` | `next_view` |
 | Cycle to previous view | `<S-Tab>` | `prev_view` |
+| Save latest response to `collection.json` | `s` | `save` |
 | Close response window | `q` | `close` |
 
 Customize or disable any response window keymap via `setup`:
@@ -289,8 +331,10 @@ require("postoffice").setup({
     headers = "gh",
     request = "gr",
     verbose = "gv",
+    tests = "gt",
     next_view = "]v",
     prev_view = "[v",
+    save = "S",
     close = "<Esc>",
   },
 })
@@ -301,6 +345,48 @@ require("postoffice").setup({
 All highlight groups are defined with `default = true` and can be overridden by your colorscheme:
 
 `PostofficeStatusOk`, `PostofficeStatusRedirect`, `PostofficeStatusWarn`, `PostofficeStatusErr`, `PostofficeTabActive`, `PostofficeVerboseMeta`, `PostofficeVerboseReq`, `PostofficeVerboseResp`
+
+## Scripts & Tests (`prerequest` / `test`)
+
+Collections, folders, and requests can define JavaScript `prerequest` and `test` scripts under `[collection.scripts]`, `[folder.scripts]`, and `[request.scripts]`:
+
+```toml
+[request.scripts]
+prerequest = '''
+pm.variables.set("req_ts", String(Date.now()));
+'''
+test = '''
+pm.test("status is 200", function () {
+  pm.response.to.have.status(200);
+});
+'''
+```
+
+- **Execution order**: `prerequest` scripts run in order `Collection -> Folder (outer to inner) -> Request` before variable/auth resolution; `test` scripts run in the same order after the HTTP response is received.
+- **Postman `pm.*` runtime (Goja)**: Supports `pm.environment`, `pm.collectionVariables`, `pm.globals` (`get`, `set`, `unset`, `has`, `clear`, `toObject`), `pm.variables` (`get`, `set`, `unset`, `has`, `replaceIn`, `toObject`), `pm.info` (`eventName`, `requestName`, `requestId`), `pm.request` (`headers.get/has/add/upsert/remove/all/each`, `body.toString()`), `pm.response` (`code`, `status`, `responseTime`, `responseSize`, `text()`, `json()`, `headers`, `pm.response.to.be/have.*`), `pm.test`, `pm.expect`, `console.log/info/warn/error`, and `btoa`/`atob`.
+- **Local state persistence & policy**: Script mutations to `environment`, `collectionVariables`, and `globals` are persisted locally under `stdpath("state")/postoffice` (`0700` permissions). Execution is governed by `scripts.enabled` (`"ask"` by default prompts via `vim.ui.select`, `true` allows, `false` passes `--disable-scripts`).
+
+## Advanced Authentication & Protocol Profile Behavior
+
+- **Authentication schemes**: In addition to `noauth`, `bearer`, `basic`, and `apikey`, `[collection.auth]`, `[folder.auth]`, and `[request.auth]` support `oauth2` (static `accessToken` or `client_credentials` token exchange), `awsv4`, `digest` (challenge-response with MD5/SHA-256 and `auth`/`auth-int` qop), `oauth1`, `ntlm`, `hawk`, and `edgegrid`.
+- **Protocol Profile Behavior**: Configure per-collection, per-folder, or per-request HTTP behavior in `[collection.protocol_profile_behavior]`, `[folder.protocol_profile_behavior]`, or `[request.protocol_profile_behavior]` (with inheritance `Request -> Folder -> Collection`):
+  - `follow_redirects`, `max_redirects`, `follow_original_http_method`, `follow_authorization_header`, `disable_body_pruning`, `strict_ssl` (requires `allow_collection_insecure = true` when `false`), and `[*.protocol_profile_behavior.disabled_system_headers]`.
+
+## Saved Responses
+
+For `postoffice://` buffers backed by a `collection.json`:
+
+- **Browse saved examples**: Run `:PostofficeSavedResponses` inside a `[[request]]` block to select one of its saved `item.response` examples and inspect it in the response window.
+- **Save latest response**: Run `:PostofficeSaveResponse [name]` (or press `s` inside the response window) to append the most recent execution result to `item.response` in `collection.json` non-destructively. Sensitive headers (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, `API-Key`, `X-Auth-Token`, `X-Access-Token`) are automatically masked as `********` with warnings emitted when masking occurs.
+
+## Editor UX
+
+For `postoffice://` buffers and `.toml` buffers containing `[[request]]`:
+
+- **Real-time diagnostics**: Undefined or `enabled: false` `{{var}}` references are highlighted via `vim.diagnostic` (refresh manually with `:PostofficeDiagnostics`, or disable via `diagnostics = { enabled = false }`).
+- **Variable completion**: `omnifunc` (`<C-x><C-o>`) completes defined scope variables and dynamic `{{$...}}` variables inside `{{...}}`.
+- **Hover inspection**: `:PostofficeHover` opens a floating window showing resolution status, scope, source environment, and value (masked as `********` for secrets) for the `{{var}}` under your cursor.
+- **Request picker**: `:PostofficeRequests` lists all `[[request]]` blocks (`[METHOD] folder / name - url`) via `vim.ui.select` and jumps the cursor to the selected request.
 
 ## Specifications
 
