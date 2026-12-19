@@ -9,7 +9,7 @@ import (
 
 func TestLoadCollectionRaw(t *testing.T) {
 	t.Run("load valid v2.1.0 testdata collection", func(t *testing.T) {
-		colPath := filepath.Join("..", "..", "..", "testdata", "httpbin.postman_collection.json")
+		colPath := filepath.Join("..", "..", "testdata", "httpbin.postman_collection.json")
 		root, err := LoadCollectionRaw(colPath)
 		if err != nil {
 			t.Fatalf("LoadCollectionRaw failed: %v", err)
@@ -575,7 +575,7 @@ func TestNonDestructivePreservation(t *testing.T) {
 		t.Fatal("DeepCopyMap(nil) should return nil")
 	}
 
-	colPath := filepath.Join("..", "..", "..", "testdata", "httpbin.postman_collection.json")
+	colPath := filepath.Join("..", "..", "testdata", "httpbin.postman_collection.json")
 	orig, err := LoadCollectionRaw(colPath)
 	if err != nil {
 		t.Fatalf("LoadCollectionRaw failed: %v", err)

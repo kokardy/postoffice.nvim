@@ -92,7 +92,7 @@ func TestCLIArgsErrors(t *testing.T) {
 }
 
 func TestCLIConvert(t *testing.T) {
-	testdataCol := filepath.Join("..", "..", "..", "testdata", "httpbin.postman_collection.json")
+	testdataCol := filepath.Join("..", "..", "testdata", "httpbin.postman_collection.json")
 
 	t.Run("argument errors", func(t *testing.T) {
 		cases := []struct {
@@ -656,7 +656,7 @@ pm.request.url = "https://example.com/mutated";
 }
 
 func TestCLIResponses(t *testing.T) {
-	testdataCol := filepath.Join("..", "..", "..", "testdata", "httpbin.postman_collection.json")
+	testdataCol := filepath.Join("..", "..", "testdata", "httpbin.postman_collection.json")
 
 	t.Run("argument errors", func(t *testing.T) {
 		cases := []struct {

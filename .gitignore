@@ -28,6 +28,6 @@ doc/tags
 bin/
 
 # Go tests
-testdata/rapid/
+**/testdata/rapid/
 
 

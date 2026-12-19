@@ -14,7 +14,7 @@ import (
 )
 
 func TestListFromTestdataAndMatching(t *testing.T) {
-	colPath := filepath.Join("..", "..", "..", "testdata", "httpbin.postman_collection.json")
+	colPath := filepath.Join("..", "..", "testdata", "httpbin.postman_collection.json")
 
 	// ID による検索 (httpbin の 0 番目リクエスト id="req-basics-get")
 	listByID, err := List(colPath, -1, "req-basics-get")
@@ -196,7 +196,7 @@ func TestSaveNonDestructiveAndOriginalRequestNormalization(t *testing.T) {
 }
 
 func TestListAndSaveErrors(t *testing.T) {
-	colPath := filepath.Join("..", "..", "..", "testdata", "httpbin.postman_collection.json")
+	colPath := filepath.Join("..", "..", "testdata", "httpbin.postman_collection.json")
 
 	if _, err := List(filepath.Join(t.TempDir(), "missing.json"), 0, ""); err == nil {
 		t.Fatal("expected error for missing file")

@@ -7,7 +7,7 @@ import (
 )
 
 func TestLoadEnvironmentFromTestdata(t *testing.T) {
-	envPath := filepath.Join("..", "..", "..", "testdata", "httpbin.postman_environment.json")
+	envPath := filepath.Join("..", "..", "testdata", "httpbin.postman_environment.json")
 	env, err := LoadEnvironment(envPath)
 	if err != nil {
 		t.Fatalf("LoadEnvironment failed: %v", err)
@@ -210,7 +210,7 @@ func TestLoadEnvironmentAPIWrapperAndEdgeCases(t *testing.T) {
 
 func TestLoadGlobals(t *testing.T) {
 	t.Run("load testdata globals", func(t *testing.T) {
-		globalsPath := filepath.Join("..", "..", "..", "testdata", "httpbin.postman_globals.json")
+		globalsPath := filepath.Join("..", "..", "testdata", "httpbin.postman_globals.json")
 		g, err := LoadGlobals(globalsPath)
 		if err != nil {
 			t.Fatalf("LoadGlobals failed: %v", err)
