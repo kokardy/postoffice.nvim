@@ -26,7 +26,7 @@ Security updates are provided for the latest release line and `main`:
   - HTTP Digest authentication rejects algorithm downgrades and validates `qop` against an allowlist.
 - **Resource, local storage & installer hardening**:
   - Response bodies stream in 32 KB chunks with a default 50 MB hard cap (`max_response_bytes`), 16 MB CLI stdin limit, and 50 MB outgoing file limit.
-  - Response cache directories and script state persistence (`stdpath("state")/postoffice`) enforce `0700` permissions with symlink and ownership checks.
+  - Response cache directories enforce `0700` permissions on creation along with symlink rejection, ownership, and world-writable checks (Unix); script state persistence (`stdpath("state")/postoffice`) creates new directories with `0700` permissions and state/lock files with `0600`.
   - Goja script execution enforces depth/output bounds to mitigate formatting and memory-growth DoS.
   - On Windows, `$PATH` binary fallback rejects CLI executables located under the current working directory or active buffer directory.
   - Prebuilt installer scripts (`scripts/install.sh`, `scripts/install.ps1`) strictly verify SHA256 against `checksums.txt` and abort immediately on mismatch without falling back to source build.

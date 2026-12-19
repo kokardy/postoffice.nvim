@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Untrusted collection defaults (`scripts.enabled = "ask"`, `allow_external_files = false`, `allow_collection_insecure = false`, side-effect-free `:PostofficeCopyCurl`).
 - Comprehensive `type: "secret"` and credential masking (including URL/path/form-encoded values, derived auth headers, CLI errors, and saved response headers).
-- Streaming response offloading with hard size caps (`max_response_bytes`), `0700` cache/state directories with symlink/ownership checks, cross-origin redirect header/body stripping, OAuth2 redirect rejection, HTTP Digest downgrade protection, Goja DoS limits, Windows `$PATH` binary hijack guard, and atomic `O_EXCL` buffer writes.
+- Streaming response offloading with hard size caps (`max_response_bytes`), `0700` response cache directories with symlink/ownership checks, `0700`/`0600` state directory/file creation, cross-origin redirect header/body stripping, OAuth2 redirect rejection, HTTP Digest downgrade protection, Goja DoS limits, Windows `$PATH` binary hijack guard, and atomic `O_EXCL` buffer writes.
 
 [Unreleased]: https://github.com/kokardy/postoffice.nvim/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/kokardy/postoffice.nvim/releases/tag/v0.1.0

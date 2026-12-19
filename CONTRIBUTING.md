@@ -34,13 +34,16 @@ lefthook install
 
 Before opening a pull request, run the same checks as CI:
 
-1. **Go formatting, static analysis, and tests**:
+1. **Go formatting, static analysis, vulnerability scan, and tests** (from repository root):
 
    ```bash
-   cd cli
-   gofmt -l .
-   go vet ./...
-   go test -race -v ./...
+   (
+     cd cli
+     test -z "$(gofmt -l .)"
+     go vet ./...
+     go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+     go test -race -v ./...
+   )
    ```
 
    > Note: On Unix, response cache tests verify that parent/temp directories are not world-writable. If your environment uses a permissive `umask` (such as `0000`), run with `umask 0022`.
