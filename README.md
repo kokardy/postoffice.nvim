@@ -434,12 +434,41 @@ Summary of Postman features supported by `postoffice.nvim` (for the underlying G
 | | Collection Runner, Mock Servers, Monitors, API Docs, Postman Cloud sync | Not supported | Single-request execution under cursor |
 | | Non-HTTP protocols (gRPC, WebSocket, Socket.IO, MQTT) | Not supported | HTTP / HTTPS only |
 
+## Security
+
+`postoffice.nvim` enforces conservative defaults for untrusted collections and sensitive values:
+
+- `scripts.enabled = "ask"` prompts before running `prerequest` / `test` scripts.
+- `allow_external_files = false` and `allow_collection_insecure = false` prevent external file reads and TLS verification bypasses unless explicitly opted in.
+- Secret variables (`type: "secret"`) and auth credentials are masked as `********` in response views, CLI errors, `:PostofficeCopyCurl!`, and `:PostofficeSaveResponse`.
+- Cross-origin redirects strip sensitive headers, response reads stream under `max_response_bytes`, and prebuilt installers verify SHA256 strictly.
+
+See [SECURITY.md](./SECURITY.md) for the full security model and private vulnerability reporting instructions.
+
+## Troubleshooting
+
+- **Treesitter `toml` parser missing**: `:PostofficeRun` and `:PostofficeCopyCurl` require a `toml` Treesitter parser (no regex fallback). Install it via `:TSInstall toml` (with `nvim-treesitter`) and verify with `:checkhealth postoffice`.
+- **Prebuilt download fails or offline/proxy environments**: Set `POSTOFFICE_FROM_SOURCE=1` when running `./scripts/install.sh` (or run `./scripts/build.sh` / `scripts/build.ps1`) to build locally with Go. Note that SHA256 mismatches abort installation intentionally for security.
+- **Windows PowerShell and `curl_shell`**: On Windows, `curl_shell = "auto"` targets PowerShell 7.3+ (`$PSNativeCommandArgumentPassing = 'Standard'` or `'Windows'`). Windows PowerShell 5.1 (`powershell.exe`) / `Legacy` mode cannot safely forward unescaped `"` inside single-quoted `curl.exe` arguments.
+- **Keeping local secrets out of Git**: Add `*.postman_environment.local.json` and `*.postman_globals.local.json` to `.gitignore` so personal overrides never get committed.
+- **Runtime UI & specification language**: Runtime prompts/notifications (such as `(環境なし)` in `:PostofficeEnv`) and design documents under `spec/` are written in Japanese.
+
 ## Specifications
+
+Design specifications (written in Japanese):
 
 - [TOML Format & Non-Destructive Merge](./spec/toml-format.md)
 - [Architecture & CLI Contract](./spec/architecture.md)
 - [Postman Collection JSON](./spec/collection-json.md)
 - [Postman Environment JSON](./spec/environment-json.md)
+
+## Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) for local build/test instructions and PR guidelines.
+
+## Changelog
+
+See [CHANGELOG.md](./CHANGELOG.md) for release notes.
 
 ## License
 
