@@ -11,6 +11,7 @@ TOML_FILE="$SKILL_DIR/resources/demo.toml"
 GLOBALS_FILE="$SKILL_DIR/resources/demo.postman_globals.json"
 INIT_FILE="$SKILL_DIR/resources/demo_init.lua"
 PORT="18923"
+TOML_IS_DEFAULT=1
 
 usage() {
   cat <<EOF
@@ -27,29 +28,44 @@ Options:
 EOF
 }
 
+require_arg() {
+  if [[ $# -lt 2 || -z "${2:-}" || "$2" == -* ]]; then
+    echo "Error: Option $1 requires a value" >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out)
+      require_arg "$@"
       OUT_DIR="$2"
       shift 2
       ;;
     --tape)
+      require_arg "$@"
       TAPE_FILE="$2"
       shift 2
       ;;
     --toml)
+      require_arg "$@"
       TOML_FILE="$2"
+      TOML_IS_DEFAULT=0
       shift 2
       ;;
     --globals)
+      require_arg "$@"
       GLOBALS_FILE="$2"
       shift 2
       ;;
     --init)
+      require_arg "$@"
       INIT_FILE="$2"
       shift 2
       ;;
     --port)
+      require_arg "$@"
       PORT="$2"
       shift 2
       ;;
@@ -64,6 +80,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ ! "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+  echo "Error: --port must be an integer between 1 and 65535: $PORT" >&2
+  exit 1
+fi
 
 for cmd in vhs ttyd ffmpeg nvim python3; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -101,6 +122,9 @@ trap cleanup EXIT
 
 cp "$INIT_FILE" "$WORK_DIR/demo_init.lua"
 cp "$TOML_FILE" "$WORK_DIR/work.toml"
+if [[ "$TOML_IS_DEFAULT" -eq 1 && "$PORT" != "18923" ]]; then
+  POSTOFFICE_MOCK_PORT="$PORT" python3 -B -c "import os, pathlib, sys; p = pathlib.Path(sys.argv[1]); p.write_text(p.read_text(encoding='utf-8').replace('http://127.0.0.1:18923', f'http://127.0.0.1:{os.environ[\"POSTOFFICE_MOCK_PORT\"]}'), encoding='utf-8')" "$WORK_DIR/work.toml"
+fi
 cp "$GLOBALS_FILE" "$WORK_DIR/demo.postman_globals.json"
 cp "$TAPE_FILE" "$WORK_DIR/demo.tape"
 
@@ -109,7 +133,11 @@ SERVER_PID=$!
 
 READY=0
 for _ in $(seq 1 50); do
-  if python3 -B -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${PORT}/health', timeout=0.5).read()" >/dev/null 2>&1; then
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    echo "Error: Mock HTTP server exited unexpectedly on port $PORT" >&2
+    exit 1
+  fi
+  if POSTOFFICE_MOCK_PORT="$PORT" python3 -B -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"POSTOFFICE_MOCK_PORT\"]}/health', timeout=0.5).read()" >/dev/null 2>&1; then
     READY=1
     break
   fi

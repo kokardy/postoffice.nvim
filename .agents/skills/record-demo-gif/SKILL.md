@@ -40,7 +40,7 @@ VHS（`vhs` + `ttyd` + `ffmpeg` + Chromium）とローカルモック HTTP サ�
 | `--toml <file>` | [demo.toml](./resources/demo.toml) | Neovim で開くサンプル TOML（`work.toml` としてコピーされる） |
 | `--globals <file>` | [demo.postman_globals.json](./resources/demo.postman_globals.json) | テスト用 Postman Globals JSON |
 | `--init <file>` | [demo_init.lua](./resources/demo_init.lua) | 最小 Neovim 設定ファイル |
-| `--port <port>` | `18923` | ローカルモック HTTP サーバーの待受ポート |
+| `--port <port>` | `18923` | ローカルモック HTTP サーバーの待受ポート（デフォルトの `demo.toml` 使用時は接続先ポートも自動追従。カスタム `--toml` では `base_url` のポートを一致させること） |
 
 ## カスタマイズ手順
 

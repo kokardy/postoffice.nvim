@@ -33,11 +33,16 @@ class DemoHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not found"})
             return
 
-        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            length = max(0, int(self.headers.get("Content-Length", "0")))
+        except ValueError:
+            length = 0
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
             req_data = json.loads(raw.decode("utf-8"))
         except Exception:
+            req_data = {}
+        if not isinstance(req_data, dict):
             req_data = {}
 
         time.sleep(0.025)
