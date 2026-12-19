@@ -78,7 +78,7 @@ func BuildNTLMType1Message() string {
 func ParseNTLMType2Message(b64 string) (*NTLMChallenge, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
 	if err != nil {
-		return nil, fmt.Errorf("ntlm: Type 2 メッセージの Base64 デコードに失敗しました: %w", err)
+		return nil, fmt.Errorf("ntlm: failed to base64-decode Type 2 message: %w", err)
 	}
 	return ParseNTLMType2(raw)
 }
@@ -86,13 +86,13 @@ func ParseNTLMType2Message(b64 string) (*NTLMChallenge, error) {
 // ParseNTLMType2 は生の NTLM Type 2 (Challenge) バイト列を解析する。
 func ParseNTLMType2(msg []byte) (*NTLMChallenge, error) {
 	if len(msg) < 32 {
-		return nil, errors.New("ntlm: Type 2 メッセージ長が不足しています")
+		return nil, errors.New("ntlm: Type 2 message is too short")
 	}
 	if string(msg[0:8]) != ntlmSignature {
-		return nil, errors.New("ntlm: 不正な NTLMSSP シグネチャです")
+		return nil, errors.New("ntlm: invalid NTLMSSP signature")
 	}
 	if binary.LittleEndian.Uint32(msg[8:12]) != 2 {
-		return nil, errors.New("ntlm: Type 2 メッセージではありません")
+		return nil, errors.New("ntlm: not a Type 2 message")
 	}
 
 	ch := &NTLMChallenge{
@@ -126,7 +126,7 @@ func ParseNTLMType2(msg []byte) (*NTLMChallenge, error) {
 // BuildNTLMType3Message は Type 2 チャレンジに対する NTLMv2 Type 3 (Authenticate) メッセージの Base64 文字列を返す。
 func BuildNTLMType3Message(ch *NTLMChallenge, username, password, domain, workstation string, now time.Time, clientChallenge []byte) (string, error) {
 	if ch == nil {
-		return "", errors.New("ntlm: challenge が nil です")
+		return "", errors.New("ntlm: challenge is nil")
 	}
 	if domain == "" {
 		if idx := strings.Index(username, `\`); idx > 0 {
@@ -139,7 +139,7 @@ func BuildNTLMType3Message(ch *NTLMChallenge, username, password, domain, workst
 	if len(clientChallenge) == 8 {
 		copy(cc[:], clientChallenge)
 	} else {
-		if err := fillRandomBytes(cc[:], "ntlm: クライアントチャレンジ"); err != nil {
+		if err := fillRandomBytes(cc[:], "ntlm client challenge"); err != nil {
 			return "", err
 		}
 	}

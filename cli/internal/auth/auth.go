@@ -66,10 +66,10 @@ var randRead = rand.Read
 func fillRandomBytes(b []byte, label string) error {
 	n, err := randRead(b)
 	if err != nil {
-		return fmt.Errorf("%s の暗号学的乱数生成に失敗しました: %w", label, err)
+		return fmt.Errorf("%s: failed to generate cryptographic random bytes: %w", label, err)
 	}
 	if n != len(b) {
-		return fmt.Errorf("%s の暗号学的乱数読み取りが不足しました (%d/%d bytes)", label, n, len(b))
+		return fmt.Errorf("%s: insufficient cryptographic random bytes read (%d/%d bytes)", label, n, len(b))
 	}
 	return nil
 }
@@ -79,7 +79,7 @@ func randomHex(byteLen int) (string, error) {
 		byteLen = 16
 	}
 	b := make([]byte, byteLen)
-	if err := fillRandomBytes(b, "auth: 乱数"); err != nil {
+	if err := fillRandomBytes(b, "auth random"); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil

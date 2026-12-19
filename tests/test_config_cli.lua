@@ -151,7 +151,7 @@ return h.suite("config & cli", function(ctx)
     config.setup({ cli_path = missing })
     local bin1, err1 = cli.resolve_binary()
     assert.is_nil(bin1)
-    assert.contains("指定された cli_path が実行可能ではありません", err1)
+    assert.contains("Configured cli_path is not executable", err1)
     assert.contains(missing, err1)
 
     local non_exec = tmp_dir .. "/plain-file"
@@ -159,7 +159,7 @@ return h.suite("config & cli", function(ctx)
     config.setup({ cli_path = non_exec })
     local bin2, err2 = cli.resolve_binary()
     assert.is_nil(bin2)
-    assert.contains("指定された cli_path が実行可能ではありません", err2)
+    assert.contains("Configured cli_path is not executable", err2)
   end)
 
   ctx.it("cli._is_untrusted_windows_binary detects cwd/buffer-dir hijack paths accurately", function()
@@ -299,7 +299,7 @@ return h.suite("config & cli", function(ctx)
       exec_map[mock_exepath] = 1
       local b1, e1 = cli.resolve_binary()
       assert.is_nil(b1)
-      assert.contains("セキュリティ上の理由により", e1)
+      assert.contains("security reasons", e1)
       assert.contains("postoffice.exe", e1)
 
       -- 2. postoffice_base_dir 配下の postoffice.exe も拒否
@@ -308,7 +308,7 @@ return h.suite("config & cli", function(ctx)
       exec_map[mock_exepath] = 1
       local b2, e2 = cli.resolve_binary()
       assert.is_nil(b2)
-      assert.contains("セキュリティ上の理由により", e2)
+      assert.contains("security reasons", e2)
       vim.b.postoffice_base_dir = nil
 
       -- 3. postoffice:// URI バッファで postoffice_base_dir 設定前でも URI 先のディレクトリ配下なら拒否
@@ -317,7 +317,7 @@ return h.suite("config & cli", function(ctx)
       exec_map[mock_exepath] = 1
       local b_uri, e_uri = cli.resolve_binary()
       assert.is_nil(b_uri)
-      assert.contains("セキュリティ上の理由により", e_uri)
+      assert.contains("security reasons", e_uri)
       mock_bufname = ""
 
       -- 4. 通常バッファのディレクトリ配下の postoffice.exe も拒否
@@ -327,7 +327,7 @@ return h.suite("config & cli", function(ctx)
       exec_map[mock_exepath] = 1
       local b3, e3 = cli.resolve_binary()
       assert.is_nil(b3)
-      assert.contains("セキュリティ上の理由により", e3)
+      assert.contains("security reasons", e3)
       mock_bufname = ""
       mock_buf_dir = ""
 
@@ -424,7 +424,7 @@ esac
 
     local out3, err3 = cli.run_sync({ "empty" })
     assert.is_nil(out3)
-    assert.equals("postoffice CLI が異常終了しました (code=3)", err3)
+    assert.equals("postoffice CLI exited abnormally (code=3)", err3)
   end)
 
   ctx.it("cli.run_async delivers stdout and JSON error.message asynchronously", function()
@@ -483,7 +483,7 @@ exit 1
       return done3
     end, 10), "run_async missing cli_path timed out")
     assert.is_nil(out3)
-    assert.contains("指定された cli_path が実行可能ではありません", err3)
+    assert.contains("Configured cli_path is not executable", err3)
   end)
 
   ctx.it("postoffice.run forwards cache response-body-dir, cleanup, retention, and extra_extensions flags", function()
@@ -804,7 +804,7 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       assert.is_true(vim.wait(3000, function()
         return done_cancel
       end, 10))
-      assert.equals("キャンセルされました", err_cancel)
+      assert.equals("Cancelled", err_cancel)
       assert.equals(1, select_calls)
       assert.equals("", h.read_file(captured_file))
 
@@ -920,7 +920,7 @@ printf '{"status_code":200,"status_text":"200 OK","headers":[],"body":"ok","requ
       assert.is_true(vim.wait(3000, function()
         return d_uk
       end, 10))
-      assert.equals("キャンセルされました", e_uk)
+      assert.equals("Cancelled", e_uk)
       assert.equals("", h.read_file(captured_file))
       assert.equals(3, calls_once)
 
@@ -1144,7 +1144,7 @@ printf "curl -g -H 'Authorization: Bearer raw-tok' 'https://example.com'\n"
       assert.is_nil(err2)
       assert.contains("********", out2)
       assert.equals(2, #reg_writes)
-      assert.contains("secret マスク済み", notifications[1].msg)
+      assert.contains("secrets masked", notifications[1].msg)
     end)
 
     vim.fn.setreg = orig_setreg

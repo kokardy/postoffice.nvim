@@ -94,7 +94,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 		method = "GET"
 	}
 	if !isValidHTTPToken(method) {
-		return "", fmt.Errorf("不正な HTTP メソッドのため curl コマンドを生成できません: %q", alwaysMask(method))
+		return "", fmt.Errorf("cannot generate curl command for invalid HTTP method: %q", alwaysMask(method))
 	}
 	if method != "GET" || resolved.BodyMode != "" {
 		parts = append(parts, "-X "+quote(method))
@@ -109,7 +109,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 			}
 			canon := textproto.CanonicalMIMEHeaderKey(k)
 			if !isValidHTTPToken(canon) {
-				return "", fmt.Errorf("不正なシステムヘッダ名のため curl コマンドを生成できません: %q", alwaysMask(k))
+				return "", fmt.Errorf("cannot generate curl command for invalid system header name: %q", alwaysMask(k))
 			}
 			dshDisabled[canon] = true
 			if resolved.ExplicitHeaderKeys != nil && resolved.ExplicitHeaderKeys[canon] {
@@ -131,7 +131,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 				pass := expand(resolved.EffectiveAuth.Params["password"])
 				if user != "" || pass != "" {
 					if hasForbiddenControl(user, false, false) || hasForbiddenControl(pass, false, false) {
-						return "", fmt.Errorf("認証情報に不正な制御文字が含まれています")
+						return "", fmt.Errorf("authentication credentials contain invalid control characters")
 					}
 					passOut := pass
 					if maskSecrets && passOut != "" {
@@ -139,7 +139,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 					}
 					userOut := mask(user)
 					if hasForbiddenControl(userOut, false, false) {
-						return "", fmt.Errorf("認証情報に不正な制御文字が含まれています")
+						return "", fmt.Errorf("authentication credentials contain invalid control characters")
 					}
 					parts = append(parts, "--digest", "-u "+quote(userOut+":"+passOut))
 				}
@@ -156,14 +156,14 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 			}
 			if user != "" || pass != "" || domain != "" {
 				if hasForbiddenControl(user, false, false) || hasForbiddenControl(pass, false, false) || hasForbiddenControl(domain, false, false) {
-					return "", fmt.Errorf("認証情報に不正な制御文字が含まれています")
+					return "", fmt.Errorf("authentication credentials contain invalid control characters")
 				}
 				userOut := mask(user)
 				if domain != "" {
 					userOut = mask(domain) + `\` + userOut
 				}
 				if hasForbiddenControl(userOut, false, false) {
-					return "", fmt.Errorf("認証情報に不正な制御文字が含まれています")
+					return "", fmt.Errorf("authentication credentials contain invalid control characters")
 				}
 				passOut := pass
 				if maskSecrets && passOut != "" {
@@ -177,15 +177,15 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 	hasCT := false
 	for _, h := range resolved.Headers {
 		if !isValidHTTPToken(h.Key) {
-			return "", fmt.Errorf("不正なヘッダ名のため curl コマンドを生成できません: %q", alwaysMask(h.Key))
+			return "", fmt.Errorf("cannot generate curl command for invalid header name: %q", alwaysMask(h.Key))
 		}
 		if hasForbiddenControl(h.Value, true, false) {
-			return "", fmt.Errorf("ヘッダ値 (%s) に不正な制御文字または改行が含まれています", alwaysMask(h.Key))
+			return "", fmt.Errorf("header value (%s) contains invalid control characters or newlines", alwaysMask(h.Key))
 		}
 		keyOut := mask(h.Key)
 		valOut := mask(h.Value)
 		if !isValidHTTPToken(keyOut) || hasForbiddenControl(valOut, true, false) {
-			return "", fmt.Errorf("マスク後ヘッダ (%s) が不正です", alwaysMask(h.Key))
+			return "", fmt.Errorf("masked header (%s) is invalid", alwaysMask(h.Key))
 		}
 		if strings.EqualFold(h.Key, "Content-Type") {
 			hasCT = true
@@ -194,11 +194,11 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 	}
 	if resolved.SignedBody != nil && resolved.SignedContentType != "" && !hasCT && !dshDisabled["Content-Type"] {
 		if hasForbiddenControl(resolved.SignedContentType, false, false) {
-			return "", fmt.Errorf("Content-Type に不正な制御文字が含まれています")
+			return "", fmt.Errorf("Content-Type contains invalid control characters")
 		}
 		ctOut := mask(resolved.SignedContentType)
 		if hasForbiddenControl(ctOut, false, false) {
-			return "", fmt.Errorf("Content-Type に不正な制御文字が含まれています")
+			return "", fmt.Errorf("Content-Type contains invalid control characters")
 		}
 		parts = append(parts, "-H "+quote("Content-Type: "+ctOut))
 	}
@@ -206,20 +206,20 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 	switch resolved.BodyMode {
 	case "raw", "graphql":
 		if hasForbiddenControl(resolved.RawBody, true, true) {
-			return "", fmt.Errorf("リクエストボディに許可されていない制御文字が含まれています")
+			return "", fmt.Errorf("request body contains disallowed control characters")
 		}
 		parts = append(parts, "--data-raw "+quote(mask(resolved.RawBody)))
 	case "urlencoded":
 		if resolved.SignedBody != nil {
 			rawSigned := string(resolved.SignedBody)
 			if hasForbiddenControl(rawSigned, true, true) {
-				return "", fmt.Errorf("署名済みリクエストボディに許可されていない制御文字が含まれています")
+				return "", fmt.Errorf("signed request body contains disallowed control characters")
 			}
 			parts = append(parts, "--data-raw "+quote(mask(rawSigned)))
 		} else {
 			for _, kv := range resolved.URLEncoded {
 				if hasForbiddenControl(kv.Key, false, false) || hasForbiddenControl(kv.Value, true, true) {
-					return "", fmt.Errorf("urlencoded パラメータに許可されていない制御文字が含まれています")
+					return "", fmt.Errorf("urlencoded parameter contains disallowed control characters")
 				}
 				keyOut := mask(kv.Key)
 				valOut := mask(kv.Value)
@@ -237,35 +237,35 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 		if resolved.SignedBody != nil {
 			rawSigned := string(resolved.SignedBody)
 			if hasForbiddenControl(rawSigned, true, true) {
-				return "", fmt.Errorf("署名済み multipart ボディに許可されていない制御文字が含まれています")
+				return "", fmt.Errorf("signed multipart body contains disallowed control characters")
 			}
 			parts = append(parts, "--data-raw "+quote(mask(rawSigned)))
 		} else {
 			for _, fd := range resolved.FormParts {
 				if fd.Key == "" || strings.ContainsAny(fd.Key, "=;\"") || hasForbiddenControl(fd.Key, false, false) {
-					return "", fmt.Errorf("formdata のキー名が不正です: %q", alwaysMask(fd.Key))
+					return "", fmt.Errorf("invalid formdata key name: %q", alwaysMask(fd.Key))
 				}
 				keyOut := mask(fd.Key)
 				if keyOut == "" || strings.ContainsAny(keyOut, "=;\"") || hasForbiddenControl(keyOut, false, false) {
-					return "", fmt.Errorf("formdata のキー名が不正です: %q", alwaysMask(fd.Key))
+					return "", fmt.Errorf("invalid formdata key name: %q", alwaysMask(fd.Key))
 				}
 				ctOut := ""
 				if fd.ContentType != "" {
 					if strings.ContainsAny(fd.ContentType, ";\",") || hasForbiddenControl(fd.ContentType, false, false) {
-						return "", fmt.Errorf("formdata の Content-Type が不正です: %q", alwaysMask(fd.ContentType))
+						return "", fmt.Errorf("invalid formdata Content-Type: %q", alwaysMask(fd.ContentType))
 					}
 					ctOut = mask(fd.ContentType)
 					if strings.ContainsAny(ctOut, ";\",") || hasForbiddenControl(ctOut, false, false) {
-						return "", fmt.Errorf("formdata の Content-Type が不正です: %q", alwaysMask(fd.ContentType))
+						return "", fmt.Errorf("invalid formdata Content-Type: %q", alwaysMask(fd.ContentType))
 					}
 				}
 				if fd.FilePath != "" {
 					if hasForbiddenControl(fd.FilePath, false, false) || strings.ContainsAny(fd.FilePath, ";\",") {
-						return "", fmt.Errorf("formdata のファイルパスに使用できない文字が含まれています: %q", alwaysMask(fd.FilePath))
+						return "", fmt.Errorf("formdata file path contains disallowed characters: %q", alwaysMask(fd.FilePath))
 					}
 					fileOut := mask(fd.FilePath)
 					if hasForbiddenControl(fileOut, false, false) || strings.ContainsAny(fileOut, ";\",") {
-						return "", fmt.Errorf("formdata のファイルパスに使用できない文字が含まれています: %q", alwaysMask(fd.FilePath))
+						return "", fmt.Errorf("formdata file path contains disallowed characters: %q", alwaysMask(fd.FilePath))
 					}
 					val := fmt.Sprintf("%s=@%s", keyOut, fileOut)
 					if ctOut != "" {
@@ -274,7 +274,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 					parts = append(parts, "-F "+quote(val))
 				} else {
 					if hasForbiddenControl(fd.Value, true, true) {
-						return "", fmt.Errorf("formdata の値に許可されていない制御文字が含まれています")
+						return "", fmt.Errorf("formdata value contains disallowed control characters")
 					}
 					valOut := mask(fd.Value)
 					if ctOut != "" {
@@ -288,14 +288,14 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 		}
 	case "file":
 		if strings.TrimSpace(resolved.FileSrc) == "" {
-			return "", fmt.Errorf("body.mode = \"file\" の src が指定されていません")
+			return "", fmt.Errorf("src is not specified for body.mode = \"file\"")
 		}
 		if hasForbiddenControl(resolved.FileSrc, false, false) {
-			return "", fmt.Errorf("送信ファイルパスに不正な制御文字が含まれています")
+			return "", fmt.Errorf("file path contains invalid control characters")
 		}
 		fileOut := mask(resolved.FileSrc)
 		if hasForbiddenControl(fileOut, false, false) {
-			return "", fmt.Errorf("送信ファイルパスに不正な制御文字が含まれています")
+			return "", fmt.Errorf("file path contains invalid control characters")
 		}
 		parts = append(parts, "--data-binary "+quote("@"+fileOut))
 	}
@@ -305,7 +305,7 @@ func Generate(tomlText string, opts httpexec.Options, maskSecrets bool) (out str
 	}
 	maskedURL := mask(resolved.URL)
 	if hasForbiddenControl(maskedURL, false, false) {
-		return "", fmt.Errorf("URL に不正な制御文字が含まれています")
+		return "", fmt.Errorf("URL contains invalid control characters")
 	}
 	parts = append(parts, "-- "+quote(maskedURL))
 
@@ -336,7 +336,7 @@ func resolveShell(shell string) (string, error) {
 	case "powershell":
 		return "powershell", nil
 	default:
-		return "", fmt.Errorf("未対応のシェル種別です (%q)。auto, posix, powershell を指定してください（cmd.exe は安全なエスケープが困難なため非対応です）", shell)
+		return "", fmt.Errorf("unsupported shell type (%q): specify auto, posix, or powershell (cmd.exe is unsupported due to unsafe escaping)", shell)
 	}
 }
 
@@ -345,24 +345,24 @@ func validateURL(rawURL string, mask func(string) string) error {
 		mask = func(s string) string { return s }
 	}
 	if rawURL == "" {
-		return fmt.Errorf("URL が空です")
+		return fmt.Errorf("URL is empty")
 	}
 	if strings.HasPrefix(rawURL, "-") {
-		return fmt.Errorf("'-' で始まる URL は拒否されました: %q", mask(rawURL))
+		return fmt.Errorf("URL starting with '-' is rejected: %q", mask(rawURL))
 	}
 	if hasForbiddenControl(rawURL, false, false) || strings.ContainsAny(rawURL, " \t") {
-		return fmt.Errorf("URL に不正な空白・制御文字または改行が含まれています")
+		return fmt.Errorf("URL contains invalid whitespace, control characters, or newlines")
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("URL のパースに失敗しました: %w", err)
+		return fmt.Errorf("failed to parse URL: %w", err)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return fmt.Errorf("http / https 以外の URL スキームはサポートされていません: %q", mask(u.Scheme))
+		return fmt.Errorf("unsupported URL scheme (only http/https supported): %q", mask(u.Scheme))
 	}
 	if u.Hostname() == "" {
-		return fmt.Errorf("URL にホスト名が含まれていません: %q", mask(rawURL))
+		return fmt.Errorf("URL does not contain a host: %q", mask(rawURL))
 	}
 	return nil
 }

@@ -265,7 +265,7 @@ Supported authentication types in `[collection.auth]`, `[folder.auth]`, and `[re
 
 ### Discovery & `env_search_dirs`
 
-- Run `:PostofficeEnv` to choose an active `*.postman_environment.json` (or `(環境なし)` to clear). The selection is stored per buffer and also remembered as the default for subsequent buffers within the same `.git` project root (or `base_dir` if outside a Git repository).
+- Run `:PostofficeEnv` to choose an active `*.postman_environment.json` (or `(No environment)` to clear). The selection is stored per buffer and also remembered as the default for subsequent buffers within the same `.git` project root (or `base_dir` if outside a Git repository).
 - By default (`env_search_dirs = nil`), `postoffice.nvim` searches the buffer's base directory, the `.git` project root (if present), and `getcwd()` for `*.postman_environment.json`.
 - Set `env_search_dirs` to restrict or customize search locations:
 
@@ -453,7 +453,6 @@ See [SECURITY.md](./SECURITY.md) for the full security model and private vulnera
 - **Prebuilt download fails or offline/proxy environments**: Set `POSTOFFICE_FROM_SOURCE=1` when running `./scripts/install.sh` (or run `./scripts/build.sh` / `scripts/build.ps1`) to build locally with Go. Note that SHA256 mismatches abort installation intentionally for security.
 - **Windows PowerShell and `curl_shell`**: On Windows, `curl_shell = "auto"` targets PowerShell 7.3+ (`$PSNativeCommandArgumentPassing = 'Standard'` or `'Windows'`). Windows PowerShell 5.1 (`powershell.exe`) / `Legacy` mode cannot safely forward unescaped `"` inside single-quoted `curl.exe` arguments.
 - **Keeping local secrets out of Git**: Add `*.postman_environment.local.json` and `*.postman_globals.local.json` to `.gitignore` so personal overrides never get committed.
-- **Runtime UI & specification language**: Runtime prompts/notifications (such as `(環境なし)` in `:PostofficeEnv`) and design documents under `spec/` are written in Japanese.
 
 ## Specifications
 

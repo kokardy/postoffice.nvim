@@ -301,7 +301,7 @@ User keymaps example: >lua
                                                               *:PostofficeEnv*
 :PostofficeEnv
     Discover `*.postman_environment.json` files and open `vim.ui.select` to
-    choose an active environment or `(環境なし)` to clear it.
+    choose an active environment or `(No environment)` to clear it.
 
                                                          *:PostofficeCopyCurl*
 :PostofficeCopyCurl[!]
@@ -738,8 +738,7 @@ Troubleshooting: ~
   Add `*.postman_environment.local.json` and `*.postman_globals.local.json`
   to `.gitignore`.
 - Language note:
-  Runtime notifications/prompts (such as `(環境なし)`) and `spec/*.md`
-  documents are written in Japanese.
+  Design specifications under `spec/*.md` are written in Japanese.
 
 ==============================================================================
 vim:tw=78:ts=8:ft=help:norl:

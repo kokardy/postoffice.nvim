@@ -472,7 +472,7 @@ pm.collectionVariables.set("c", "c-persisted-on-fail");
 	if err == nil {
 		t.Fatal("expected HTTP execution error, got nil")
 	}
-	if !strings.Contains(err.Error(), "HTTP リクエストの実行に失敗しました") {
+	if !strings.Contains(err.Error(), "HTTP request failed") {
 		t.Fatalf("expected original HTTP error preserved, got %v", err)
 	}
 

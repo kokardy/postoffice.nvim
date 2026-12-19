@@ -35,7 +35,7 @@ func applyOAuth1(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 		return nil, nil
 	}
 	if consumerKey == "" {
-		return nil, fmt.Errorf("oauth1: consumerKey は必須です")
+		return nil, fmt.Errorf("oauth1: consumerKey is required")
 	}
 
 	sigMethod = strings.ToUpper(strings.TrimSpace(sigMethod))
@@ -45,7 +45,7 @@ func applyOAuth1(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 	switch sigMethod {
 	case "HMAC-SHA1", "HMAC-SHA256", "PLAINTEXT":
 	default:
-		return nil, fmt.Errorf("oauth1: 未対応の signatureMethod です: %s", sigMethod)
+		return nil, fmt.Errorf("oauth1: unsupported signatureMethod: %s", sigMethod)
 	}
 
 	if strings.TrimSpace(timestamp) == "" {
@@ -113,7 +113,7 @@ func applyOAuth1(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 	} else {
 		u, err := url.Parse(ctx.URL)
 		if err != nil {
-			return nil, fmt.Errorf("oauth1: URL のパースに失敗しました: %w", err)
+			return nil, fmt.Errorf("oauth1: failed to parse URL: %w", err)
 		}
 		method := strings.ToUpper(strings.TrimSpace(ctx.Method))
 		if method == "" {

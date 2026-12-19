@@ -165,7 +165,7 @@ function M.open(bufnr)
   local target = bufnr or vim.api.nvim_get_current_buf()
   local items = M.list_requests(target)
   if #items == 0 then
-    vim.notify("バッファ内に `[[request]]` が定義されていません", vim.log.levels.WARN)
+    vim.notify("No `[[request]]` defined in buffer", vim.log.levels.WARN)
     return
   end
 
@@ -176,7 +176,7 @@ function M.open(bufnr)
   end
 
   vim.ui.select(items, {
-    prompt = "Postoffice Request を選択:",
+    prompt = "Select Postoffice request:",
     format_item = format_request_item,
   }, function(choice)
     if not choice then

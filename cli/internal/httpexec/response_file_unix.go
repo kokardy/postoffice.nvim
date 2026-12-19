@@ -10,14 +10,14 @@ import (
 
 func validateResponseDirOwnerAndPerm(path string, info os.FileInfo) error {
 	if info.Mode().Perm()&0o002 != 0 {
-		return fmt.Errorf("レスポンス出力先ディレクトリは他ユーザー書き込み可能です: %s", path)
+		return fmt.Errorf("response output directory is writable by other users: %s", path)
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return fmt.Errorf("レスポンス出力先ディレクトリの所有者情報を取得できませんでした: %s", path)
+		return fmt.Errorf("failed to get owner info for response output directory: %s", path)
 	}
 	if st.Uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("レスポンス出力先ディレクトリの所有者が現在のユーザーと一致しません: %s", path)
+		return fmt.Errorf("response output directory owner does not match current user: %s", path)
 	}
 	return nil
 }
@@ -25,24 +25,24 @@ func validateResponseDirOwnerAndPerm(path string, info os.FileInfo) error {
 func validateSymlinkAncestorOwner(path string, info os.FileInfo) error {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return fmt.Errorf("レスポンス出力先親シンボリックリンクの所有者情報を取得できませんでした: %s", path)
+		return fmt.Errorf("failed to get owner info for response output parent symlink: %s", path)
 	}
 	if st.Uid != uint32(os.Geteuid()) && st.Uid != 0 {
-		return fmt.Errorf("レスポンス出力先の親シンボリックリンクの所有者が不正です: %s", path)
+		return fmt.Errorf("invalid owner for response output parent symlink: %s", path)
 	}
 	return nil
 }
 
 func validateAncestorDirPerm(path string, info os.FileInfo) error {
 	if info.Mode().Perm()&0o002 != 0 && info.Mode()&os.ModeSticky == 0 {
-		return fmt.Errorf("レスポンス出力先の親ディレクトリは sticky bit なしで他ユーザー書き込み可能です: %s", path)
+		return fmt.Errorf("response output parent directory is world-writable without sticky bit: %s", path)
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return fmt.Errorf("レスポンス出力先の親ディレクトリの所有者情報を取得できませんでした: %s", path)
+		return fmt.Errorf("failed to get owner info for response output parent directory: %s", path)
 	}
 	if st.Uid != uint32(os.Geteuid()) && st.Uid != 0 {
-		return fmt.Errorf("レスポンス出力先の親ディレクトリの所有者が不正です: %s", path)
+		return fmt.Errorf("invalid owner for response output parent directory: %s", path)
 	}
 	return nil
 }

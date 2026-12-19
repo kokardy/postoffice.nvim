@@ -27,7 +27,7 @@ func applyEdgeGrid(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied,
 		return nil, nil
 	}
 	if accessToken == "" || clientToken == "" || clientSecret == "" {
-		return nil, fmt.Errorf("edgegrid: accessToken, clientToken, clientSecret はすべて必須です")
+		return nil, fmt.Errorf("edgegrid: accessToken, clientToken, and clientSecret are all required")
 	}
 
 	addSecret(r, clientSecret)
@@ -66,7 +66,7 @@ func applyEdgeGrid(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied,
 
 	u, resolvedFromBase, err := resolveEdgeGridURL(ctx.URL, baseURI)
 	if err != nil {
-		return nil, fmt.Errorf("edgegrid: URL のパースに失敗しました: %w", err)
+		return nil, fmt.Errorf("edgegrid: failed to parse URL: %w", err)
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(ctx.Method))

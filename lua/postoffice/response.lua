@@ -385,7 +385,7 @@ local function render()
   local test_line_hls = nil
 
   if not M._last_data then
-    lines = { "実行中..." }
+    lines = { "Running..." }
   else
     local d = M._last_data
     if M._current_view == "body" then
@@ -394,22 +394,22 @@ local function render()
         if has_body_file then
           lines = {
             string.format("[Binary response: %s (%s)]", d.content_type or "unknown", format_size(d.size_bytes or 0)),
-            "バイナリレスポンスのためファイルに書き出しました。",
-            "ファイルパス (パス上で gf して開けます):",
+            "Binary response written to file.",
+            "File path (press gf on the path to open):",
             d.body_file,
           }
         else
           lines = {
             string.format("[Binary response: %s (%d bytes)]", d.content_type or "unknown", d.size_bytes or 0),
-            "バイナリレスポンスのためテキスト表示を省略しました。",
+            "Binary response omitted from text preview.",
           }
         end
         ft = "text"
       elseif has_body_file then
         lines = {
           string.format("[Large response: %s (%s)]", d.content_type or "unknown", format_size(d.size_bytes or 0)),
-          "レスポンスサイズがインライン表示上限を超えたためファイルに書き出しました。",
-          "ファイルパス (パス上で gf して開けます):",
+          "Response exceeded inline display limit and was written to file.",
+          "File path (press gf on the path to open):",
           d.body_file,
         }
         ft = "text"
@@ -537,7 +537,7 @@ function M.toggle()
     return
   end
   if not M._last_data then
-    vim.notify("表示できるレスポンス履歴がまだありません", vim.log.levels.INFO)
+    vim.notify("No response history available yet", vim.log.levels.INFO)
     return
   end
   render()

@@ -36,27 +36,27 @@ local M = {}
 local DYNAMIC_VARS = {
   {
     name = "$guid",
-    description = "動的変数: ランダムな UUID v4",
+    description = "Dynamic variable: random UUID v4",
   },
   {
     name = "$randomUUID",
-    description = "動的変数: ランダムな UUID v4",
+    description = "Dynamic variable: random UUID v4",
   },
   {
     name = "$timestamp",
-    description = "動的変数: 現在の UNIX タイムスタンプ (秒)",
+    description = "Dynamic variable: current UNIX timestamp (seconds)",
   },
   {
     name = "$isoTimestamp",
-    description = "動的変数: 現在の ISO 8601 UTC タイムスタンプ",
+    description = "Dynamic variable: current ISO 8601 UTC timestamp",
   },
   {
     name = "$randomInt",
-    description = "動的変数: 0〜1000 のランダム整数",
+    description = "Dynamic variable: random integer between 0 and 1000",
   },
   {
     name = "$randomEmail",
-    description = "動的変数: ランダムなメールアドレス",
+    description = "Dynamic variable: random email address",
   },
 }
 

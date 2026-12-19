@@ -182,7 +182,7 @@ function M.select_env(bufnr)
   local current = M.get_active_env(bufnr)
 
   local choices = {
-    { path = nil, label = "(環境なし)" },
+    { path = nil, label = "(No environment)" },
   }
   for _, item in ipairs(envs) do
     local prefix = (current == item.path) and "* " or "  "
@@ -193,7 +193,7 @@ function M.select_env(bufnr)
   end
 
   vim.ui.select(choices, {
-    prompt = "Postoffice Environment を選択:",
+    prompt = "Select Postoffice environment:",
     format_item = function(item)
       return item.label
     end,
@@ -203,9 +203,9 @@ function M.select_env(bufnr)
     end
     M.set_active_env(bufnr, choice.path)
     if choice.path then
-      vim.notify("Postoffice 環境を切り替えました: " .. choice.label:gsub("^%*%s+", ""), vim.log.levels.INFO)
+      vim.notify("Switched Postoffice environment: " .. choice.label:gsub("^%*%s+", ""), vim.log.levels.INFO)
     else
-      vim.notify("Postoffice 環境を解除しました", vim.log.levels.INFO)
+      vim.notify("Cleared Postoffice environment", vim.log.levels.INFO)
     end
   end)
 end

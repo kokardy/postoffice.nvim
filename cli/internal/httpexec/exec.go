@@ -169,7 +169,7 @@ func loadExecutionContext(tomlText string, opts Options) (*executionContext, err
 		return nil, err
 	}
 	if opts.Index < 0 || opts.Index >= len(doc.Requests) {
-		return nil, fmt.Errorf("request index %d が範囲外です (リクエスト数: %d)", opts.Index, len(doc.Requests))
+		return nil, fmt.Errorf("request index %d is out of range (total requests: %d)", opts.Index, len(doc.Requests))
 	}
 
 	var env *postman.Environment
@@ -263,7 +263,7 @@ func prepareRequest(tomlText string, opts Options) (*preparedRequest, error) {
 	preScripts := collectPhaseScripts(execCtx.doc.Collection.Scripts, execCtx.folderScripts, reqCopy.Scripts, true)
 	if len(preScripts) > 0 {
 		if opts.DisableScripts {
-			prep.extraWarnings = append(prep.extraWarnings, "スクリプト実行が無効のため prerequest スクリプトをスキップしました")
+			prep.extraWarnings = append(prep.extraWarnings, "Skipped prerequest script because script execution is disabled")
 		} else {
 			reqState := buildScriptRequestState(reqCopy)
 			preRunner := script.NewRunner(script.RunOptions{
@@ -326,9 +326,9 @@ func EffectiveInsecureSkipVerify(opts Options, ppb *tomlconv.ProtocolProfileBeha
 	}
 	if ppb != nil && ppb.StrictSSL != nil && !*ppb.StrictSSL {
 		if opts.AllowCollectionInsecure {
-			return true, "protocol_profile_behavior.strict_ssl = false により TLS 証明書検証が無効化されています"
+			return true, "TLS certificate verification is disabled because protocol_profile_behavior.strict_ssl = false"
 		}
-		return false, "protocol_profile_behavior.strict_ssl = false が指定されていますが、allow_collection_insecure が無効のため TLS 証明書検証を維持します"
+		return false, "protocol_profile_behavior.strict_ssl = false is set, but TLS certificate verification remains enabled because allow_collection_insecure is disabled"
 	}
 	return false, ""
 }
@@ -440,7 +440,7 @@ func resolveFromContext(doc *tomlconv.Document, req tomlconv.Request, folderAuth
 		isPruneMethod := out.Method == http.MethodGet || out.Method == http.MethodHead
 		disableBodyPruning := effPPB != nil && effPPB.DisableBodyPruning != nil && *effPPB.DisableBodyPruning
 		if isPruneMethod && !disableBodyPruning {
-			extraWarnings = append(extraWarnings, fmt.Sprintf("%s リクエストのボディを除外しました (送信するには disable_body_pruning = true を設定してください)", out.Method))
+			extraWarnings = append(extraWarnings, fmt.Sprintf("Pruned request body for %s request (set disable_body_pruning = true to send it)", out.Method))
 		} else {
 			out.BodyMode = req.Body.Mode
 			switch req.Body.Mode {
@@ -697,7 +697,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 
 	req, err := http.NewRequestWithContext(ctx, resolved.Method, resolved.URL, makeBody())
 	if err != nil {
-		return failWithPersist(fmt.Errorf("HTTP リクエストの生成に失敗しました: %w", err))
+		return failWithPersist(fmt.Errorf("failed to build HTTP request: %w", err))
 	}
 	if len(bodyBytes) > 0 {
 		req.ContentLength = int64(len(bodyBytes))
@@ -726,7 +726,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	} else if opts.MaxRedirects > 0 {
 		if opts.MaxRedirects > hardMaxRedirects {
 			userMaxRedirects = hardMaxRedirects
-			redirectWarnings = append(redirectWarnings, fmt.Sprintf("max_redirects (%d) がハード上限 (%d) を超えているため %d 回に制限しました", opts.MaxRedirects, hardMaxRedirects, hardMaxRedirects))
+			redirectWarnings = append(redirectWarnings, fmt.Sprintf("max_redirects (%d) exceeds hard limit (%d); clamped to %d", opts.MaxRedirects, hardMaxRedirects, hardMaxRedirects))
 		} else {
 			userMaxRedirects = opts.MaxRedirects
 		}
@@ -734,7 +734,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	maxRedirects := userMaxRedirects
 	if followRedirects && effPPB != nil && effPPB.MaxRedirects != nil && *effPPB.MaxRedirects >= 0 {
 		if *effPPB.MaxRedirects > userMaxRedirects {
-			redirectWarnings = append(redirectWarnings, fmt.Sprintf("コレクションの max_redirects (%d) が上限 (%d) を超えているため %d 回に制限しました (変更するには max_redirects を設定してください)", *effPPB.MaxRedirects, userMaxRedirects, userMaxRedirects))
+			redirectWarnings = append(redirectWarnings, fmt.Sprintf("collection max_redirects (%d) exceeds limit (%d); clamped to %d (configure max_redirects to override)", *effPPB.MaxRedirects, userMaxRedirects, userMaxRedirects))
 		} else {
 			maxRedirects = *effPPB.MaxRedirects
 		}
@@ -866,9 +866,9 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	}
 	if err != nil {
 		if !insecureSkipVerify && strictSSLWarn != "" && isTLSCertError(err) {
-			return failWithPersist(fmt.Errorf("HTTP リクエストの実行に失敗しました: %w (%s)", err, strictSSLWarn))
+			return failWithPersist(fmt.Errorf("HTTP request failed: %w (%s)", err, strictSSLWarn))
 		}
-		return failWithPersist(fmt.Errorf("HTTP リクエストの実行に失敗しました: %w", err))
+		return failWithPersist(fmt.Errorf("HTTP request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
@@ -892,7 +892,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 		time.Now(),
 	)
 	if err != nil {
-		return failWithPersist(fmt.Errorf("レスポンスボディの読み取りに失敗しました: %w", err))
+		return failWithPersist(fmt.Errorf("failed to read response body: %w", err))
 	}
 	totalDur := time.Since(startTotal)
 
@@ -955,7 +955,7 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 	testScripts := collectPhaseScripts(execCtx.doc.Collection.Scripts, execCtx.folderScripts, reqCopy.Scripts, false)
 	if len(testScripts) > 0 {
 		if opts.DisableScripts {
-			bodyWarnings = append(bodyWarnings, "スクリプト実行が無効のため test スクリプトをスキップしました")
+			bodyWarnings = append(bodyWarnings, "Skipped test script because script execution is disabled")
 		} else {
 			respStatus := strings.TrimSpace(strings.TrimPrefix(resp.Status, fmt.Sprintf("%d", resp.StatusCode)))
 			if respStatus == "" {
@@ -981,18 +981,18 @@ func Execute(tomlText string, opts Options) (*RunResult, error) {
 				if !isBin && streamed.SizeBytes <= defaultMaxScriptResponseBodyBytes {
 					loaded, loadErr := readFileLimited(bodyFile, defaultMaxScriptResponseBodyBytes)
 					if loadErr != nil {
-						bodyWarnings = append(bodyWarnings, fmt.Sprintf("test スクリプト用レスポンスファイルの読み込みに失敗しました: %v", loadErr))
+						bodyWarnings = append(bodyWarnings, fmt.Sprintf("Failed to read offloaded response file for test script: %v", loadErr))
 					} else {
 						scriptBody = loaded
 					}
 				} else if streamed.SizeBytes > 0 {
-					bodyWarnings = append(bodyWarnings, fmt.Sprintf("バイナリまたは %d bytes を超えるオフロード済みレスポンスのため、test スクリプトでの pm.response.text()/json() 用ボディ読み込みを省略しました", defaultMaxScriptResponseBodyBytes))
+					bodyWarnings = append(bodyWarnings, fmt.Sprintf("Skipped loading offloaded response body for pm.response.text()/json() in test script because it is binary or exceeds %d bytes", defaultMaxScriptResponseBodyBytes))
 				}
 			} else if len(streamed.InlineBytes) > 0 {
 				if int64(len(streamed.InlineBytes)) <= defaultMaxScriptResponseBodyBytes {
 					scriptBody = streamed.InlineBytes
 				} else {
-					bodyWarnings = append(bodyWarnings, fmt.Sprintf("レスポンスボディが %d bytes を超えたため、test スクリプトでの pm.response.text()/json() 用ボディ読み込みを省略しました", defaultMaxScriptResponseBodyBytes))
+					bodyWarnings = append(bodyWarnings, fmt.Sprintf("Skipped loading response body for pm.response.text()/json() in test script because it exceeds %d bytes", defaultMaxScriptResponseBodyBytes))
 				}
 			}
 
@@ -1157,14 +1157,14 @@ func readFileLimited(path string, maxBytes int64) ([]byte, error) {
 
 func readLimitedFromFile(f *os.File, maxBytes int64) ([]byte, error) {
 	if info, statErr := f.Stat(); statErr == nil && info.Mode().IsRegular() && info.Size() > maxBytes {
-		return nil, fmt.Errorf("ファイルサイズが上限 (%d bytes) を超えています: %d bytes", maxBytes, info.Size())
+		return nil, fmt.Errorf("file size exceeds limit (%d bytes): %d bytes", maxBytes, info.Size())
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(b)) > maxBytes {
-		return nil, fmt.Errorf("ファイルサイズが上限 (%d bytes) を超えています", maxBytes)
+		return nil, fmt.Errorf("file size exceeds limit (%d bytes)", maxBytes)
 	}
 	return b, nil
 }
@@ -1182,7 +1182,7 @@ func readRequestFileLimited(baseDir, safePath string, allowExternal bool, maxByt
 		return nil, err
 	}
 	if !isPathWithinDir(evalBase, evalTarget) || evalTarget == evalBase {
-		return nil, fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", safePath)
+		return nil, fmt.Errorf("file reference outside base_dir via symlink is denied: %s (set allow_external_files = true to allow)", safePath)
 	}
 	rel, err := filepath.Rel(evalBase, evalTarget)
 	if err != nil {
@@ -1218,7 +1218,7 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 		return []byte(encoded), "application/x-www-form-urlencoded", encoded, false, nil
 	case "file":
 		if r.FileSrc == "" {
-			return nil, "", "", true, fmt.Errorf("body.mode = \"file\" の src が指定されていません")
+			return nil, "", "", true, fmt.Errorf("src is not specified for body.mode = \"file\"")
 		}
 		safeSrc, pathErr := resolveFilePathWithinBaseDir(r.baseDir, r.FileSrc, r.allowExternalFiles)
 		if pathErr != nil {
@@ -1226,7 +1226,7 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 		}
 		b, readErr := readRequestFileLimited(r.baseDir, safeSrc, r.allowExternalFiles, defaultMaxRequestBodyBytes)
 		if readErr != nil {
-			return nil, "", "", true, fmt.Errorf("送信ファイルの読み込みに失敗しました (%s): %w", safeSrc, readErr)
+			return nil, "", "", true, fmt.Errorf("failed to read request body file (%s): %w", safeSrc, readErr)
 		}
 		return b, "", fmt.Sprintf("<file %s: %d bytes>", safeSrc, len(b)), true, nil
 	case "formdata":
@@ -1247,7 +1247,7 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 				}
 				fData, readErr := readRequestFileLimited(r.baseDir, safePartPath, r.allowExternalFiles, remaining)
 				if readErr != nil {
-					return nil, "", "", true, fmt.Errorf("formdata ファイルの読み込みに失敗しました (%s): %w", safePartPath, readErr)
+					return nil, "", "", true, fmt.Errorf("failed to read formdata file (%s): %w", safePartPath, readErr)
 				}
 				totalFileBytes += int64(len(fData))
 				partHeader := make(textproto.MIMEHeader)
@@ -1293,7 +1293,7 @@ func buildRequestPayload(r *ResolvedRequest) (payload []byte, contentType string
 		}
 		return b, w.FormDataContentType(), preview, hasFile, nil
 	default:
-		return nil, "", "", false, fmt.Errorf("未対応のボディモードです: %s", r.BodyMode)
+		return nil, "", "", false, fmt.Errorf("unsupported body mode: %s", r.BodyMode)
 	}
 }
 
@@ -1708,18 +1708,18 @@ func resolveBaseAndEvalDir(baseDir string) (string, string, error) {
 	if strings.TrimSpace(baseDir) == "" {
 		wd, err := os.Getwd()
 		if err != nil {
-			return "", "", fmt.Errorf("base_dir の取得に失敗しました: %w", err)
+			return "", "", fmt.Errorf("failed to get base_dir: %w", err)
 		}
 		baseDir = wd
 	}
 	absBase, err := filepath.Abs(filepath.Clean(baseDir))
 	if err != nil {
-		return "", "", fmt.Errorf("base_dir の解決に失敗しました: %w", err)
+		return "", "", fmt.Errorf("failed to resolve base_dir: %w", err)
 	}
 	evalBase, eErr := filepath.EvalSymlinks(absBase)
 	if eErr != nil {
 		if !errors.Is(eErr, os.ErrNotExist) {
-			return "", "", fmt.Errorf("base_dir のシンボリックリンク解決に失敗しました: %w", eErr)
+			return "", "", fmt.Errorf("failed to resolve symlinks in base_dir: %w", eErr)
 		}
 		evalBase = absBase
 	}
@@ -1759,11 +1759,11 @@ func matchingBaseDir(absBase, evalBase, target string) (string, string, bool) {
 func verifyNoDanglingSymlinkEscape(absBase, evalBase, absCandidate, rawLabel string) error {
 	startBase, rel, ok := matchingBaseDir(absBase, evalBase, absCandidate)
 	if !ok {
-		return fmt.Errorf("base_dir 外のファイル参照はデフォルトで拒否されています: %s (許可するには allow_external_files = true を設定してください)", rawLabel)
+		return fmt.Errorf("file reference outside base_dir is denied by default: %s (set allow_external_files = true to allow)", rawLabel)
 	}
 	segs := splitRelSegments(rel)
 	if len(segs) == 0 {
-		return fmt.Errorf("base_dir 自体はファイルとして指定できません: %s", rawLabel)
+		return fmt.Errorf("base_dir itself cannot be specified as a file: %s", rawLabel)
 	}
 
 	const maxSymlinkHops = 40
@@ -1776,7 +1776,7 @@ func verifyNoDanglingSymlinkEscape(absBase, evalBase, absCandidate, rawLabel str
 
 		next := filepath.Clean(filepath.Join(cur, seg))
 		if !isPathWithinDir(absBase, next) && !isPathWithinDir(evalBase, next) {
-			return fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", rawLabel)
+			return fmt.Errorf("file reference outside base_dir via symlink is denied: %s (set allow_external_files = true to allow)", rawLabel)
 		}
 
 		info, err := os.Lstat(next)
@@ -1784,17 +1784,17 @@ func verifyNoDanglingSymlinkEscape(absBase, evalBase, absCandidate, rawLabel str
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
-			return fmt.Errorf("ファイルパスの検証に失敗しました (%s): %w", rawLabel, err)
+			return fmt.Errorf("failed to validate file path (%s): %w", rawLabel, err)
 		}
 
 		if info.Mode()&os.ModeSymlink != 0 {
 			hops++
 			if hops > maxSymlinkHops {
-				return fmt.Errorf("シンボリックリンクの循環またはネスト上限超過によりファイル参照を拒否しました: %s", rawLabel)
+				return fmt.Errorf("file reference denied due to symlink loop or nesting limit exceeded: %s", rawLabel)
 			}
 			linkTarget, rErr := os.Readlink(next)
 			if rErr != nil {
-				return fmt.Errorf("シンボリックリンクの読み取りに失敗しました (%s): %w", rawLabel, rErr)
+				return fmt.Errorf("failed to read symlink (%s): %w", rawLabel, rErr)
 			}
 			resolvedTarget := linkTarget
 			if !filepath.IsAbs(resolvedTarget) {
@@ -1802,15 +1802,15 @@ func verifyNoDanglingSymlinkEscape(absBase, evalBase, absCandidate, rawLabel str
 			}
 			absTarget, aErr := filepath.Abs(filepath.Clean(resolvedTarget))
 			if aErr != nil {
-				return fmt.Errorf("シンボリックリンク先の解決に失敗しました (%s): %w", rawLabel, aErr)
+				return fmt.Errorf("failed to resolve symlink target (%s): %w", rawLabel, aErr)
 			}
 			nextBase, nextRel, inBase := matchingBaseDir(absBase, evalBase, absTarget)
 			if !inBase {
-				return fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", rawLabel)
+				return fmt.Errorf("file reference outside base_dir via symlink is denied: %s (set allow_external_files = true to allow)", rawLabel)
 			}
 			prefixSegs := splitRelSegments(nextRel)
 			if len(prefixSegs) == 0 && len(segs) == 0 {
-				return fmt.Errorf("base_dir 自体はファイルとして指定できません: %s", rawLabel)
+				return fmt.Errorf("base_dir itself cannot be specified as a file: %s", rawLabel)
 			}
 			cur = nextBase
 			segs = append(prefixSegs, segs...)
@@ -1831,7 +1831,7 @@ func resolveFilePathWithinBaseDir(baseDir, rawPath string, allowExternal bool) (
 		resolved := resolveRelPath(baseDir, trimmed)
 		absResolved, err := filepath.Abs(filepath.Clean(resolved))
 		if err != nil {
-			return "", fmt.Errorf("ファイルパスの解決に失敗しました (%s): %w", trimmed, err)
+			return "", fmt.Errorf("failed to resolve file path (%s): %w", trimmed, err)
 		}
 		return absResolved, nil
 	}
@@ -1849,27 +1849,27 @@ func resolveFilePathWithinBaseDir(baseDir, rawPath string, allowExternal bool) (
 	}
 	absCandidate, err := filepath.Abs(candidate)
 	if err != nil {
-		return "", fmt.Errorf("ファイルパスの解決に失敗しました (%s): %w", trimmed, err)
+		return "", fmt.Errorf("failed to resolve file path (%s): %w", trimmed, err)
 	}
 	if !isPathWithinDir(absBase, absCandidate) && !isPathWithinDir(evalBase, absCandidate) {
-		return "", fmt.Errorf("base_dir 外のファイル参照はデフォルトで拒否されています: %s (許可するには allow_external_files = true を設定してください)", trimmed)
+		return "", fmt.Errorf("file reference outside base_dir is denied by default: %s (set allow_external_files = true to allow)", trimmed)
 	}
 	if absCandidate == absBase || absCandidate == evalBase {
-		return "", fmt.Errorf("base_dir 自体はファイルとして指定できません: %s", trimmed)
+		return "", fmt.Errorf("base_dir itself cannot be specified as a file: %s", trimmed)
 	}
 
 	evalTarget, eErr := filepath.EvalSymlinks(absCandidate)
 	if eErr == nil {
 		if !isPathWithinDir(evalBase, evalTarget) || evalTarget == evalBase {
-			return "", fmt.Errorf("シンボリックリンク経由での base_dir 外ファイル参照は拒否されました: %s (許可するには allow_external_files = true を設定してください)", trimmed)
+			return "", fmt.Errorf("file reference outside base_dir via symlink is denied: %s (set allow_external_files = true to allow)", trimmed)
 		}
 		if info, sErr := os.Stat(evalTarget); sErr == nil && info.IsDir() {
-			return "", fmt.Errorf("ディレクトリはファイルとして指定できません: %s", trimmed)
+			return "", fmt.Errorf("directory cannot be specified as a file: %s", trimmed)
 		}
 		return absCandidate, nil
 	}
 	if !errors.Is(eErr, os.ErrNotExist) {
-		return "", fmt.Errorf("ファイルパスのシンボリックリンク解決に失敗しました (%s): %w", trimmed, eErr)
+		return "", fmt.Errorf("failed to resolve symlinks for file path (%s): %w", trimmed, eErr)
 	}
 
 	if dErr := verifyNoDanglingSymlinkEscape(absBase, evalBase, absCandidate, trimmed); dErr != nil {
@@ -2058,7 +2058,7 @@ func newRedirectController(
 
 func (rc *redirectController) prepareHop(nextReq, prevReq *http.Request, viaCount int) error {
 	if viaCount > rc.maxRedirects {
-		return fmt.Errorf("リダイレクト回数が上限 (%d回) を超えました", rc.maxRedirects)
+		return fmt.Errorf("redirect count exceeded limit (%d)", rc.maxRedirects)
 	}
 
 	nextOrigin := auth.OriginKey(nextReq.URL)
@@ -2078,13 +2078,13 @@ func (rc *redirectController) prepareHop(nextReq, prevReq *http.Request, viaCoun
 		restoredAuth := rc.followAuthHeader && !rc.downgraded && len(rc.initialAuthHeader) > 0
 		strippedHeaders := stripRedirectAuthHeaders(nextReq.Header, rc.appliedAuth, rc.lastAppliedAuth, rc.resolver, !restoredAuth)
 		if len(strippedHeaders) > 0 {
-			rc.addWarning(fmt.Sprintf("クロスオリジンリダイレクトのため機密ヘッダ (%s) を除去しました", strings.Join(strippedHeaders, ", ")))
+			rc.addWarning(fmt.Sprintf("Stripped sensitive headers (%s) due to cross-origin redirect", strings.Join(strippedHeaders, ", ")))
 		}
 		if restoredAuth {
 			nextReq.Header["Authorization"] = append([]string(nil), rc.initialAuthHeader...)
 		}
 		if stripCrossOriginBody(nextReq) {
-			rc.addWarning("クロスオリジンリダイレクト先へのリクエストボディ・元 HTTP メソッドの転送を保護のため抑止しました")
+			rc.addWarning("Suppressed forwarding request body and original HTTP method on cross-origin redirect for security")
 		}
 	} else if auth.IsRequestBound(rc.effAuth) {
 		if rc.appliedAuth != nil {
@@ -2133,14 +2133,14 @@ func executeWithOriginalMethodRedirects(
 		if len(via) > rc.maxRedirects {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("リダイレクト回数が上限 (%d回) を超えました", rc.maxRedirects)
+			return nil, fmt.Errorf("redirect count exceeded limit (%d)", rc.maxRedirects)
 		}
 
 		locURL, parseErr := curReq.URL.Parse(loc)
 		if parseErr != nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("リダイレクト先 URL の解析に失敗しました: %w", parseErr)
+			return nil, fmt.Errorf("failed to parse redirect target URL: %w", parseErr)
 		}
 
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -2166,7 +2166,7 @@ func executeWithOriginalMethodRedirects(
 
 		nextReq, reqErr := http.NewRequestWithContext(ctx, nextMethod, locURL.String(), nextBody)
 		if reqErr != nil {
-			return nil, fmt.Errorf("リダイレクト先リクエストの生成に失敗しました: %w", reqErr)
+			return nil, fmt.Errorf("failed to build redirect request: %w", reqErr)
 		}
 		if !isCrossOriginHop && len(bodyBytes) > 0 {
 			nextReq.ContentLength = int64(len(bodyBytes))
@@ -2191,7 +2191,7 @@ func executeWithOriginalMethodRedirects(
 			}
 		}
 		if blockedCrossOriginBody {
-			rc.addWarning("クロスオリジンリダイレクト先へのリクエストボディ・元 HTTP メソッドの転送を保護のため抑止しました")
+			rc.addWarning("Suppressed forwarding request body and original HTTP method on cross-origin redirect for security")
 		}
 		if !isCrossOriginHop && initialReq.Host != "" && locURL.Host == initialReq.URL.Host {
 			nextReq.Host = initialReq.Host
@@ -2406,19 +2406,19 @@ func resignRedirectRequest(
 	if nextReq.GetBody != nil {
 		rc, err := nextReq.GetBody()
 		if err != nil {
-			return fmt.Errorf("リダイレクト時のリクエストボディ取得に失敗しました: %w", err)
+			return fmt.Errorf("failed to obtain request body during redirect: %w", err)
 		}
 		hopBody, err = io.ReadAll(rc)
 		_ = rc.Close()
 		if err != nil {
-			return fmt.Errorf("リダイレクト時のリクエストボディ読み取りに失敗しました: %w", err)
+			return fmt.Errorf("failed to read request body during redirect: %w", err)
 		}
 	} else if nextReq.Body != nil {
 		var err error
 		hopBody, err = io.ReadAll(nextReq.Body)
 		_ = nextReq.Body.Close()
 		if err != nil {
-			return fmt.Errorf("リダイレクト時のリクエストボディ読み取りに失敗しました: %w", err)
+			return fmt.Errorf("failed to read request body during redirect: %w", err)
 		}
 		nextReq.Body = io.NopCloser(bytes.NewReader(hopBody))
 		nextReq.GetBody = func() (io.ReadCloser, error) {

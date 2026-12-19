@@ -145,7 +145,7 @@ function M.run(on_done)
   local bufnr = vim.api.nvim_get_current_buf()
   local req_idx, ts_err = treesitter.get_request_index(bufnr)
   if req_idx == nil then
-    vim.notify(ts_err or "対象リクエストを特定できませんでした", vim.log.levels.WARN)
+    vim.notify(ts_err or "Could not identify target request", vim.log.levels.WARN)
     if on_done then
       on_done(nil, ts_err)
     end
@@ -303,13 +303,13 @@ function M.run(on_done)
     cli.run_async(run_args, toml_text, function(stdout, err)
       if seq ~= M._run_seq then
         if on_done then
-          on_done(nil, "後続のリクエストにより上書きされました")
+          on_done(nil, "Superseded by a newer request")
         end
         return
       end
 
       if err or not stdout then
-        local msg = "HTTP リクエストの実行に失敗しました: " .. (err or "unknown error")
+        local msg = "Failed to execute HTTP request: " .. (err or "unknown error")
         vim.notify(msg, vim.log.levels.ERROR)
         if on_done then
           on_done(nil, msg)
@@ -319,7 +319,7 @@ function M.run(on_done)
 
       local ok, data = pcall(vim.json.decode, stdout)
       if not ok or type(data) ~= "table" then
-        local msg = "CLI レスポンスの JSON パースに失敗しました"
+        local msg = "Failed to parse CLI response JSON"
         vim.notify(msg, vim.log.levels.ERROR)
         if on_done then
           on_done(nil, msg)
@@ -372,20 +372,20 @@ function M.run(on_done)
   end
 
   local choices = {
-    { id = "allow_session", label = "スクリプト実行を許可（このセッション中は記憶）" },
-    { id = "allow_once", label = "今回のみスクリプト実行を許可" },
-    { id = "deny_once", label = "スクリプトを無効にして実行" },
-    { id = "deny_session", label = "スクリプトを無効にして実行（このセッション中は記憶）" },
+    { id = "allow_session", label = "Allow scripts (remember for this session)" },
+    { id = "allow_once", label = "Allow scripts once" },
+    { id = "deny_once", label = "Run with scripts disabled" },
+    { id = "deny_session", label = "Run with scripts disabled (remember for this session)" },
   }
   vim.ui.select(choices, {
-    prompt = "このコレクションには prerequest/test スクリプトが含まれています。実行を許可しますか？",
+    prompt = "This collection contains prerequest/test scripts. Allow execution?",
     format_item = function(item)
       return item.label
     end,
   }, function(choice)
     if not choice then
       if on_done then
-        on_done(nil, "キャンセルされました")
+        on_done(nil, "Cancelled")
       end
       return
     end
@@ -401,7 +401,7 @@ function M.run(on_done)
       execute_run(true)
     else
       if on_done then
-        on_done(nil, "キャンセルされました")
+        on_done(nil, "Cancelled")
       end
     end
   end)

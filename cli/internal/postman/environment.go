@@ -59,7 +59,7 @@ func LoadEnvironment(path string) (*Environment, error) {
 		if _, statErr := os.Stat(localPath); statErr == nil {
 			localEnv, err := loadEnvSingle(localPath)
 			if err != nil {
-				return nil, fmt.Errorf("ローカル環境ファイル (%s) の読み込みに失敗しました: %w", localPath, err)
+				return nil, fmt.Errorf("failed to read local environment file (%s): %w", localPath, err)
 			}
 			env = mergeEnvironmentOverride(env, localEnv)
 		}
@@ -78,7 +78,7 @@ func LoadGlobals(path string) (*Environment, error) {
 		if _, statErr := os.Stat(localPath); statErr == nil {
 			localGlobals, err := loadEnvSingle(localPath)
 			if err != nil {
-				return nil, fmt.Errorf("ローカルグローバル変数ファイル (%s) の読み込みに失敗しました: %w", localPath, err)
+				return nil, fmt.Errorf("failed to read local globals file (%s): %w", localPath, err)
 			}
 			globals = mergeEnvironmentOverride(globals, localGlobals)
 		}
@@ -101,11 +101,11 @@ func LocalOverridePath(envPath string) string {
 func loadEnvSingle(path string) (*Environment, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("環境ファイルの読み込みに失敗しました (%s): %w", path, err)
+		return nil, fmt.Errorf("failed to read environment file (%s): %w", path, err)
 	}
 	var raw rawEnvFile
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("環境ファイルの JSON パースに失敗しました (%s): %w", path, err)
+		return nil, fmt.Errorf("failed to parse environment file JSON (%s): %w", path, err)
 	}
 
 	id := raw.ID
@@ -279,10 +279,10 @@ func SaveLocalOverride(basePath string, updates map[string]*string) error {
 		var rootObj map[string]any
 		if data, err := os.ReadFile(localPath); err == nil {
 			if err := json.Unmarshal(data, &rootObj); err != nil {
-				return fmt.Errorf("ローカル環境ファイルの JSON パースに失敗しました (%s): %w", localPath, err)
+				return fmt.Errorf("failed to parse local environment file JSON (%s): %w", localPath, err)
 			}
 		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("ローカル環境ファイルの読み込みに失敗しました (%s): %w", localPath, err)
+			return fmt.Errorf("failed to read local environment file (%s): %w", localPath, err)
 		}
 
 		if rootObj == nil {
@@ -396,7 +396,7 @@ func SaveLocalOverride(basePath string, updates map[string]*string) error {
 
 		payload, err := json.MarshalIndent(rootObj, "", "  ")
 		if err != nil {
-			return fmt.Errorf("ローカル環境ファイルの JSON シリアライズに失敗しました: %w", err)
+			return fmt.Errorf("failed to serialize local environment file JSON: %w", err)
 		}
 		payload = append(payload, '\n')
 

@@ -18,7 +18,7 @@ type ParseError struct {
 }
 
 func (e *ParseError) Error() string {
-	return fmt.Sprintf("TOML の解析に失敗しました: %v", e.Err)
+	return fmt.Sprintf("failed to parse TOML: %v", e.Err)
 }
 
 func (e *ParseError) Unwrap() error {
@@ -100,7 +100,7 @@ func ParseTOML(text string) (*Document, error) {
 				Err:     err,
 			}
 		}
-		return nil, fmt.Errorf("TOML の解析に失敗しました: %w", err)
+		return nil, fmt.Errorf("failed to parse TOML: %w", err)
 	}
 
 	disabledMap := scanDisabledComments(text)
@@ -128,7 +128,7 @@ func ParseTOML(text string) (*Document, error) {
 
 	for i, rf := range raw.Folder {
 		if strings.TrimSpace(rf.Path) == "" {
-			return nil, fmt.Errorf("[[folder]] #%d: path は必須です", i+1)
+			return nil, fmt.Errorf("[[folder]] #%d: path is required", i+1)
 		}
 		fPPB, err := parseProtocolProfileBehaviorStrict(
 			rf.ProtocolProfileBehaviorCamel,
@@ -152,7 +152,7 @@ func ParseTOML(text string) (*Document, error) {
 
 	for i, rr := range raw.Request {
 		if strings.TrimSpace(rr.URL) == "" {
-			return nil, fmt.Errorf("[[request]] #%d: url は必須です", i+1)
+			return nil, fmt.Errorf("[[request]] #%d: url is required", i+1)
 		}
 		method := strings.ToUpper(strings.TrimSpace(rr.Method))
 		if method == "" {
@@ -220,11 +220,11 @@ func parseRequestBody(reqIdx int, bodyType string, rawBody any, disabledFields [
 
 	case map[string]any:
 		if bodyType != "" {
-			return nil, false, fmt.Errorf("[[request]] #%d: 簡潔記法 (body_type) と [request.body] サブテーブルは同時に指定できません", reqIdx+1)
+			return nil, false, fmt.Errorf("[[request]] #%d: shorthand body_type and [request.body] subtable cannot be specified together", reqIdx+1)
 		}
 		mode := strings.ToLower(strings.TrimSpace(postman.ExtractString(bv["mode"])))
 		if mode == "" {
-			return nil, false, fmt.Errorf("[[request]] #%d: [request.body] には mode が必須です", reqIdx+1)
+			return nil, false, fmt.Errorf("[[request]] #%d: mode is required in [request.body]", reqIdx+1)
 		}
 		b := &Body{Mode: mode}
 		switch mode {
@@ -255,12 +255,12 @@ func parseRequestBody(reqIdx int, bodyType string, rawBody any, disabledFields [
 		case "file":
 			b.Src = postman.ExtractString(bv["src"])
 		default:
-			return nil, false, fmt.Errorf("[[request]] #%d: 未対応の body.mode です: %q", reqIdx+1, mode)
+			return nil, false, fmt.Errorf("[[request]] #%d: unsupported body.mode: %q", reqIdx+1, mode)
 		}
 		return b, true, nil
 
 	default:
-		return nil, false, fmt.Errorf("[[request]] #%d: body の型が不正です", reqIdx+1)
+		return nil, false, fmt.Errorf("[[request]] #%d: invalid body type", reqIdx+1)
 	}
 }
 
@@ -344,7 +344,7 @@ func parseProtocolProfileBehavior(layers []map[string]any, section string, stric
 				b, ok := toBoolValue(v)
 				if !ok {
 					if strict {
-						return nil, fmt.Errorf("%s: %s は真偽値 (bool) である必要があります", section, k)
+						return nil, fmt.Errorf("%s: %s must be a boolean (bool)", section, k)
 					}
 					continue
 				}
@@ -353,7 +353,7 @@ func parseProtocolProfileBehavior(layers []map[string]any, section string, stric
 				n, ok := toIntValue(v)
 				if !ok || (strict && n < 0) {
 					if strict {
-						return nil, fmt.Errorf("%s: %s は 0 以上の整数である必要があります", section, k)
+						return nil, fmt.Errorf("%s: %s must be a non-negative integer", section, k)
 					}
 					continue
 				}
@@ -362,7 +362,7 @@ func parseProtocolProfileBehavior(layers []map[string]any, section string, stric
 				b, ok := toBoolValue(v)
 				if !ok {
 					if strict {
-						return nil, fmt.Errorf("%s: %s は真偽値 (bool) である必要があります", section, k)
+						return nil, fmt.Errorf("%s: %s must be a boolean (bool)", section, k)
 					}
 					continue
 				}
@@ -371,7 +371,7 @@ func parseProtocolProfileBehavior(layers []map[string]any, section string, stric
 				b, ok := toBoolValue(v)
 				if !ok {
 					if strict {
-						return nil, fmt.Errorf("%s: %s は真偽値 (bool) である必要があります", section, k)
+						return nil, fmt.Errorf("%s: %s must be a boolean (bool)", section, k)
 					}
 					continue
 				}
@@ -380,7 +380,7 @@ func parseProtocolProfileBehavior(layers []map[string]any, section string, stric
 				b, ok := toBoolValue(v)
 				if !ok {
 					if strict {
-						return nil, fmt.Errorf("%s: %s は真偽値 (bool) である必要があります", section, k)
+						return nil, fmt.Errorf("%s: %s must be a boolean (bool)", section, k)
 					}
 					continue
 				}
@@ -389,7 +389,7 @@ func parseProtocolProfileBehavior(layers []map[string]any, section string, stric
 				b, ok := toBoolValue(v)
 				if !ok {
 					if strict {
-						return nil, fmt.Errorf("%s: %s は真偽値 (bool) である必要があります", section, k)
+						return nil, fmt.Errorf("%s: %s must be a boolean (bool)", section, k)
 					}
 					continue
 				}
@@ -398,7 +398,7 @@ func parseProtocolProfileBehavior(layers []map[string]any, section string, stric
 				dm, ok := v.(map[string]any)
 				if !ok {
 					if strict {
-						return nil, fmt.Errorf("%s: %s はテーブル (key = bool) である必要があります", section, k)
+						return nil, fmt.Errorf("%s: %s must be a table (key = bool)", section, k)
 					}
 					continue
 				}
@@ -411,7 +411,7 @@ func parseProtocolProfileBehavior(layers []map[string]any, section string, stric
 						b, ok := toBoolValue(hv)
 						if !ok {
 							if strict {
-								return nil, fmt.Errorf("%s: %s.%s は真偽値 (bool) である必要があります", section, k, hk)
+								return nil, fmt.Errorf("%s: %s.%s must be a boolean (bool)", section, k, hk)
 							}
 							continue
 						}

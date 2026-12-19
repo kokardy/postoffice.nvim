@@ -401,7 +401,7 @@ func (m *resolverMachine) expandRecursiveModel(input string, depth int, stack ma
 		}
 		if entry, ok := entries[name]; ok {
 			if stack[name] {
-				*warnings = append(*warnings, fmt.Sprintf("循環参照の変数があります: {{%s}}", name))
+				*warnings = append(*warnings, fmt.Sprintf("Circular variable reference detected: {{%s}}", name))
 				return match
 			}
 			if entry.secret {
@@ -421,7 +421,7 @@ func (m *resolverMachine) expandRecursiveModel(input string, depth int, stack ma
 			}
 			return expanded
 		}
-		*warnings = append(*warnings, fmt.Sprintf("未定義の変数があります: {{%s}}", name))
+		*warnings = append(*warnings, fmt.Sprintf("Undefined variable: {{%s}}", name))
 		return match
 	})
 	return out, usedSecret

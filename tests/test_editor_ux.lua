@@ -324,9 +324,9 @@ return h.suite("editor_ux", function(ctx)
       table.insert(messages, d.message)
     end
     local joined = table.concat(messages, "\n")
-    assert.contains("無効化されている変数です: {{disabled_col_var}}", joined)
-    assert.contains("無効化されている変数です: {{disabled_env_var}}", joined)
-    assert.contains("未定義の変数です: {{missing_until_env_b}}", joined)
+    assert.contains("Disabled variable: {{disabled_col_var}}", joined)
+    assert.contains("Disabled variable: {{disabled_env_var}}", joined)
+    assert.contains("Undefined variable: {{missing_until_env_b}}", joined)
     assert.is_nil(joined:find("ignored_comment_var", 1, true))
     assert.is_nil(joined:find("$timestamp", 1, true))
     assert.is_nil(joined:find("base_url", 1, true))
@@ -335,7 +335,7 @@ return h.suite("editor_ux", function(ctx)
     env.set_active_env(buf, env_b)
     local diags_after = vim.diagnostic.get(buf, { namespace = diagnostics.namespace })
     assert.equals(1, #diags_after)
-    assert.equals("無効化されている変数です: {{disabled_col_var}}", diags_after[1].message)
+    assert.equals("Disabled variable: {{disabled_col_var}}", diags_after[1].message)
 
     -- Disabling diagnostics in config clears diagnostics on refresh
     config.setup({ diagnostics = { enabled = false } })
@@ -609,10 +609,10 @@ EOF
     table.sort(messages)
 
     assert.equals({
-      "未定義の変数です: {{missing_after_hash_in_str}}",
-      "未定義の変数です: {{missing_in_escaped_quote}}",
-      "未定義の変数です: {{missing_in_ml_basic}}",
-      "未定義の変数です: {{missing_in_ml_literal}}",
+      "Undefined variable: {{missing_after_hash_in_str}}",
+      "Undefined variable: {{missing_in_escaped_quote}}",
+      "Undefined variable: {{missing_in_ml_basic}}",
+      "Undefined variable: {{missing_in_ml_literal}}",
     }, messages)
   end)
 

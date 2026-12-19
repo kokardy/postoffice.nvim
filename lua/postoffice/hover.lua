@@ -3,10 +3,10 @@ local vars = require("postoffice.vars")
 local M = {}
 
 local STATUS_LABELS = {
-  defined = "定義済み (defined)",
-  disabled = "無効化 (disabled)",
-  dynamic = "動的変数 (dynamic)",
-  undefined = "未定義 (undefined)",
+  defined = "defined",
+  disabled = "disabled",
+  dynamic = "dynamic",
+  undefined = "undefined",
 }
 
 ---解決済み変数情報をホバー表示用 Markdown 行配列へ整形する。
@@ -30,7 +30,7 @@ function M.format_hover(info)
   if info.secret then
     table.insert(lines, "- **Value**: `********` (secret)")
   elseif info.status == "undefined" then
-    table.insert(lines, "- **Value**: *(未定義)*")
+    table.insert(lines, "- **Value**: *(undefined)*")
   else
     local val = info.display_value ~= nil and tostring(info.display_value) or ""
     table.insert(lines, string.format("- **Value**: `%s`", val))
@@ -50,7 +50,7 @@ function M.show(bufnr)
 
   local found = vars.get_var_under_cursor(target, row, col)
   if not found then
-    vim.notify("カーソル位置に変数がありません ({{var}} の上にカーソルを置いてください)", vim.log.levels.INFO)
+    vim.notify("No variable under cursor (place cursor on {{var}})", vim.log.levels.INFO)
     return nil, nil
   end
 

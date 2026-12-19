@@ -143,12 +143,12 @@ func (c *challengeRoundTripper) roundTripDigest(req *http.Request) (*http.Respon
 	if qop == "auth-int" && req.GetBody != nil {
 		rc, bErr := req.GetBody()
 		if bErr != nil {
-			return nil, fmt.Errorf("digest: リクエストボディの再読み込みに失敗しました: %w", bErr)
+			return nil, fmt.Errorf("digest: failed to reload request body: %w", bErr)
 		}
 		bodyBytes, bErr = io.ReadAll(rc)
 		_ = rc.Close()
 		if bErr != nil {
-			return nil, fmt.Errorf("digest: リクエストボディの読み取りに失敗しました: %w", bErr)
+			return nil, fmt.Errorf("digest: failed to read request body: %w", bErr)
 		}
 	}
 
@@ -242,7 +242,7 @@ func ensureRewindableBody(req *http.Request) error {
 	bodyBytes, err := io.ReadAll(req.Body)
 	_ = req.Body.Close()
 	if err != nil {
-		return fmt.Errorf("リクエストボディの読み取りに失敗しました: %w", err)
+		return fmt.Errorf("failed to read request body: %w", err)
 	}
 	req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	req.ContentLength = int64(len(bodyBytes))
@@ -257,7 +257,7 @@ func cloneRequestWithBody(req *http.Request) (*http.Request, error) {
 	if req.GetBody != nil {
 		body, err := req.GetBody()
 		if err != nil {
-			return nil, fmt.Errorf("リクエストボディの再取得に失敗しました: %w", err)
+			return nil, fmt.Errorf("failed to re-obtain request body: %w", err)
 		}
 		cloned.Body = body
 	}
@@ -276,7 +276,7 @@ func resolveDigestAlgorithm(serverAlg, configuredAlg string) (string, error) {
 	cfgTrim := strings.TrimSpace(configuredAlg)
 	cfgUpper := strings.ToUpper(cfgTrim)
 	if cfgUpper != "" && !isSupportedDigestAlgorithm(cfgUpper) {
-		return "", fmt.Errorf("digest: 未対応の algorithm です: %q", cfgTrim)
+		return "", fmt.Errorf("digest: unsupported algorithm: %q", cfgTrim)
 	}
 
 	srvTrim := strings.TrimSpace(serverAlg)
@@ -284,18 +284,18 @@ func resolveDigestAlgorithm(serverAlg, configuredAlg string) (string, error) {
 	if srvUpper == "" {
 		// RFC 7616 Section 3.3 に従い、algorithm 省略時は暗黙の MD5 として扱う
 		if strings.HasPrefix(cfgUpper, "SHA-256") || strings.HasSuffix(cfgUpper, "-SESS") {
-			return "", fmt.Errorf("digest: 設定されたアルゴリズム (%s) に対してサーバーが algorithm を省略したためダウングレードとして拒否しました", cfgUpper)
+			return "", fmt.Errorf("digest: server omitted algorithm for configured algorithm (%s); rejected as downgrade", cfgUpper)
 		}
 		return cfgTrim, nil
 	}
 	if !isSupportedDigestAlgorithm(srvUpper) {
-		return "", fmt.Errorf("digest: サーバーが未対応の algorithm を提示しました: %q", srvTrim)
+		return "", fmt.Errorf("digest: server offered unsupported algorithm: %q", srvTrim)
 	}
 	if strings.HasPrefix(cfgUpper, "SHA-256") && strings.HasPrefix(srvUpper, "MD5") {
-		return "", fmt.Errorf("digest: 設定されたアルゴリズム (%s) から弱いアルゴリズム (%s) へのダウングレードを拒否しました", cfgUpper, srvUpper)
+		return "", fmt.Errorf("digest: rejected downgrade from configured algorithm (%s) to weaker algorithm (%s)", cfgUpper, srvUpper)
 	}
 	if strings.HasSuffix(cfgUpper, "-SESS") && !strings.HasSuffix(srvUpper, "-SESS") {
-		return "", fmt.Errorf("digest: 設定されたアルゴリズム (%s) から非セッションアルゴリズム (%s) へのダウングレードを拒否しました", cfgUpper, srvUpper)
+		return "", fmt.Errorf("digest: rejected downgrade from configured algorithm (%s) to non-session algorithm (%s)", cfgUpper, srvUpper)
 	}
 	return srvTrim, nil
 }
@@ -347,7 +347,7 @@ func selectDigestChallenge(challenges []map[string]string, cfgAlg, cfgQop string
 
 	if bestCh == nil {
 		if firstErr == nil {
-			firstErr = fmt.Errorf("digest: 有効な認証チャレンジが見つかりませんでした")
+			firstErr = fmt.Errorf("digest: no valid authentication challenge found")
 		}
 		return nil, "", "", firstErr
 	}
@@ -361,7 +361,7 @@ func chooseDigestQop(serverQop, preferredQop string) (string, error) {
 	}
 	offered := parseAllowedDigestQops(trimmed)
 	if len(offered) == 0 {
-		return "", fmt.Errorf("digest: サーバーが未対応の qop を提示しました: %q", trimmed)
+		return "", fmt.Errorf("digest: server offered unsupported qop: %q", trimmed)
 	}
 	pref := strings.ToLower(strings.TrimSpace(preferredQop))
 	if pref != "" {

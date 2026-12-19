@@ -41,7 +41,7 @@ func applyHawk(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, err
 		return nil, nil
 	}
 	if authID == "" || authKey == "" {
-		return nil, fmt.Errorf("hawk: authId と authKey は両方指定してください")
+		return nil, fmt.Errorf("hawk: both authId and authKey are required")
 	}
 
 	alg := strings.ToLower(strings.TrimSpace(algorithm))
@@ -55,7 +55,7 @@ func applyHawk(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, err
 	case "sha1":
 		newHash = sha1.New
 	default:
-		return nil, fmt.Errorf("hawk: 未対応の algorithm です: %s", algorithm)
+		return nil, fmt.Errorf("hawk: unsupported algorithm: %s", algorithm)
 	}
 
 	addSecret(r, authKey)
@@ -83,7 +83,7 @@ func applyHawk(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, err
 
 	u, err := url.Parse(ctx.URL)
 	if err != nil {
-		return nil, fmt.Errorf("hawk: URL のパースに失敗しました: %w", err)
+		return nil, fmt.Errorf("hawk: failed to parse URL: %w", err)
 	}
 	resource := u.RequestURI()
 	if resource == "" {

@@ -33,7 +33,7 @@ function M.open(path)
   if not target or target == "" then
     local current_name = vim.api.nvim_buf_get_name(0)
     if current_name == "" then
-      vim.notify("開く collection.json のパスを指定してください", vim.log.levels.WARN)
+      vim.notify("Please specify the path to collection.json to open", vim.log.levels.WARN)
       return
     end
     if vim.startswith(current_name, URI_PREFIX) then
@@ -41,14 +41,14 @@ function M.open(path)
     elseif vim.endswith(current_name:lower(), ".json") then
       target = current_name
     else
-      vim.notify("現在のバッファは JSON ファイルではありません。パスを指定してください", vim.log.levels.WARN)
+      vim.notify("Current buffer is not a JSON file. Please specify a path", vim.log.levels.WARN)
       return
     end
   end
 
   local abs_path = vim.fn.fnamemodify(target, ":p")
   if not uv.fs_stat(abs_path) then
-    vim.notify("ファイルが見つかりません: " .. abs_path, vim.log.levels.ERROR)
+    vim.notify("File not found: " .. abs_path, vim.log.levels.ERROR)
     return
   end
 
@@ -65,7 +65,7 @@ function M.on_buf_read(bufnr, uri)
   local path = M.uri_to_path(uri)
   local stdout, err = cli.run_sync({ "convert", "json-to-toml", "--source", path })
   if err or not stdout then
-    vim.notify("collection.json の読み込みに失敗しました: " .. (err or "unknown error"), vim.log.levels.ERROR)
+    vim.notify("Failed to load collection.json: " .. (err or "unknown error"), vim.log.levels.ERROR)
     return
   end
 
@@ -110,22 +110,22 @@ local function resolve_write_target(path)
     if lstat_err_name == "ENOENT" or tostring(lstat_err or ""):match("^ENOENT") then
       return path, default_mode, false, nil
     end
-    return nil, nil, false, "ファイル情報の取得に失敗しました: " .. tostring(lstat_err or path)
+    return nil, nil, false, "Failed to get file info: " .. tostring(lstat_err or path)
   end
   if lstat.type == "link" then
     local real, real_err = uv.fs_realpath(path)
     if not real or real == "" then
-      return nil, nil, false, "シンボリックリンク先を解決できません: " .. tostring(real_err or path)
+      return nil, nil, false, "Failed to resolve symlink target: " .. tostring(real_err or path)
     end
     local st, st_err = uv.fs_lstat(real)
     if not st then
-      return nil, nil, false, "シンボリックリンク先の情報取得に失敗しました: " .. tostring(st_err or real)
+      return nil, nil, false, "Failed to get symlink target info: " .. tostring(st_err or real)
     end
     if st.type ~= "file" then
       return nil,
         nil,
         false,
-        string.format("通常ファイル以外のシンボリックリンク先 (%s) へは保存できません: %s", tostring(st.type), real)
+        string.format("Cannot save to non-regular symlink target (%s): %s", tostring(st.type), real)
     end
     local mode = type(st.mode) == "number" and (st.mode % 512) or default_mode
     return real, mode, true, nil
@@ -134,7 +134,7 @@ local function resolve_write_target(path)
     return nil,
       nil,
       false,
-      string.format("通常ファイル以外の対象 (%s) へは保存できません: %s", tostring(lstat.type), path)
+      string.format("Cannot save to non-regular target (%s): %s", tostring(lstat.type), path)
   end
   local mode = type(lstat.mode) == "number" and (lstat.mode % 512) or default_mode
   return path, mode, true, nil
@@ -178,7 +178,7 @@ local function write_file_atomic(path, content, opts)
     end
   end
   if not fd then
-    return false, last_err or "一時ファイルの作成に失敗しました"
+    return false, last_err or "Failed to create temporary file"
   end
 
   local total = #content
@@ -188,7 +188,7 @@ local function write_file_atomic(path, content, opts)
     if not written or written == 0 then
       pcall(uv.fs_close, fd)
       pcall(uv.fs_unlink, tmp_path)
-      return false, write_err or "一時ファイルへの書き込みに失敗しました"
+      return false, write_err or "Failed to write temporary file"
     end
     offset = offset + written
   end
@@ -231,18 +231,18 @@ function M.on_buf_write(bufnr, uri)
 
   local json_out, err = cli.run_sync({ "convert", "toml-to-json", "--source", path }, toml_text)
   if err or not json_out then
-    vim.notify("collection.json への書き戻しに失敗しました: " .. (err or "unknown error"), vim.log.levels.ERROR)
+    vim.notify("Failed to write back to collection.json: " .. (err or "unknown error"), vim.log.levels.ERROR)
     return
   end
 
   local ok, write_err = write_file_atomic(path, json_out)
   if not ok then
-    vim.notify("ファイルの保存に失敗しました: " .. (write_err or "unknown error"), vim.log.levels.ERROR)
+    vim.notify("Failed to save file: " .. (write_err or "unknown error"), vim.log.levels.ERROR)
     return
   end
 
   vim.bo[bufnr].modified = false
-  vim.notify("collection.json を保存しました: " .. vim.fn.fnamemodify(path, ":."), vim.log.levels.INFO)
+  vim.notify("Saved collection.json: " .. vim.fn.fnamemodify(path, ":."), vim.log.levels.INFO)
 end
 
 return M

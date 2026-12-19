@@ -326,7 +326,7 @@ func TestReadResponseBodyStreamLimitsAndGzipBomb(t *testing.T) {
 		responseBodyWriteOptions{Dir: outDir},
 		now,
 	)
-	if err == nil || !strings.Contains(err.Error(), "最大サイズ上限") {
+	if err == nil || !strings.Contains(err.Error(), "maximum size limit") {
 		t.Fatalf("expected max response size error, got: %v", err)
 	}
 	entries, readErr := os.ReadDir(outDir)
@@ -350,7 +350,7 @@ func TestReadResponseBodyStreamLimitsAndGzipBomb(t *testing.T) {
 		responseBodyWriteOptions{Dir: outDir},
 		now,
 	)
-	if err == nil || !strings.Contains(err.Error(), "最大サイズ上限") {
+	if err == nil || !strings.Contains(err.Error(), "maximum size limit") {
 		t.Fatalf("expected max response size error even with max_inline_bytes=-1, got: %v", err)
 	}
 
@@ -376,7 +376,7 @@ func TestReadResponseBodyStreamLimitsAndGzipBomb(t *testing.T) {
 		MaxResponseBodyBytes: 32 * 1024,
 		ResponseBodyDir:      bombDir,
 	})
-	if execErr == nil || !strings.Contains(execErr.Error(), "最大サイズ上限") {
+	if execErr == nil || !strings.Contains(execErr.Error(), "maximum size limit") {
 		t.Fatalf("expected gzip bomb blocked by max response size limit, got: %v", execErr)
 	}
 	bombEntries, err := os.ReadDir(bombDir)

@@ -23,7 +23,7 @@ func readStdinLimited(r io.Reader, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("標準入力が最大サイズ上限 (%d bytes) を超えました", limit)
+		return nil, fmt.Errorf("stdin exceeded maximum size limit (%d bytes)", limit)
 	}
 	return data, nil
 }
@@ -45,7 +45,7 @@ type lineError interface {
 
 func main() {
 	if len(os.Args) < 2 {
-		exitErr("INVALID_ARGS", "サブコマンドを指定してください (convert, run, curl, responses)", 1)
+		exitErr("INVALID_ARGS", "subcommand is required (convert, run, curl, responses)", 1)
 	}
 
 	sub := os.Args[1]
@@ -61,13 +61,13 @@ func main() {
 	case "responses":
 		runResponses(args)
 	default:
-		exitErr("UNKNOWN_COMMAND", fmt.Sprintf("未知のサブコマンドです: %s", sub), 1)
+		exitErr("UNKNOWN_COMMAND", fmt.Sprintf("unknown subcommand: %s", sub), 1)
 	}
 }
 
 func runConvert(args []string) {
 	if len(args) < 1 {
-		exitErr("INVALID_ARGS", "convert のサブコマンド (json-to-toml | toml-to-json) を指定してください", 1)
+		exitErr("INVALID_ARGS", "convert subcommand is required (json-to-toml | toml-to-json)", 1)
 	}
 	mode := args[0]
 	fs := flag.NewFlagSet("convert "+mode, flag.ContinueOnError)
@@ -77,7 +77,7 @@ func runConvert(args []string) {
 		exitErr("INVALID_ARGS", err.Error(), 1)
 	}
 	if *source == "" {
-		exitErr("INVALID_ARGS", "--source は必須です", 1)
+		exitErr("INVALID_ARGS", "--source is required", 1)
 	}
 
 	switch mode {
@@ -98,7 +98,7 @@ func runConvert(args []string) {
 		}
 		os.Stdout.Write(out)
 	default:
-		exitErr("UNKNOWN_COMMAND", fmt.Sprintf("未知の convert モードです: %s", mode), 1)
+		exitErr("UNKNOWN_COMMAND", fmt.Sprintf("unknown convert mode: %s", mode), 1)
 	}
 }
 
@@ -128,7 +128,7 @@ func runExec(args []string) {
 		exitErr("INVALID_ARGS", err.Error(), 1)
 	}
 	if *index < 0 {
-		exitErr("INVALID_ARGS", "--index は 0 以上を指定してください", 1)
+		exitErr("INVALID_ARGS", "--index must be >= 0", 1)
 	}
 
 	stdinBytes, err := readStdinLimited(os.Stdin, maxStdinBytes)
@@ -219,7 +219,7 @@ func runCurl(args []string) {
 		exitErr("INVALID_ARGS", err.Error(), 1)
 	}
 	if *index < 0 {
-		exitErr("INVALID_ARGS", "--index は 0 以上を指定してください", 1)
+		exitErr("INVALID_ARGS", "--index must be >= 0", 1)
 	}
 
 	stdinBytes, err := readStdinLimited(os.Stdin, maxStdinBytes)
@@ -249,11 +249,11 @@ func runCurl(args []string) {
 
 func runResponses(args []string) {
 	if len(args) < 1 {
-		exitErr("INVALID_ARGS", "responses のサブコマンド (list | save) を指定してください", 1)
+		exitErr("INVALID_ARGS", "responses subcommand is required (list | save)", 1)
 	}
 	mode := args[0]
 	if mode != "list" && mode != "save" {
-		exitErr("UNKNOWN_COMMAND", fmt.Sprintf("未知の responses モードです: %s", mode), 1)
+		exitErr("UNKNOWN_COMMAND", fmt.Sprintf("unknown responses mode: %s", mode), 1)
 	}
 	fs := flag.NewFlagSet("responses "+mode, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -269,10 +269,10 @@ func runResponses(args []string) {
 		exitErr("INVALID_ARGS", err.Error(), 1)
 	}
 	if *source == "" {
-		exitErr("INVALID_ARGS", "--source は必須です", 1)
+		exitErr("INVALID_ARGS", "--source is required", 1)
 	}
 	if *id == "" && *index < 0 {
-		exitErr("INVALID_ARGS", "--id または 0 以上の --index を指定してください", 1)
+		exitErr("INVALID_ARGS", "--id or --index >= 0 is required", 1)
 	}
 
 	switch mode {
@@ -293,9 +293,9 @@ func runResponses(args []string) {
 		}
 		var input *savedresp.SaveInput
 		if err := json.Unmarshal(stdinBytes, &input); err != nil || input == nil {
-			msg := "保存データの JSON パースに失敗しました: null または不正な JSON オブジェクトです"
+			msg := "failed to parse save payload JSON: null or invalid JSON object"
 			if err != nil {
-				msg = fmt.Sprintf("保存データの JSON パースに失敗しました: %v", err)
+				msg = fmt.Sprintf("failed to parse save payload JSON: %v", err)
 			}
 			exitErr("INVALID_ARGS", msg, 1)
 		}
