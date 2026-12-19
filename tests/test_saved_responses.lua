@@ -185,7 +185,7 @@ EOF
     }, col_path)
     saved_responses.browse(col_buf)
     assert.equals(2, #notifications)
-    assert.contains("保存済みレスポンスがありません", notifications[2].msg)
+    assert.contains("No saved responses for this request", notifications[2].msg)
   end)
 
   ctx.it("save_latest handles missing data, non-collection buffer, and saves with vim.ui.input + keymap", function()
@@ -198,7 +198,7 @@ EOF
     local plain_buf = make_buf({ "[[request]]", 'url = "https://example.com"' }, nil)
     saved_responses.save_latest(plain_buf, "test")
     assert.equals(1, #notifications)
-    assert.contains("保存できるレスポンスがまだありません", notifications[1].msg)
+    assert.contains("No response available to save yet", notifications[1].msg)
 
     -- latest response exists, but non-collection buffer & no last context
     local resp_data = {
@@ -274,7 +274,7 @@ printf '{"id":"saved-1","name":"My Snapshot"}\n'
     local decoded = vim.json.decode(recorded_stdin)
     assert.equals(201, decoded.status_code)
     assert.equals('{"id":1}', decoded.body)
-    assert.contains("レスポンスを保存しました: My Snapshot", notifications[#notifications].msg)
+    assert.contains("Saved response: My Snapshot", notifications[#notifications].msg)
   end)
 
   ctx.it("registers PostofficeSavedResponses and PostofficeSaveResponse user commands", function()
@@ -365,7 +365,7 @@ printf '{"id":"saved-1","name":"My Snapshot"}\n'
     assert.equals(col2, saved_responses._last_context.source_path)
     assert.equals("r2", saved_responses._last_context.req_id)
     assert.is_nil(results[1].data)
-    assert.contains("上書き", results[1].err)
+    assert.contains("Superseded", results[1].err)
   end)
 
   ctx.it("save_latest uses snapshotted _last_context and payload across buffer moves and vim.ui.input mutation", function()
@@ -451,7 +451,7 @@ printf '{"id":"saved-1","name":"My Snapshot"}\n'
     }, col_path)
 
     cli.run_sync = function()
-      return '{"id":"saved-1","warnings":["機密ヘッダ (Authorization) を自動マスクして保存しました"]}', nil
+      return '{"id":"saved-1","warnings":["Automatically masked sensitive headers (Authorization) before saving."]}', nil
     end
 
     response.show({
@@ -471,7 +471,7 @@ printf '{"id":"saved-1","name":"My Snapshot"}\n'
     cli.run_sync = orig_run_sync
 
     assert.is_true(#notifications >= 2)
-    assert.contains("レスポンスを保存しました: WarnCase", notifications[1].msg)
+    assert.contains("Saved response: WarnCase", notifications[1].msg)
     assert.equals(vim.log.levels.INFO, notifications[1].level)
     assert.contains("Authorization", notifications[2].msg)
     assert.equals(vim.log.levels.WARN, notifications[2].level)

@@ -214,7 +214,7 @@ func TOMLToJSON(tomlText string, sourcePath string) ([]byte, error) {
 	merged := MergeDocumentIntoCollection(doc, baseRaw)
 	out, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
-		return nil, fmt.Errorf("JSON シリアライズに失敗しました: %w", err)
+		return nil, fmt.Errorf("failed to serialize JSON: %w", err)
 	}
 	return append(out, '\n'), nil
 }

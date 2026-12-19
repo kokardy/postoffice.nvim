@@ -54,14 +54,14 @@ func LoadCollectionState(stateDir, key string) (map[string]StateEntry, error) {
 		if os.IsNotExist(err) {
 			return map[string]StateEntry{}, nil
 		}
-		return nil, fmt.Errorf("コレクション状態ファイルの読み込みに失敗しました (%s): %w", path, err)
+		return nil, fmt.Errorf("failed to read collection state file (%s): %w", path, err)
 	}
 	if len(data) == 0 {
 		return map[string]StateEntry{}, nil
 	}
 	var state map[string]StateEntry
 	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, fmt.Errorf("コレクション状態ファイルの JSON パースに失敗しました (%s): %w", path, err)
+		return nil, fmt.Errorf("failed to parse collection state file JSON (%s): %w", path, err)
 	}
 	if state == nil {
 		state = map[string]StateEntry{}
@@ -89,7 +89,7 @@ func SaveCollectionState(stateDir, key string, updates map[string]*string) error
 		}
 		payload, err := json.MarshalIndent(state, "", "  ")
 		if err != nil {
-			return fmt.Errorf("コレクション状態ファイルの JSON シリアライズに失敗しました: %w", err)
+			return fmt.Errorf("failed to serialize collection state file JSON: %w", err)
 		}
 		payload = append(payload, '\n')
 		return writeFileAtomicWithDirPerm(targetPath, payload, 0o600, 0o700)

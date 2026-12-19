@@ -152,7 +152,7 @@ return h.suite("response", function(ctx)
     assert.equals("text", vim.bo[bufnr].filetype)
     assert.equals({
       "[Binary response: image/png (512 bytes)]",
-      "バイナリレスポンスのためテキスト表示を省略しました。",
+      "Binary response omitted from text preview.",
     }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
 
     local winbar = vim.wo[win].winbar
@@ -187,13 +187,13 @@ return h.suite("response", function(ctx)
     response.toggle()
     assert.is_nil(get_response_win())
     assert.is_true(#notifications > 0)
-    assert.contains("表示できるレスポンス履歴がまだありません", notifications[#notifications].msg)
+    assert.contains("No response history available yet", notifications[#notifications].msg)
 
     -- show_loading renders loading indicator
     response.show_loading()
     local win = get_response_win()
     assert.is_not_nil(win)
-    assert.equals({ "実行中..." }, vim.api.nvim_buf_get_lines(response._bufnr, 0, -1, false))
+    assert.equals({ "Running..." }, vim.api.nvim_buf_get_lines(response._bufnr, 0, -1, false))
     assert.contains("Postoffice: Running...", vim.wo[win].winbar)
 
     -- show, close, toggle reopen, toggle close
@@ -321,8 +321,8 @@ return h.suite("response", function(ctx)
     assert.equals("text", vim.bo[bufnr].filetype)
     assert.equals({
       "[Large response: application/json (512.0 KB)]",
-      "レスポンスサイズがインライン表示上限を超えたためファイルに書き出しました。",
-      "ファイルパス (パス上で gf して開けます):",
+      "Response exceeded inline display limit and was written to file.",
+      "File path (press gf on the path to open):",
       "/tmp/postoffice/20261206-190512_GET_list-users.json",
     }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
 
@@ -341,8 +341,8 @@ return h.suite("response", function(ctx)
     assert.equals("text", vim.bo[bufnr].filetype)
     assert.equals({
       "[Binary response: image/png (1.0 KB)]",
-      "バイナリレスポンスのためファイルに書き出しました。",
-      "ファイルパス (パス上で gf して開けます):",
+      "Binary response written to file.",
+      "File path (press gf on the path to open):",
       "/tmp/postoffice/20261206-190512_GET_avatar.png",
     }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
   end)

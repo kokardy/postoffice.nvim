@@ -93,7 +93,7 @@ func applyDigest(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, e
 // BuildDigestAuthorization は Digest 認証パラメータから Authorization ヘッダ値と response ダイジェストを生成する。
 func BuildDigestAuthorization(p DigestParams) (string, string, error) {
 	if p.Nonce == "" {
-		return "", "", fmt.Errorf("digest: nonce は必須です")
+		return "", "", fmt.Errorf("digest: nonce is required")
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(p.Method))
@@ -111,7 +111,7 @@ func BuildDigestAuthorization(p DigestParams) (string, string, error) {
 	}
 	upperAlg := strings.ToUpper(alg)
 	if !isSupportedDigestAlgorithm(upperAlg) {
-		return "", "", fmt.Errorf("digest: 未対応の algorithm です: %q", alg)
+		return "", "", fmt.Errorf("digest: unsupported algorithm: %q", alg)
 	}
 
 	qop, err := selectDigestQop(p.Qop)
@@ -212,7 +212,7 @@ func selectDigestQop(raw string) (string, error) {
 	}
 	options := parseAllowedDigestQops(trimmed)
 	if len(options) == 0 {
-		return "", fmt.Errorf("digest: 未対応の qop です: %q", trimmed)
+		return "", fmt.Errorf("digest: unsupported qop: %q", trimmed)
 	}
 	for _, opt := range options {
 		if opt == "auth" {

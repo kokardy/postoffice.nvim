@@ -98,13 +98,13 @@ return h.suite("health", function(ctx)
   ctx.it("reports error with advice when CLI binary cannot be resolved", function()
     local rec, deps = make_deps({
       resolve_binary = function()
-        return nil, "postoffice CLI バイナリが見つかりません"
+        return nil, "postoffice CLI binary not found"
       end,
     })
     health_mod.check(deps)
 
     assert.equals(1, #rec.error)
-    assert.contains("CLI バイナリが見つかりません", rec.error[1].msg)
+    assert.contains("CLI binary not found", rec.error[1].msg)
     assert.is_not_nil(rec.error[1].advice)
     assert.contains("scripts/install.sh", rec.error[1].advice[1])
   end)

@@ -11,7 +11,7 @@ local M = {}
 function M.copy(bufnr, mask_secrets, on_done)
   local req_idx, ts_err = treesitter.get_request_index(bufnr)
   if req_idx == nil then
-    vim.notify(ts_err or "対象リクエストを特定できませんでした", vim.log.levels.WARN)
+    vim.notify(ts_err or "Could not identify target request", vim.log.levels.WARN)
     if on_done then
       on_done(nil, ts_err)
     end
@@ -68,7 +68,7 @@ function M.copy(bufnr, mask_secrets, on_done)
 
   cli.run_async(args, toml_text, function(stdout, err)
     if err or not stdout then
-      local msg = "curl コマンドの生成に失敗しました: " .. (err or "unknown error")
+      local msg = "Failed to generate curl command: " .. (err or "unknown error")
       vim.notify(msg, vim.log.levels.ERROR)
       if on_done then
         on_done(nil, msg)
@@ -80,9 +80,9 @@ function M.copy(bufnr, mask_secrets, on_done)
     pcall(vim.fn.setreg, '"', stdout)
 
     if mask_secrets then
-      vim.notify("curl コマンド (secret マスク済み) をレジスタへコピーしました", vim.log.levels.INFO)
+      vim.notify("Copied curl command (secrets masked) to clipboard", vim.log.levels.INFO)
     else
-      vim.notify("curl コマンドをレジスタへコピーしました（シークレットをマスクするには :PostofficeCopyCurl! を使用してください）", vim.log.levels.INFO)
+      vim.notify("Copied curl command to clipboard (use :PostofficeCopyCurl! to mask secrets)", vim.log.levels.INFO)
     end
 
     if on_done then

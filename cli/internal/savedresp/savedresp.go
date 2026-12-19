@@ -194,11 +194,11 @@ func Save(sourcePath string, index int, itemID string, input SaveInput) (*SavedR
 		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(root); err != nil {
-			return fmt.Errorf("collection.json の JSON シリアライズに失敗しました: %w", err)
+			return fmt.Errorf("failed to serialize collection.json: %w", err)
 		}
 
 		if err := writeFileAtomic(targetPath, buf.Bytes()); err != nil {
-			return fmt.Errorf("collection.json の保存に失敗しました: %w", err)
+			return fmt.Errorf("failed to save collection.json: %w", err)
 		}
 
 		saved = normalizeSavedResponse(respMap)
@@ -208,7 +208,7 @@ func Save(sourcePath string, index int, itemID string, input SaveInput) (*SavedR
 				maskedNames = append(maskedNames, k)
 			}
 			sort.Strings(maskedNames)
-			saved.Warnings = append(saved.Warnings, fmt.Sprintf("機密ヘッダ (%s) を自動マスクして保存しました。レスポンスボディ内の機密情報にもご注意ください", strings.Join(maskedNames, ", ")))
+			saved.Warnings = append(saved.Warnings, fmt.Sprintf("Automatically masked sensitive headers (%s) before saving. Please also check the response body for sensitive data", strings.Join(maskedNames, ", ")))
 		}
 		return nil
 	})
@@ -283,7 +283,7 @@ func formatPlaceholderID(indices []int) string {
 func findTargetItem(root map[string]any, index int, itemID string) (map[string]any, error) {
 	items, ok := postman.AsSlice(root["item"])
 	if !ok {
-		return nil, fmt.Errorf("collection.json に item 配列が存在しません")
+		return nil, fmt.Errorf("collection.json does not contain an item array")
 	}
 
 	var leaves []map[string]any
@@ -319,7 +319,7 @@ func findTargetItem(root map[string]any, index int, itemID string) (map[string]a
 
 	if itemID != "" {
 		if len(idMatches) == 0 {
-			return nil, fmt.Errorf("対象のリクエストが見つかりません (id=%q)", itemID)
+			return nil, fmt.Errorf("target request not found (id=%q)", itemID)
 		}
 		if index >= 0 {
 			for _, match := range idMatches {
@@ -333,7 +333,7 @@ func findTargetItem(root map[string]any, index int, itemID string) (map[string]a
 	if index >= 0 && index < len(leaves) {
 		return leaves[index], nil
 	}
-	return nil, fmt.Errorf("request index %d が範囲外です (リクエスト数: %d)", index, len(leaves))
+	return nil, fmt.Errorf("request index %d is out of range (total requests: %d)", index, len(leaves))
 }
 
 func normalizeSavedResponse(m map[string]any) SavedResponse {
@@ -688,10 +688,10 @@ func newUUIDv4() (string, error) {
 	var b [16]byte
 	n, err := randRead(b[:])
 	if err != nil {
-		return "", fmt.Errorf("savedresp: 暗号学的乱数の生成に失敗しました: %w", err)
+		return "", fmt.Errorf("savedresp: failed to generate cryptographic random bytes: %w", err)
 	}
 	if n != len(b) {
-		return "", fmt.Errorf("savedresp: 暗号学的乱数の読み取りが不足しました (%d/%d bytes)", n, len(b))
+		return "", fmt.Errorf("savedresp: insufficient cryptographic random bytes read (%d/%d bytes)", n, len(b))
 	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80

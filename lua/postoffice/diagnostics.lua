@@ -183,7 +183,7 @@ function M.refresh(bufnr)
             end_col = e,
             severity = vim.diagnostic.severity.WARN,
             source = "postoffice",
-            message = "未定義の変数です: {{" .. name .. "}}",
+            message = "Undefined variable: {{" .. name .. "}}",
           })
         elseif res.status == "disabled" then
           table.insert(diags, {
@@ -194,7 +194,7 @@ function M.refresh(bufnr)
             end_col = e,
             severity = vim.diagnostic.severity.WARN,
             source = "postoffice",
-            message = "無効化されている変数です: {{" .. name .. "}}",
+            message = "Disabled variable: {{" .. name .. "}}",
           })
         end
       end

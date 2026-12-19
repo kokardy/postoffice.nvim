@@ -401,7 +401,7 @@ filter = "open"
 			t.Fatalf("expected exit code 2 on max-response-bytes exceeded, got %d (stderr=%s)", code, stderr)
 		}
 		assertErrorJSON(t, stderr, "EXEC_ERROR")
-		if !strings.Contains(stderr, "最大サイズ上限") {
+		if !strings.Contains(stderr, "maximum size limit") {
 			t.Fatalf("expected size limit error message, got: %s", stderr)
 		}
 	})
@@ -513,7 +513,7 @@ pm.request.headers.add({ key: "X-Pre", value: "ran" });
 		if code100 != 0 {
 			t.Fatalf("expected success with --max-redirects 100 (clamped to 50), got code=%d stderr=%s", code100, stderr100)
 		}
-		if !strings.Contains(stdout100, "ハード上限 (50)") {
+		if !strings.Contains(stdout100, "hard limit (50)") {
 			t.Fatalf("expected hard cap warning for --max-redirects 100:\n%s", stdout100)
 		}
 	})

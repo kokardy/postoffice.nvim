@@ -80,14 +80,14 @@ type NormalizedBody struct {
 func LoadCollectionRaw(path string) (map[string]any, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("collection.json の読み込みに失敗しました: %w", err)
+		return nil, fmt.Errorf("failed to read collection.json: %w", err)
 	}
 	var root map[string]any
 	if err := json.Unmarshal(data, &root); err != nil {
-		return nil, fmt.Errorf("collection.json の JSON パースに失敗しました: %w", err)
+		return nil, fmt.Errorf("failed to parse collection.json: %w", err)
 	}
 	if root == nil {
-		return nil, fmt.Errorf("collection.json が空または不正な JSON オブジェクトです")
+		return nil, fmt.Errorf("collection.json is empty or not a valid JSON object")
 	}
 	return root, nil
 }

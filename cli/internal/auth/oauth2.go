@@ -137,21 +137,21 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	}
 	tokenURL = strings.TrimSpace(tokenURL)
 	if tokenURL == "" {
-		return "", "", nil, fmt.Errorf("oauth2 client_credentials: accessTokenUrl が指定されていません")
+		return "", "", nil, fmt.Errorf("oauth2 client_credentials: accessTokenUrl is not specified")
 	}
 
 	parsedTokenURL, parseErr := url.Parse(tokenURL)
 	if parseErr != nil {
-		return "", "", nil, maskWrappedError(r, "oauth2 client_credentials: accessTokenUrl が不正です", parseErr)
+		return "", "", nil, maskWrappedError(r, "oauth2 client_credentials: invalid accessTokenUrl", parseErr)
 	}
 	tokenScheme := strings.ToLower(parsedTokenURL.Scheme)
 	if (tokenScheme != "http" && tokenScheme != "https") || parsedTokenURL.Hostname() == "" {
-		return "", "", nil, fmt.Errorf("oauth2 client_credentials: accessTokenUrl は有効な http または https URL である必要があります (%s)", maskText(r, tokenURL))
+		return "", "", nil, fmt.Errorf("oauth2 client_credentials: accessTokenUrl must be a valid http or https URL (%s)", maskText(r, tokenURL))
 	}
 
 	var warnings []string
 	if tokenScheme == "http" {
-		warnings = append(warnings, fmt.Sprintf("OAuth2 accessTokenUrl が暗号化されていない HTTP (%s) を使用しています。client_secret が平文で送信されるため HTTPS の利用を推奨します", maskText(r, parsedTokenURL.Host)))
+		warnings = append(warnings, fmt.Sprintf("OAuth2 accessTokenUrl uses unencrypted HTTP (%s); HTTPS is recommended because client_secret is sent in plaintext", maskText(r, parsedTokenURL.Host)))
 	}
 
 	clientID, cidSec := expandParam(r, cfg.Params["clientId"])
@@ -210,7 +210,7 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	}
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", "", warnings, maskWrappedError(r, "oauth2 トークンリクエストの生成に失敗しました", err)
+		return "", "", warnings, maskWrappedError(r, "failed to build oauth2 token request", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -240,26 +240,26 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", warnings, maskWrappedError(r, "oauth2 トークン取得リクエストに失敗しました", err)
+		return "", "", warnings, maskWrappedError(r, "oauth2 token request failed", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return "", "", warnings, fmt.Errorf("oauth2 トークンエンドポイントがリダイレクト (status=%d) を返しました。シークレット漏洩防止のためリダイレクトは追従しません", resp.StatusCode)
+		return "", "", warnings, fmt.Errorf("oauth2 token endpoint returned redirect (status=%d); redirects are not followed to prevent secret leakage", resp.StatusCode)
 	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", "", warnings, fmt.Errorf("oauth2 トークンレスポンスの読み取りに失敗しました: %w", err)
+		return "", "", warnings, fmt.Errorf("failed to read oauth2 token response: %w", err)
 	}
 
 	var parsed oauth2TokenResponse
 	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
 		if resp.StatusCode >= 400 {
-			return "", "", warnings, fmt.Errorf("oauth2 トークン取得に失敗しました (status=%d): %s", resp.StatusCode, maskText(r, strings.TrimSpace(string(bodyBytes))))
+			return "", "", warnings, fmt.Errorf("oauth2 token request failed (status=%d): %s", resp.StatusCode, maskText(r, strings.TrimSpace(string(bodyBytes))))
 		}
-		return "", "", warnings, fmt.Errorf("oauth2 トークンレスポンスの JSON パースに失敗しました (status=%d): %w", resp.StatusCode, err)
+		return "", "", warnings, fmt.Errorf("failed to parse oauth2 token response JSON (status=%d): %w", resp.StatusCode, err)
 	}
 
 	if resp.StatusCode >= 400 || parsed.Error != "" {
@@ -270,11 +270,11 @@ func fetchOAuth2ClientCredentials(cfg *Config, r *vars.Resolver, ctx RequestCont
 		if errMsg == "" {
 			errMsg = string(bodyBytes)
 		}
-		return "", "", warnings, fmt.Errorf("oauth2 トークン取得に失敗しました (status=%d): %s", resp.StatusCode, maskText(r, errMsg))
+		return "", "", warnings, fmt.Errorf("oauth2 token request failed (status=%d): %s", resp.StatusCode, maskText(r, errMsg))
 	}
 
 	if parsed.AccessToken == "" {
-		return "", "", warnings, fmt.Errorf("oauth2 トークンレスポンスに access_token が含まれていません")
+		return "", "", warnings, fmt.Errorf("oauth2 token response does not contain access_token")
 	}
 
 	addSecret(r, parsed.AccessToken)

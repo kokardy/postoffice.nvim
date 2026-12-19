@@ -1187,7 +1187,7 @@ func TestOAuth2ClientCredentialsRedirectAndSchemeSecurity(t *testing.T) {
 				if err == nil {
 					t.Fatalf("status=%d clientAuth=%s: expected redirect error, got nil", status, clientAuth)
 				}
-				if !strings.Contains(err.Error(), "リダイレクト") {
+				if !strings.Contains(err.Error(), "redirect") {
 					t.Fatalf("status=%d clientAuth=%s: expected redirect error message, got %v", status, clientAuth, err)
 				}
 				if strings.Contains(err.Error(), "leak_marker") {
@@ -1215,7 +1215,7 @@ func TestOAuth2ClientCredentialsRedirectAndSchemeSecurity(t *testing.T) {
 			}
 			_, err := ApplyWithContext(cfg, vars.NewResolver(nil, nil, nil, nil), RequestContext{})
 			noLocSrv.Close()
-			if err == nil || !strings.Contains(err.Error(), "リダイレクト") {
+			if err == nil || !strings.Contains(err.Error(), "redirect") {
 				t.Fatalf("status=%d without Location: expected redirect error, got %v", status, err)
 			}
 		}

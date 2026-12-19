@@ -403,7 +403,7 @@ for (var i = 0; i < 550; i++) {
 		t.Fatalf("expected 500 tests, got %d", len(res.Tests))
 	}
 	joined := strings.Join(res.Warnings, "\n")
-	if !strings.Contains(joined, "console ログが上限") || !strings.Contains(joined, "pm.test の件数が上限") {
+	if !strings.Contains(joined, "Console log output exceeded limit") || !strings.Contains(joined, "pm.test count exceeded limit") {
 		t.Fatalf("expected both console and test truncation warnings in RunResult.Warnings, got: %v", res.Warnings)
 	}
 }
@@ -624,7 +624,7 @@ follow_original_http_method = ` + map[bool]string{true: "true", false: "false"}[
 				t.Fatalf("expected bounce-back after cross-origin not to restore method/body, got method=%q body=%q ct=%q",
 					bounceMethod, bounceBody, bounceCT)
 			}
-			if !strings.Contains(strings.Join(res.Warnings, "\n"), "リクエストボディ・元 HTTP メソッドの転送を保護のため抑止") {
+			if !strings.Contains(strings.Join(res.Warnings, "\n"), "Suppressed forwarding request body and original HTTP method") {
 				t.Fatalf("expected cross-origin body suppression warning, got: %v", res.Warnings)
 			}
 		})
@@ -668,7 +668,7 @@ max_redirects = %d
 	if res10.Body != "reached-done" {
 		t.Fatalf("unexpected body: %q", res10.Body)
 	}
-	if !strings.Contains(strings.Join(res10.Warnings, "\n"), "上限 (10) を超えているため 10 回に制限") {
+	if !strings.Contains(strings.Join(res10.Warnings, "\n"), "exceeds limit (10); clamped to 10") {
 		t.Fatalf("expected clamp warning to 10, got: %v", res10.Warnings)
 	}
 	if _, err := Execute(makeTOML(11, 100), Options{Index: 0}); err == nil {
@@ -691,7 +691,7 @@ max_redirects = %d
 	if err != nil || res50.Body != "reached-done" {
 		t.Fatalf("50 hops with hard cap 50 failed: res=%+v err=%v", res50, err)
 	}
-	if !strings.Contains(strings.Join(res50.Warnings, "\n"), "ハード上限 (50)") {
+	if !strings.Contains(strings.Join(res50.Warnings, "\n"), "hard limit (50)") {
 		t.Fatalf("expected hard cap warning, got: %v", res50.Warnings)
 	}
 	if _, err := Execute(makeTOML(51, 100), Options{Index: 0, MaxRedirects: 100}); err == nil {
@@ -777,7 +777,7 @@ clientSecret = "csec-plain"
 	if err != nil {
 		t.Fatalf("Execute HTTP OAuth2 failed: %v", err)
 	}
-	if !strings.Contains(strings.Join(res.Warnings, "\n"), "HTTPS の利用を推奨") {
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "HTTPS is recommended") {
 		t.Fatalf("expected plaintext HTTP OAuth2 warning in RunResult.Warnings, got: %v", res.Warnings)
 	}
 }

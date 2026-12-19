@@ -133,7 +133,7 @@ func (r *Runner) appendConsoleLog(level, msg string) {
 	if r.consoleTruncated || len(r.ConsoleLogs) >= maxConsoleLogs || r.consoleTotalBytes+len(msg) > maxConsoleTotalBytes {
 		if !r.consoleTruncated {
 			r.consoleTruncated = true
-			r.Warnings = append(r.Warnings, fmt.Sprintf("console ログが上限（%d件 / %dKB）を超えたため以降の出力を省略しました", maxConsoleLogs, maxConsoleTotalBytes/1024))
+			r.Warnings = append(r.Warnings, fmt.Sprintf("Console log output exceeded limit (%d entries / %dKB); remaining logs were omitted", maxConsoleLogs, maxConsoleTotalBytes/1024))
 		}
 		return
 	}
@@ -150,7 +150,7 @@ func (r *Runner) appendTestResult(tr TestResult) {
 	if r.testsTruncated || len(r.Tests) >= maxTests {
 		if !r.testsTruncated {
 			r.testsTruncated = true
-			r.Warnings = append(r.Warnings, fmt.Sprintf("pm.test の件数が上限（%d件）を超えたため以降の結果を省略しました", maxTests))
+			r.Warnings = append(r.Warnings, fmt.Sprintf("pm.test count exceeded limit (%d); remaining test results were omitted", maxTests))
 		}
 		return
 	}
@@ -162,7 +162,7 @@ func (r *Runner) appendScriptError(msg string) {
 	if r.scriptErrorsTruncated || len(r.ScriptErrors) >= maxScriptErrors {
 		if !r.scriptErrorsTruncated {
 			r.scriptErrorsTruncated = true
-			r.Warnings = append(r.Warnings, fmt.Sprintf("スクリプトエラー件数が上限（%d件）を超えたため以降のエラーを省略しました", maxScriptErrors))
+			r.Warnings = append(r.Warnings, fmt.Sprintf("Script error count exceeded limit (%d); remaining errors were omitted", maxScriptErrors))
 		}
 		return
 	}

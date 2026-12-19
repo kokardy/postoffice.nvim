@@ -515,13 +515,13 @@ function M.browse(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   local source_path = M.get_source_path(bufnr)
   if not source_path or source_path == "" then
-    vim.notify("collection.json から開いたバッファでのみ保存済みレスポンスを閲覧できます", vim.log.levels.WARN)
+    vim.notify("Saved responses can only be viewed in buffers opened from collection.json", vim.log.levels.WARN)
     return
   end
 
   local req_idx, ts_err = treesitter.get_request_index(bufnr)
   if req_idx == nil then
-    vim.notify(ts_err or "対象リクエストを特定できませんでした", vim.log.levels.WARN)
+    vim.notify(ts_err or "Could not identify target request", vim.log.levels.WARN)
     return
   end
 
@@ -534,23 +534,23 @@ function M.browse(bufnr)
 
   local stdout, err = cli.run_sync(args)
   if err or not stdout then
-    vim.notify("保存済みレスポンスの取得に失敗しました: " .. (err or "unknown error"), vim.log.levels.ERROR)
+    vim.notify("Failed to fetch saved responses: " .. (err or "unknown error"), vim.log.levels.ERROR)
     return
   end
 
   local ok, items = pcall(vim.json.decode, stdout)
   if not ok or type(items) ~= "table" then
-    vim.notify("保存済みレスポンスの JSON パースに失敗しました", vim.log.levels.ERROR)
+    vim.notify("Failed to parse saved responses JSON", vim.log.levels.ERROR)
     return
   end
 
   if #items == 0 then
-    vim.notify("このリクエストには保存済みレスポンスがありません", vim.log.levels.INFO)
+    vim.notify("No saved responses for this request", vim.log.levels.INFO)
     return
   end
 
   vim.ui.select(items, {
-    prompt = "保存済みレスポンスを選択:",
+    prompt = "Select saved response:",
     format_item = format_saved_response_item,
   }, function(choice)
     if not choice then
@@ -570,13 +570,13 @@ end
 function M.save_latest(_bufnr, name)
   local data = response._last_data
   if type(data) ~= "table" then
-    vim.notify("保存できるレスポンスがまだありません", vim.log.levels.WARN)
+    vim.notify("No response available to save yet", vim.log.levels.WARN)
     return
   end
 
   local ctx = M._last_context and vim.deepcopy(M._last_context) or nil
   if not ctx or type(ctx.source_path) ~= "string" or ctx.source_path == "" or ctx.req_idx == nil then
-    vim.notify("collection.json から開いたバッファでのみレスポンスを保存できます", vim.log.levels.WARN)
+    vim.notify("Responses can only be saved in buffers opened from collection.json", vim.log.levels.WARN)
     return
   end
 
@@ -605,11 +605,11 @@ function M.save_latest(_bufnr, name)
 
     local stdout, err = cli.run_sync(args, payload)
     if err or not stdout then
-      vim.notify("レスポンスの保存に失敗しました: " .. (err or "unknown error"), vim.log.levels.ERROR)
+      vim.notify("Failed to save response: " .. (err or "unknown error"), vim.log.levels.ERROR)
       return
     end
 
-    vim.notify("レスポンスを保存しました: " .. trimmed, vim.log.levels.INFO)
+    vim.notify("Saved response: " .. trimmed, vim.log.levels.INFO)
     local ok_dec, decoded = pcall(vim.json.decode, stdout)
     if ok_dec and type(decoded) == "table" and type(decoded.warnings) == "table" and #decoded.warnings > 0 then
       local msgs = {}
@@ -630,7 +630,7 @@ function M.save_latest(_bufnr, name)
   end
 
   vim.ui.input({
-    prompt = "保存するレスポンス名: ",
+    prompt = "Response name to save: ",
     default = default_name,
   }, function(input)
     if input then

@@ -157,7 +157,7 @@ return h.suite("treesitter", function(ctx)
       for _, row in ipairs({ 0, 1, 3, 4 }) do
         local idx, err = treesitter.get_request_index(buf, row)
         assert.is_nil(idx, "row " .. row)
-        assert.contains("カーソル位置に実行対象の `[[request]]` がありません", err)
+        assert.contains("No `[[request]]` under cursor", err)
       end
 
       for _, row in ipairs({ 6, 7, 11, 14, 17, 19 }) do
@@ -169,7 +169,7 @@ return h.suite("treesitter", function(ctx)
       for _, row in ipairs({ 20, 22 }) do
         local idx, err = treesitter.get_request_index(buf, row)
         assert.is_nil(idx, "row " .. row)
-        assert.contains("カーソル位置に実行対象の `[[request]]` がありません", err)
+        assert.contains("No `[[request]]` under cursor", err)
       end
 
       for _, row in ipairs({ 23, 28, 30 }) do
@@ -181,7 +181,7 @@ return h.suite("treesitter", function(ctx)
       for _, row in ipairs({ 31, 33 }) do
         local idx, err = treesitter.get_request_index(buf, row)
         assert.is_nil(idx, "row " .. row)
-        assert.contains("カーソル位置に実行対象の `[[request]]` がありません", err)
+        assert.contains("No `[[request]]` under cursor", err)
       end
 
       for _, row in ipairs({ 34, 37 }) do
@@ -192,11 +192,11 @@ return h.suite("treesitter", function(ctx)
 
       local idx_neg, err_neg = treesitter.get_request_index(buf, -1)
       assert.is_nil(idx_neg)
-      assert.contains("カーソル位置に実行対象の `[[request]]` がありません", err_neg)
+      assert.contains("No `[[request]]` under cursor", err_neg)
 
       local idx_past, err_past = treesitter.get_request_index(buf, line_count)
       assert.is_nil(idx_past)
-      assert.contains("カーソル位置に実行対象の `[[request]]` がありません", err_past)
+      assert.contains("No `[[request]]` under cursor", err_past)
     end)
   end)
 
@@ -218,7 +218,7 @@ return h.suite("treesitter", function(ctx)
     }, function()
       local idx, err = treesitter.get_request_index(buf, 0)
       assert.is_nil(idx)
-      assert.contains("バッファ内に `[[request]]` が定義されていません", err)
+      assert.contains("No `[[request]]` defined in buffer", err)
     end)
 
     -- Uses current window cursor when cursor_row is omitted
@@ -245,7 +245,7 @@ return h.suite("treesitter", function(ctx)
     vim.treesitter.get_parser = orig_get_parser
     assert.is_true(ok)
     assert.is_nil(idx)
-    assert.contains("Treesitter の `toml` パーサーが見つかりません", err)
+    assert.contains("Treesitter `toml` parser not found", err)
   end)
 
   ctx.it("[integration] identifies 0-based request_index across multiple [[request]] blocks and [request.*] subtables", function()
@@ -299,7 +299,7 @@ return h.suite("treesitter", function(ctx)
     for _, row in ipairs({ 0, 1, 3, 4 }) do
       local idx, err = treesitter.get_request_index(buf, row)
       assert.is_nil(idx, "row " .. row)
-      assert.contains("カーソル位置に実行対象の `[[request]]` がありません", err)
+      assert.contains("No `[[request]]` under cursor", err)
     end
 
     -- Inside request 0 and its [request.*] subtables
@@ -313,7 +313,7 @@ return h.suite("treesitter", function(ctx)
     for _, row in ipairs({ 20, 21 }) do
       local idx, err = treesitter.get_request_index(buf, row)
       assert.is_nil(idx, "row " .. row)
-      assert.contains("カーソル位置に実行対象の `[[request]]` がありません", err)
+      assert.contains("No `[[request]]` under cursor", err)
     end
 
     -- Inside request 1 and [request.auth]
@@ -327,7 +327,7 @@ return h.suite("treesitter", function(ctx)
     for _, row in ipairs({ 31, 32 }) do
       local idx, err = treesitter.get_request_index(buf, row)
       assert.is_nil(idx, "row " .. row)
-      assert.contains("カーソル位置に実行対象の `[[request]]` がありません", err)
+      assert.contains("No `[[request]]` under cursor", err)
     end
 
     -- Inside request 2 up to EOF
@@ -352,11 +352,11 @@ return h.suite("treesitter", function(ctx)
 
     local idx_neg, err_neg = treesitter.get_request_index(buf, -1)
     assert.is_nil(idx_neg)
-    assert.contains("カーソル位置に実行対象の `[[request]]` がありません", err_neg)
+    assert.contains("No `[[request]]` under cursor", err_neg)
 
     local idx_past, err_past = treesitter.get_request_index(buf, 4)
     assert.is_nil(idx_past)
-    assert.contains("カーソル位置に実行対象の `[[request]]` がありません", err_past)
+    assert.contains("No `[[request]]` under cursor", err_past)
   end)
 
   ctx.it("returns nil and error when buffer has no [[request]]", function()
@@ -374,7 +374,7 @@ return h.suite("treesitter", function(ctx)
 
     local idx, err = treesitter.get_request_index(buf, 0)
     assert.is_nil(idx)
-    assert.contains("バッファ内に `[[request]]` が定義されていません", err)
+    assert.contains("No `[[request]]` defined in buffer", err)
   end)
 
   ctx.it("uses current window cursor row when cursor_row argument is omitted", function()

@@ -301,7 +301,7 @@ return h.suite("mbt", function(ctx)
           local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
           if not st.has_data then
             assert.contains("Postoffice: Running...", winbar)
-            assert.equals({ "実行中..." }, lines)
+            assert.equals({ "Running..." }, lines)
           else
             if st.has_script_output then
               assert.contains("Tests", winbar)

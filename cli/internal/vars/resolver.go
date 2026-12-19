@@ -362,7 +362,7 @@ func (r *Resolver) expandRecursive(input string, depth int, stack map[string]boo
 		}
 		if entry, ok := r.vars[name]; ok {
 			if stack[name] {
-				r.addWarning(fmt.Sprintf("循環参照の変数があります: {{%s}}", name))
+				r.addWarning(fmt.Sprintf("Circular variable reference detected: {{%s}}", name))
 				return match
 			}
 			if entry.Secret {
@@ -389,7 +389,7 @@ func (r *Resolver) expandRecursive(input string, depth int, stack map[string]boo
 			}
 		}
 
-		r.addWarning(fmt.Sprintf("未定義の変数があります: {{%s}}", name))
+		r.addWarning(fmt.Sprintf("Undefined variable: {{%s}}", name))
 		return match
 	})
 	return out, usedSecret
@@ -545,10 +545,10 @@ var randRead = rand.Read
 func fillRandomBytesVars(b []byte) {
 	n, err := randRead(b)
 	if err != nil {
-		panic(fmt.Errorf("vars: 暗号学的乱数の生成に失敗しました: %w", err))
+		panic(fmt.Errorf("vars: failed to generate cryptographic random bytes: %w", err))
 	}
 	if n != len(b) {
-		panic(fmt.Errorf("vars: 暗号学的乱数の読み取りが不足しました (%d/%d bytes)", n, len(b)))
+		panic(fmt.Errorf("vars: insufficient cryptographic random bytes read (%d/%d bytes)", n, len(b)))
 	}
 }
 

@@ -45,12 +45,12 @@ end
 function M.get_request_index(bufnr, cursor_row)
   local ok, parser = pcall(vim.treesitter.get_parser, bufnr, "toml")
   if not ok or not parser then
-    return nil, "Treesitter の `toml` パーサーが見つかりません。`:TSInstall toml` 等で導入してください。"
+    return nil, "Treesitter `toml` parser not found. Install it with `:TSInstall toml`."
   end
 
   local trees = parser:parse()
   if not trees or not trees[1] then
-    return nil, "TOML バッファの構文解析に失敗しました。"
+    return nil, "Failed to parse TOML buffer."
   end
 
   local root = trees[1]:root()
@@ -90,7 +90,7 @@ function M.get_request_index(bufnr, cursor_row)
   end
 
   if #blocks == 0 then
-    return nil, "バッファ内に `[[request]]` が定義されていません。"
+    return nil, "No `[[request]]` defined in buffer."
   end
 
   for _, b in ipairs(blocks) do
@@ -99,7 +99,7 @@ function M.get_request_index(bufnr, cursor_row)
     end
   end
 
-  return nil, "カーソル位置に実行対象の `[[request]]` がありません。"
+  return nil, "No `[[request]]` under cursor."
 end
 
 return M

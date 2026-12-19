@@ -24,7 +24,7 @@ func withFileLockWithDirPerm(targetPath string, dirPerm os.FileMode, fn func() e
 	}
 	lockPath := targetPath + ".lock"
 	if err := os.MkdirAll(filepath.Dir(lockPath), dirPerm); err != nil {
-		return fmt.Errorf("ロックディレクトリの作成に失敗しました (%s): %w", filepath.Dir(lockPath), err)
+		return fmt.Errorf("failed to create lock directory (%s): %w", filepath.Dir(lockPath), err)
 	}
 
 	deadline := time.Now().Add(lockRetryTimeout)
@@ -42,7 +42,7 @@ func withFileLockWithDirPerm(targetPath string, dirPerm os.FileMode, fn func() e
 			return fn()
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("ロックファイルの作成に失敗しました (%s): %w", lockPath, err)
+			return fmt.Errorf("failed to create lock file (%s): %w", lockPath, err)
 		}
 
 		// 30 秒以上経過した古いロックファイルは異常終了の残骸とみなして除去する
@@ -57,7 +57,7 @@ func withFileLockWithDirPerm(targetPath string, dirPerm os.FileMode, fn func() e
 
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return fmt.Errorf("ロックの取得がタイムアウトしました (%s): %w", lockPath, err)
+			return fmt.Errorf("timed out acquiring lock (%s): %w", lockPath, err)
 		}
 		sleepDur := backoff
 		if sleepDur > remaining {

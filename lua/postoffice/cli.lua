@@ -232,7 +232,7 @@ function M.resolve_binary()
     if vim.fn.executable(config.options.cli_path) == 1 then
       return config.options.cli_path, nil
     end
-    return nil, string.format("指定された cli_path が実行可能ではありません: %s", config.options.cli_path)
+    return nil, string.format("Configured cli_path is not executable: %s", config.options.cli_path)
   end
 
   local is_win = vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1
@@ -250,7 +250,7 @@ function M.resolve_binary()
       if M._is_untrusted_windows_binary(path_bin, untrusted_dirs, cwd) then
         return nil,
           string.format(
-            "セキュリティ上の理由により、作業ディレクトリまたはバッファのディレクトリ配下の %s (%s) の自動実行を拒否しました。プラグインディレクトリで `cd cli && go build -o ../bin/postoffice.exe ./cmd/postoffice` を実行するか、setup({ cli_path = ... }) でバイナリを明示指定してください。",
+            "Refused to auto-execute %s (%s) inside the working directory or buffer directory for security reasons. Run `cd cli && go build -o ../bin/postoffice.exe ./cmd/postoffice` in the plugin directory, or set `cli_path` explicitly in `setup({ cli_path = ... })`.",
             bin_name,
             path_bin
           )
@@ -260,7 +260,7 @@ function M.resolve_binary()
   end
 
   return nil,
-    "postoffice CLI バイナリが見つかりません。プラグインディレクトリで `cd cli && go build -o ../bin/postoffice ./cmd/postoffice` を実行してください。"
+    "postoffice CLI binary not found. Run `./scripts/install.sh` (or `cd cli && go build -o ../bin/postoffice ./cmd/postoffice`) in the plugin directory."
 end
 
 ---@param stderr string
@@ -291,7 +291,7 @@ local function format_cli_error(stderr, exit_code)
     end
     return trimmed
   end
-  return string.format("postoffice CLI が異常終了しました (code=%d)", exit_code or -1)
+  return string.format("postoffice CLI exited abnormally (code=%d)", exit_code or -1)
 end
 
 ---@param args string[]

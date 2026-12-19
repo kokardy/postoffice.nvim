@@ -63,7 +63,7 @@ func defaultResponseBodyDir() (string, error) {
 		if err == nil {
 			err = errors.New("empty cache directory")
 		}
-		return "", fmt.Errorf("ユーザーキャッシュディレクトリの取得に失敗しました: %w", err)
+		return "", fmt.Errorf("failed to get user cache directory: %w", err)
 	}
 	return filepath.Join(cacheDir, "postoffice", "responses"), nil
 }
@@ -71,16 +71,16 @@ func defaultResponseBodyDir() (string, error) {
 func ensureSafeResponseDir(dir string) (string, error) {
 	absDir, err := filepath.Abs(filepath.Clean(dir))
 	if err != nil {
-		return "", fmt.Errorf("レスポンス出力先パスの解決に失敗しました: %w", err)
+		return "", fmt.Errorf("failed to resolve response output directory path: %w", err)
 	}
 
 	info, err := os.Lstat(absDir)
 	if err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("レスポンス出力先ディレクトリにシンボリックリンクは使用できません: %s", absDir)
+			return "", fmt.Errorf("response output directory cannot be a symlink: %s", absDir)
 		}
 		if !info.IsDir() {
-			return "", fmt.Errorf("レスポンス出力先パスはディレクトリではありません: %s", absDir)
+			return "", fmt.Errorf("response output path is not a directory: %s", absDir)
 		}
 		if err := validateResponseDirOwnerAndPerm(absDir, info); err != nil {
 			return "", err
@@ -99,7 +99,7 @@ func ensureSafeResponseDir(dir string) (string, error) {
 		toCreate = append(toCreate, cur)
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return "", fmt.Errorf("レスポンス出力先の親ディレクトリが見つかりません: %s", absDir)
+			return "", fmt.Errorf("parent directory for response output not found: %s", absDir)
 		}
 		pInfo, pErr := os.Lstat(parent)
 		if pErr == nil {
@@ -122,13 +122,13 @@ func ensureSafeResponseDir(dir string) (string, error) {
 			return "", statErr
 		}
 		if !statInfo.IsDir() {
-			return "", fmt.Errorf("レスポンス出力先の親パスはディレクトリではありません: %s", cur)
+			return "", fmt.Errorf("parent path for response output is not a directory: %s", cur)
 		}
 		if err := validateAncestorDirPerm(cur, statInfo); err != nil {
 			return "", err
 		}
 	} else if !ancestorInfo.IsDir() {
-		return "", fmt.Errorf("レスポンス出力先の親パスはディレクトリではありません: %s", cur)
+		return "", fmt.Errorf("parent path for response output is not a directory: %s", cur)
 	}
 
 	for i := len(toCreate) - 1; i >= 0; i-- {
@@ -141,10 +141,10 @@ func ensureSafeResponseDir(dir string) (string, error) {
 			return "", lerr
 		}
 		if subInfo.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("レスポンス出力先ディレクトリにシンボリックリンクは使用できません: %s", p)
+			return "", fmt.Errorf("response output directory cannot be a symlink: %s", p)
 		}
 		if !subInfo.IsDir() {
-			return "", fmt.Errorf("レスポンス出力先パスはディレクトリではありません: %s", p)
+			return "", fmt.Errorf("response output path is not a directory: %s", p)
 		}
 		if err := validateResponseDirOwnerAndPerm(p, subInfo); err != nil {
 			return "", err
@@ -194,7 +194,7 @@ func openResponseBodyFile(
 
 	root, err := os.OpenRoot(safeDir)
 	if err != nil {
-		return nil, fmt.Errorf("レスポンス出力先ディレクトリを開けませんでした: %w", err)
+		return nil, fmt.Errorf("failed to open response output directory: %w", err)
 	}
 
 	ts := now.Format("20060102-150405")
@@ -242,7 +242,7 @@ func openResponseBodyFile(
 	}
 
 	_ = root.Close()
-	return nil, fmt.Errorf("一意なレスポンスファイル名を生成できませんでした (%s)", stem)
+	return nil, fmt.Errorf("failed to generate unique response filename (%s)", stem)
 }
 
 func (w *responseFileWriter) Write(p []byte) (int, error) {
@@ -435,7 +435,7 @@ func readResponseBodyStream(
 		}
 		dumpFailed = true
 		memBuf.Reset()
-		warnings = append(warnings, fmt.Sprintf("レスポンスボディのファイル書き出しに失敗しました: %v", err))
+		warnings = append(warnings, fmt.Sprintf("Failed to write response body to file: %v", err))
 	}
 
 	for {
@@ -447,7 +447,7 @@ func readResponseBodyStream(
 				if fw != nil {
 					fw.Abort()
 				}
-				return nil, fmt.Errorf("レスポンスボディが最大サイズ上限 (%d bytes) を超えました", maxResponseBytes)
+				return nil, fmt.Errorf("response body exceeded maximum size limit (%d bytes)", maxResponseBytes)
 			}
 
 			chunk := buf[:n]
@@ -513,7 +513,7 @@ func readResponseBodyStream(
 	if fw != nil {
 		savedPath, commitErr := fw.Commit()
 		if commitErr != nil {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("レスポンスボディのファイル書き出しに失敗しました: %v", commitErr))
+			out.Warnings = append(out.Warnings, fmt.Sprintf("Failed to write response body to file: %v", commitErr))
 		} else {
 			out.BodyFile = savedPath
 		}

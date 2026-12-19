@@ -42,7 +42,7 @@ func applyAWSv4(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, er
 		return nil, nil
 	}
 	if accessKey == "" || secretKey == "" {
-		return nil, fmt.Errorf("awsv4: accessKey と secretKey は両方指定してください")
+		return nil, fmt.Errorf("awsv4: both accessKey and secretKey are required")
 	}
 	if strings.TrimSpace(region) == "" {
 		region = "us-east-1"
@@ -64,7 +64,7 @@ func applyAWSv4(cfg *Config, r *vars.Resolver, ctx RequestContext) (*Applied, er
 
 	u, err := url.Parse(ctx.URL)
 	if err != nil {
-		return nil, fmt.Errorf("awsv4: URL のパースに失敗しました: %w", err)
+		return nil, fmt.Errorf("awsv4: failed to parse URL: %w", err)
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(ctx.Method))
