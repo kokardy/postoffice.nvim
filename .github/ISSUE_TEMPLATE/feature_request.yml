@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest an idea or Postman compatibility enhancement for postoffice.nvim
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Is your feature request related to a problem?
+      description: Describe the use case or pain point you are trying to solve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would like this to work (commands, TOML schema, config options, etc.).
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Postman Compatibility / Alternatives Considered
+      description: If related to Postman features (see README Postman Compatibility table), mention the Postman spec details or workarounds.
+    validations:
+      required: false

@@ -19,6 +19,7 @@ CONTENTS                                                 *postoffice-contents*
  10. Response Window & Keymaps ............. |postoffice-response|
  11. Scripts, Saved Responses & Editor UX .. |postoffice-advanced|
  12. Postman Compatibility ................ |postoffice-compatibility|
+ 13. Security & Troubleshooting ............ |postoffice-troubleshooting|
 
 ==============================================================================
 1. INTRODUCTION                                              *postoffice.nvim*
@@ -709,6 +710,36 @@ Not supported: ~
   per-request `proxy` execution (Go env vars `HTTP_PROXY`/`HTTPS_PROXY` apply).
 - Collection Runner, Mock Servers, Monitors, Cloud sync, and non-HTTP
   protocols (gRPC, WebSocket, Socket.IO, MQTT).
+
+==============================================================================
+13. SECURITY & TROUBLESHOOTING                  *postoffice-troubleshooting*
+
+                                                         *postoffice-security*
+Security Defaults: ~
+- `scripts.enabled = "ask"` prompts before running collection scripts.
+- `allow_external_files = false` blocks reading files outside `base_dir`.
+- `allow_collection_insecure = false` ignores `strict_ssl = false`.
+- `type: "secret"` variables and auth credentials are masked as `********` in
+  `Request`, `Verbose`, CLI errors, `:PostofficeCopyCurl!`, and saved
+  response headers (`:PostofficeSaveResponse`).
+- See `SECURITY.md` in the repository for vulnerability reporting details.
+
+Troubleshooting: ~
+- Missing Treesitter `toml` parser:
+  Install via `:TSInstall toml` and verify with `:checkhealth postoffice`.
+- Prebuilt binary download failure / offline environments:
+  Build locally with Go via `POSTOFFICE_FROM_SOURCE=1 ./scripts/install.sh`
+  or `./scripts/build.sh` (`scripts/build.ps1` on Windows). SHA256 mismatches
+  abort installation without fallback.
+- Windows PowerShell quoting (`curl_shell`):
+  `"powershell"` assumes PowerShell 7.3+ (`Standard` or `Windows` native
+  argument passing); Windows PowerShell 5.1 / `Legacy` mode is unsupported.
+- Keeping local overrides private:
+  Add `*.postman_environment.local.json` and `*.postman_globals.local.json`
+  to `.gitignore`.
+- Language note:
+  Runtime notifications/prompts (such as `(環境なし)`) and `spec/*.md`
+  documents are written in Japanese.
 
 ==============================================================================
 vim:tw=78:ts=8:ft=help:norl:
