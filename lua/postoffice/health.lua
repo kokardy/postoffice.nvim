@@ -26,7 +26,7 @@ end
 ---@return boolean, string
 local function default_run_probe(bin)
   local ok, res = pcall(function()
-    return vim.system({ bin }, { text = true }):wait()
+    return vim.system({ bin }, { text = true, stdin = "", timeout = 5000 }):wait()
   end)
   if not ok or type(res) ~= "table" then
     return false, "failed to spawn process"
@@ -57,7 +57,10 @@ local function validate_config(opts, health)
     health.warn(string.format('Invalid `split_direction` (%s); expected "vsplit" or "split"', tostring(split_dir)))
   end
 
-  local scripts_enabled = type(opts.scripts) == "table" and opts.scripts.enabled or nil
+  local scripts_enabled = nil
+  if type(opts.scripts) == "table" then
+    scripts_enabled = opts.scripts.enabled
+  end
   if scripts_enabled ~= "ask" and type(scripts_enabled) ~= "boolean" then
     health.warn(
       string.format('Invalid `scripts.enabled` (%s); expected "ask", true, or false', tostring(scripts_enabled))
@@ -72,16 +75,30 @@ local function validate_config(opts, health)
   end
 
   local timeout_ms = opts.timeout_ms
-  if type(timeout_ms) ~= "number" or timeout_ms <= 0 then
-    health.warn(string.format("Invalid `timeout_ms` (%s); expected a positive number", tostring(timeout_ms)))
+  if type(timeout_ms) ~= "number" or timeout_ms ~= timeout_ms or timeout_ms <= 0 or timeout_ms == math.huge then
+    health.warn(string.format("Invalid `timeout_ms` (%s); expected a finite positive number", tostring(timeout_ms)))
   end
 
   local max_redirects = opts.max_redirects
-  if type(max_redirects) ~= "number" or max_redirects < 0 or max_redirects > 50 then
-    health.warn(string.format("Invalid `max_redirects` (%s); expected an integer between 0 and 50", tostring(max_redirects)))
+  if
+    type(max_redirects) ~= "number"
+    or max_redirects ~= max_redirects
+    or max_redirects < 0
+    or max_redirects > 50
+    or math.floor(max_redirects) ~= max_redirects
+  then
+    health.warn(
+      string.format("Invalid `max_redirects` (%s); expected an integer between 0 and 50", tostring(max_redirects))
+    )
   end
 
-  local diag_enabled = type(opts.diagnostics) == "table" and opts.diagnostics.enabled
+  local diag_enabled = nil
+  if type(opts.diagnostics) == "table" then
+    diag_enabled = opts.diagnostics.enabled
+  end
+  if type(diag_enabled) ~= "boolean" then
+    health.warn(string.format("Invalid `diagnostics.enabled` (%s); expected a boolean", tostring(diag_enabled)))
+  end
   health.info(
     string.format(
       "Config: split_direction=%s, timeout_ms=%s, max_redirects=%s, scripts.enabled=%s, diagnostics.enabled=%s, curl_shell=%s",
