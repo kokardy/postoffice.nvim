@@ -1,5 +1,9 @@
 # postoffice.nvim
 
+[![CI](https://github.com/kokardy/postoffice.nvim/actions/workflows/ci.yml/badge.svg)](https://github.com/kokardy/postoffice.nvim/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/kokardy/postoffice.nvim)](https://github.com/kokardy/postoffice.nvim/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 Postman-compatible HTTP client plugin for Neovim.
 
 Edit standalone `.toml` files or transparently open and save `*.postman_collection.json` as TOML buffers, then execute the `[[request]]` under your cursor using Treesitter and a Go CLI backend.
@@ -8,7 +12,10 @@ Edit standalone `.toml` files or transparently open and save `*.postman_collecti
 
 - Neovim >= 0.10
 - Treesitter `toml` parser (`:TSInstall toml` or bundled parser)
-- Go >= 1.27.5 (only required when building from source; prebuilt binaries are downloaded automatically from GitHub Releases when available)
+- Prebuilt installer tools (downloaded automatically from GitHub Releases):
+  - Unix (Linux / macOS): `curl`, `tar`, and `sha256sum` or `shasum`
+  - Windows: PowerShell
+- Go >= 1.27.5 (only required when building from source or on unsupported platforms)
 
 ## Installation
 
@@ -61,6 +68,15 @@ On Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bui
 1. Explicit path set in `cli_path`
 2. `<plugin_root>/bin/postoffice` (`<plugin_root>/bin/postoffice.exe` on Windows)
 3. `postoffice` (`postoffice.exe` on Windows) found on `$PATH`
+
+### Health Check
+
+Run `:checkhealth postoffice` in Neovim to verify:
+
+- Neovim version (`>= 0.10`)
+- CLI binary resolution and executable probe
+- Treesitter `toml` parser availability
+- Optional tools (`go`, prebuilt installer tools) and active configuration values
 
 ## Configuration
 
@@ -388,9 +404,43 @@ For `postoffice://` buffers and `.toml` buffers containing `[[request]]`:
 - **Hover inspection**: `:PostofficeHover` opens a floating window showing resolution status, scope, source environment, and value (masked as `********` for secrets) for the `{{var}}` under your cursor.
 - **Request picker**: `:PostofficeRequests` lists all `[[request]]` blocks (`[METHOD] folder / name - url`) via `vim.ui.select` and jumps the cursor to the selected request.
 
+## Postman Compatibility
+
+Summary of Postman features supported by `postoffice.nvim` (for the underlying Go CLI and Neovim integration):
+
+| Category | Feature | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| **Collection & Folder** | Collection JSON v2.0.0 / v2.1.0 | Supported | Reads v2.0 / v2.1, writes v2.1 non-destructively |
+| | Nested folders & inheritance (`auth`, `variables`, `scripts`, `protocolProfileBehavior`) | Supported | Outer-to-inner folder precedence |
+| | Unknown fields, `_postman_id`, `proxy`, `certificate` | Preserved on save | Kept intact on round-trip `:w` |
+| **Requests & Body** | HTTP methods, headers, query, `:param` path vars, `disabled: true` | Supported | Commented `# key = "value"` maps to `disabled: true` |
+| | Body modes (`raw`, `urlencoded`, `formdata`, `graphql`, `file`) | Supported | Streaming response offload for large/binary bodies |
+| **Authentication** | `noauth`, `bearer`, `basic`, `apikey`, `awsv4`, `digest`, `oauth1`, `ntlm`, `hawk`, `edgegrid` | Supported | Full inheritance (`request -> folder -> collection`) |
+| | `oauth2` (static `accessToken` / `client_credentials`) | Supported | Redirects blocked on token endpoint for safety |
+| | `oauth2` interactive browser flows (Authorization Code / PKCE / Implicit) & auto-refresh | Not supported | Use static token or `client_credentials` |
+| **Variables & Secrets** | Scopes (`globals` < `collection` < `folder` < `environment`) + path vars | Supported | Nested expansion (depth 10) with cycle detection |
+| | Local overrides (`*.postman_environment.local.json`) | Supported (extension) | Excluded from picker, merged per key automatically |
+| | `type: "secret"` masking (`********`) | Supported | Masked in response UI, errors, and `:PostofficeCopyCurl!` |
+| | Dynamic variables (`{{$...}}`) | Partial | Supports `$guid`, `$randomUUID`, `$timestamp`, `$isoTimestamp`, `$randomInt`, `$randomEmail`; other faker vars not supported |
+| | Data-driven CSV / JSON runner files | Not supported | — |
+| **Scripts & Tests** | `prerequest` / `test` scripts (Goja runtime, Collection -> Folder -> Request) | Supported | Local state persisted in `stdpath("state")/postoffice` |
+| | `pm.environment`, `pm.collectionVariables`, `pm.globals`, `pm.variables`, `pm.info`, `pm.request`, `pm.response`, `pm.test`, `pm.expect`, `console.*`, `btoa`/`atob` | Supported | Core Postman sandbox APIs |
+| | `pm.sendRequest()`, `pm.cookies`, `pm.visualizer`, `pm.execution` (`setNextRequest`), timers/async, external libs (`CryptoJS`, `lodash`, `moment`, `cheerio`, `xml2Json`) | Not supported | — |
+| **Protocol & Transport** | `protocolProfileBehavior` (`follow_redirects`, `max_redirects`, `follow_original_http_method`, `follow_authorization_header`, `disable_body_pruning`, `strict_ssl`, `disabled_system_headers`) | Supported | `strict_ssl = false` requires `allow_collection_insecure = true` |
+| | Cookie jar across requests | Not supported | Send explicit `Cookie` headers manually |
+| | Client certificates (`certificate` / mTLS) & per-request `proxy` execution | Not supported | Preserved in JSON on save; Go standard env proxies (`HTTP_PROXY`/`HTTPS_PROXY`) apply |
+| **Workflows & Protocols** | Saved responses (`item.response` browse & save) | Supported | Sensitive headers masked automatically on save |
+| | `curl` command export (`:PostofficeCopyCurl[!]`) | Supported | POSIX & PowerShell quoting |
+| | Collection Runner, Mock Servers, Monitors, API Docs, Postman Cloud sync | Not supported | Single-request execution under cursor |
+| | Non-HTTP protocols (gRPC, WebSocket, Socket.IO, MQTT) | Not supported | HTTP / HTTPS only |
+
 ## Specifications
 
 - [TOML Format & Non-Destructive Merge](./spec/toml-format.md)
 - [Architecture & CLI Contract](./spec/architecture.md)
 - [Postman Collection JSON](./spec/collection-json.md)
 - [Postman Environment JSON](./spec/environment-json.md)
+
+## License
+
+MIT License. See [LICENSE](./LICENSE) for details.

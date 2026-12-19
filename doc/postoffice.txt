@@ -18,6 +18,7 @@ CONTENTS                                                 *postoffice-contents*
   9. Environments, Variables & Secrets ..... |postoffice-env|
  10. Response Window & Keymaps ............. |postoffice-response|
  11. Scripts, Saved Responses & Editor UX .. |postoffice-advanced|
+ 12. Postman Compatibility ................ |postoffice-compatibility|
 
 ==============================================================================
 1. INTRODUCTION                                              *postoffice.nvim*
@@ -50,8 +51,10 @@ Key features:
 
 - Neovim >= 0.10
 - Treesitter `toml` parser (installed via `:TSInstall toml` or bundled)
-- Go >= 1.27.5 (only required when building from source; prebuilt binaries
-  are downloaded automatically from GitHub Releases when available)
+- Prebuilt installer tools (when downloading releases automatically):
+  `curl`, `tar`, and `sha256sum` or `shasum` on Unix; PowerShell on Windows
+- Go >= 1.27.5 (only required when building from source or on unsupported
+  platforms)
 
 Note: If the Treesitter `toml` parser is missing, `:PostofficeRun` and
 `:PostofficeCopyCurl` abort with a warning rather than falling back to regex
@@ -93,6 +96,12 @@ Binary resolution order: ~
   1. `cli_path` passed to `require("postoffice").setup()`
   2. `<plugin_root>/bin/postoffice` (`bin/postoffice.exe` on Windows)
   3. `postoffice` (`postoffice.exe` on Windows) found on `$PATH`
+
+                                                           *postoffice-health*
+Health check: ~
+Run `:checkhealth postoffice` to verify Neovim version, CLI binary resolution
+and execution probe, Treesitter `toml` parser availability, optional tools,
+and active configuration options.
 
 ==============================================================================
 4. CONFIGURATION                                           *postoffice-config*
@@ -662,6 +671,44 @@ containing `[[request]]`:
   variables after `{{`.
 - Hover: `:PostofficeHover` previews resolution details for `{{var}}`.
 - Picker: `:PostofficeRequests` jumps to any `[[request]]` in the buffer.
+
+==============================================================================
+12. POSTMAN COMPATIBILITY                           *postoffice-compatibility*
+
+Supported: ~
+- Collection JSON v2.0.0 / v2.1.0 reading and non-destructive v2.1.0 saving
+  (preserving `_postman_id`, unknown fields, `proxy`, `certificate`).
+- Nested folders and inheritance (`auth`, `variables`, `scripts`,
+  `protocolProfileBehavior`).
+- HTTP methods, headers, query, `:param` path variables, `disabled: true`,
+  and body modes (`raw`, `urlencoded`, `formdata`, `graphql`, `file`).
+- All 11 auth schemes (`noauth`, `bearer`, `basic`, `apikey`, `oauth2` static /
+  `client_credentials`, `awsv4`, `digest`, `oauth1`, `ntlm`, `hawk`,
+  `edgegrid`).
+- Variable scopes (`globals` < `collection` < `folder` < `environment`),
+  `.local.json` overrides, and `type: "secret"` masking.
+- Dynamic variables (6): `{{$guid}}`, `{{$randomUUID}}`, `{{$timestamp}}`,
+  `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$randomEmail}}`.
+- `prerequest` / `test` scripts (Goja `pm.environment`,
+  `pm.collectionVariables`, `pm.globals`, `pm.variables`, `pm.info`,
+  `pm.request`, `pm.response`, `pm.test`, `pm.expect`, `console.*`,
+  `btoa`/`atob`) with local state persistence.
+- `protocolProfileBehavior` (`follow_redirects`, `max_redirects`,
+  `follow_original_http_method`, `follow_authorization_header`,
+  `disable_body_pruning`, `strict_ssl`, `disabled_system_headers`).
+- Saved responses (`item.response` browse/save) and `curl` export.
+
+Not supported: ~
+- OAuth 2.0 interactive browser flows (Authorization Code / PKCE / Implicit)
+  and automatic token refresh.
+- Other `$random*` faker dynamic variables and CSV/JSON data runner files.
+- `pm.sendRequest()`, `pm.cookies`, `pm.visualizer`, `pm.execution`, async
+  timers/I/O, and external script libraries (`CryptoJS`, `lodash`, `moment`,
+  `cheerio`, `xml2Json`).
+- Automatic cookie jar across requests, mTLS `certificate` execution, and
+  per-request `proxy` execution (Go env vars `HTTP_PROXY`/`HTTPS_PROXY` apply).
+- Collection Runner, Mock Servers, Monitors, Cloud sync, and non-HTTP
+  protocols (gRPC, WebSocket, Socket.IO, MQTT).
 
 ==============================================================================
 vim:tw=78:ts=8:ft=help:norl:
