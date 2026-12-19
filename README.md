@@ -8,6 +8,8 @@ Postman-compatible HTTP client plugin for Neovim.
 
 Edit standalone `.toml` files or transparently open and save `*.postman_collection.json` as TOML buffers, then execute the `[[request]]` under your cursor using Treesitter and a Go CLI backend.
 
+![postoffice.nvim demo](./assets/demo.gif)
+
 ## Requirements
 
 - Neovim >= 0.10
