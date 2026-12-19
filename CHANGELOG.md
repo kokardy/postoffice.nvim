@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Postman Compatibility feature matrix in [README.md](./README.md) and [doc/postoffice.txt](./doc/postoffice.txt).
 - OSS community and documentation files: [SECURITY.md](./SECURITY.md), [CONTRIBUTING.md](./CONTRIBUTING.md), [CHANGELOG.md](./CHANGELOG.md), GitHub Issue/PR templates, and `Security` / `Troubleshooting` sections.
 
+### Changed
+
+- Updated GitHub Actions in [ci.yml](./.github/workflows/ci.yml) and [release.yml](./.github/workflows/release.yml) to Node.js 24-compatible pinned versions (`actions/checkout` `v7.0.1`, `actions/setup-go` `v7.1.0`, `rhysd/action-setup-vim` `v1.6.2`, `actions/upload-artifact` `v7.0.2`, `actions/download-artifact` `v8.0.2`, `softprops/action-gh-release` `v3.0.6`).
+
 ## [0.1.0] - 2026-12-17
 
 ### Added
