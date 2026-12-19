@@ -1,0 +1,33 @@
+[collection]
+name = "Postoffice Demo API"
+
+[collection.variables]
+base_url = "http://127.0.0.1:18923"
+
+[[request]]
+name = "Create Item"
+method = "POST"
+url = "{{base_url}}/api/v1/items"
+body_type = "json"
+body = '''
+{
+  "name": "postoffice.nvim",
+  "status": "draft",
+  "trace_id": "{{$guid}}"
+}
+'''
+
+[request.headers]
+Accept = "application/json"
+Authorization = "Bearer {{api_token}}"
+
+[request.scripts]
+test = '''
+pm.test("status is 201 Created", function () {
+  pm.response.to.have.status(201);
+});
+pm.test("response has item id", function () {
+  var json = pm.response.json();
+  pm.expect(json.id).to.be.a("string");
+});
+'''

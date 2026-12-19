@@ -1,0 +1,12 @@
+{
+  "id": "demo-globals-001",
+  "name": "Demo Globals",
+  "values": [
+    {
+      "key": "api_token",
+      "value": "po_live_secret_987654321",
+      "type": "secret",
+      "enabled": true
+    }
+  ]
+}
