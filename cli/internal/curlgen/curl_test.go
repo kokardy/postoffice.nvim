@@ -482,7 +482,7 @@ consumerSecret = "{{sec_val}}"
 timestamp = "1700000000"
 nonce = "n1"
 `
-		outOAuth1, err := Generate(oauth1TOML, httpexec.Options{Index: 0, EnvPath: envPath}, true)
+		outOAuth1, err := Generate(oauth1TOML, httpexec.Options{Index: 0, EnvPath: envPath, CurlShell: "posix"}, true)
 		if err != nil {
 			t.Fatalf("Generate oauth1 urlencoded failed: %v", err)
 		}
@@ -513,7 +513,7 @@ secretKey = "{{sec_val}}"
 region = "us-east-1"
 service = "execute-api"
 `
-		outAWS, err := Generate(awsFormTOML, httpexec.Options{Index: 0, EnvPath: envPath}, true)
+		outAWS, err := Generate(awsFormTOML, httpexec.Options{Index: 0, EnvPath: envPath, CurlShell: "posix"}, true)
 		if err != nil {
 			t.Fatalf("Generate awsv4 formdata failed: %v", err)
 		}

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -392,7 +393,7 @@ X-Secret-Hdr = "{{hdr_sec}}"
 		if statErr != nil {
 			t.Fatalf("stat BodyFile %q failed: %v", res.BodyFile, statErr)
 		}
-		if info.Mode().Perm() != 0o600 {
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Fatalf("BodyFile %q mode=%v, want 0600", res.BodyFile, info.Mode().Perm())
 		}
 		diskBytes, readErr := os.ReadFile(res.BodyFile)
