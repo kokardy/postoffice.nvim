@@ -921,7 +921,7 @@ url = "` + srv.URL + `/err"
 
 [request.body]
 mode = "file"
-src = "/nonexistent/{{sec_special}}/payload.bin"
+src = "../nonexistent/{{sec_special}}/payload.bin"
 `
 	if _, err := ResolveRequest(tomlErr, Options{Index: 0, EnvPath: envPath, BaseDir: dir}); err == nil {
 		t.Fatal("expected ResolveRequest error for disallowed file path")

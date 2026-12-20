@@ -46,8 +46,9 @@ token = "{{secret_tok}}"
 
 	// シークレット展開版
 	unmasked, err := Generate(tomlText, httpexec.Options{
-		Index:   0,
-		EnvPath: envPath,
+		Index:     0,
+		EnvPath:   envPath,
+		CurlShell: "posix",
 	}, false)
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
@@ -61,8 +62,9 @@ token = "{{secret_tok}}"
 
 	// マスク版
 	masked, err := Generate(tomlText, httpexec.Options{
-		Index:   0,
-		EnvPath: envPath,
+		Index:     0,
+		EnvPath:   envPath,
+		CurlShell: "posix",
 	}, true)
 	if err != nil {
 		t.Fatalf("Generate masked failed: %v", err)
@@ -405,6 +407,10 @@ nonce = "n1"
 	})
 
 	t.Run("lazy body skips reading file when auth does not require body", func(t *testing.T) {
+		outsideAbs, err := filepath.Abs(filepath.Join(filepath.Dir(dir), "nonexistent-huge-file.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		tomlAbs := `
 [[request]]
 method = "POST"
@@ -412,7 +418,7 @@ url = "https://api.example.com/upload"
 
 [request.body]
 mode = "file"
-src = "/nonexistent/path/to/huge-file.bin"
+src = ` + fmt.Sprintf("%q", filepath.ToSlash(outsideAbs)) + `
 
 [request.auth]
 type = "bearer"
@@ -428,7 +434,7 @@ token = "{{sec_val}}"
 		if err != nil {
 			t.Fatalf("expected curl Generate with AllowExternalFiles=true not to read file, got err: %v", err)
 		}
-		if !strings.Contains(outAllowed, "--data-binary '@/nonexistent/path/to/huge-file.bin'") {
+		if !strings.Contains(outAllowed, "--data-binary '@"+outsideAbs+"'") {
 			t.Fatalf("unexpected file curl output:\n%s", outAllowed)
 		}
 
