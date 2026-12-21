@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -345,7 +346,7 @@ func (m *savedRespLifecycleMachine) Check(t *rapid.T) {
 	if err != nil {
 		t.Fatalf("stat colPath failed: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected mode 0600 preserved, got %v", info.Mode().Perm())
 	}
 

@@ -193,7 +193,10 @@ func TestCleanupOldResponseFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		sym := filepath.Join(dir, now.AddDate(0, 0, -10).Format("20060102-150405")+"_GET_sym.json")
-		_ = os.Symlink(unrelated, sym)
+		symErr := os.Symlink(unrelated, sym)
+		if symErr != nil && runtime.GOOS != "windows" {
+			t.Fatalf("os.Symlink failed: %v", symErr)
+		}
 
 		// 新規書き出し (MaxAgeDays=0 -> デフォルト7日, MaxFiles=3 -> 新規 + f1 + f2 が残る)
 		saved, err := writeResponseBodyFile(responseBodyWriteOptions{
@@ -217,8 +220,10 @@ func TestCleanupOldResponseFiles(t *testing.T) {
 				t.Fatalf("expected file %q kept, got err: %v", keep, err)
 			}
 		}
-		if _, err := os.Lstat(sym); err != nil {
-			t.Fatalf("expected symlink %q untouched, got err: %v", sym, err)
+		if symErr == nil {
+			if _, err := os.Lstat(sym); err != nil {
+				t.Fatalf("expected symlink %q untouched, got err: %v", sym, err)
+			}
 		}
 	})
 
