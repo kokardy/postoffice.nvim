@@ -194,6 +194,9 @@ func TestCleanupOldResponseFiles(t *testing.T) {
 		}
 		sym := filepath.Join(dir, now.AddDate(0, 0, -10).Format("20060102-150405")+"_GET_sym.json")
 		symErr := os.Symlink(unrelated, sym)
+		if symErr != nil && runtime.GOOS != "windows" {
+			t.Fatalf("os.Symlink failed: %v", symErr)
+		}
 
 		// 新規書き出し (MaxAgeDays=0 -> デフォルト7日, MaxFiles=3 -> 新規 + f1 + f2 が残る)
 		saved, err := writeResponseBodyFile(responseBodyWriteOptions{
