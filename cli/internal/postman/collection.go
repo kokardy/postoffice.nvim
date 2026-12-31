@@ -495,28 +495,42 @@ func splitQueryFromRaw(raw string) (string, []QueryEntry) {
 
 // BuildPostmanURLObject はベース URL・クエリ・パス変数から構造化 url マップを構築する。
 func BuildPostmanURLObject(baseURL string, queries []QueryEntry, pathVars []VariableEntry) map[string]any {
-	rawURL := baseURL
+	hash := ""
+	urlWithoutHash := baseURL
+	if hashIdx := strings.Index(urlWithoutHash, "#"); hashIdx >= 0 {
+		hash = urlWithoutHash[hashIdx+1:]
+		urlWithoutHash = urlWithoutHash[:hashIdx]
+	}
+
+	cleanBase, inlineQueries := splitQueryFromRaw(urlWithoutHash)
+	allQueries := make([]QueryEntry, 0, len(inlineQueries)+len(queries))
+	allQueries = append(allQueries, inlineQueries...)
+	allQueries = append(allQueries, queries...)
+
+	rawURL := cleanBase
 	var activeParams []string
-	for _, q := range queries {
+	for _, q := range allQueries {
 		if q.Disabled {
 			continue
 		}
 		activeParams = append(activeParams, q.Key+"="+q.Value)
 	}
 	if len(activeParams) > 0 {
-		sep := "?"
-		if strings.Contains(rawURL, "?") {
-			sep = "&"
-		}
-		rawURL = rawURL + sep + strings.Join(activeParams, "&")
+		rawURL = rawURL + "?" + strings.Join(activeParams, "&")
+	}
+	if hash != "" {
+		rawURL = rawURL + "#" + hash
 	}
 
 	obj := map[string]any{
 		"raw": rawURL,
 	}
+	if hash != "" {
+		obj["hash"] = hash
+	}
 
 	// スキーム/ホスト/パスを壊さない範囲で構造化フィールドを構築
-	work := baseURL
+	work := cleanBase
 	if idx := strings.Index(work, "://"); idx > 0 {
 		proto := work[:idx]
 		if !strings.Contains(proto, "{{") {
@@ -567,9 +581,9 @@ func BuildPostmanURLObject(baseURL string, queries []QueryEntry, pathVars []Vari
 		}
 	}
 
-	if len(queries) > 0 {
-		qArr := make([]any, 0, len(queries))
-		for _, q := range queries {
+	if len(allQueries) > 0 {
+		qArr := make([]any, 0, len(allQueries))
+		for _, q := range allQueries {
 			qm := DeepCopyMap(q.Raw)
 			if qm == nil {
 				qm = map[string]any{}

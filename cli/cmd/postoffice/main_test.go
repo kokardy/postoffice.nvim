@@ -159,6 +159,198 @@ func TestCLIConvert(t *testing.T) {
 		}
 		assertErrorJSON(t, stderr, "CONVERT_ERROR")
 	})
+
+	t.Run("standalone toml-to-json stdin to stdout", func(t *testing.T) {
+		tomlBytes, err := os.ReadFile(filepath.Join("..", "..", "testdata", "standalone.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, code := runCLI(t, string(tomlBytes), "convert", "toml-to-json")
+		if code != 0 {
+			t.Fatalf("standalone toml-to-json failed (code=%d): %s", code, stderr)
+		}
+		var col map[string]any
+		if err := json.Unmarshal([]byte(stdout), &col); err != nil {
+			t.Fatalf("invalid JSON stdout: %v\n%s", err, stdout)
+		}
+		info := col["info"].(map[string]any)
+		if info["name"] != "Standalone Test Requests" {
+			t.Fatalf("info.name = %v, want Standalone Test Requests", info["name"])
+		}
+		if _, hasID := info["_postman_id"]; hasID {
+			t.Fatalf("unexpected _postman_id in standalone output: %v", info)
+		}
+
+		// No name in TOML, no flags -> "Untitled Collection"
+		noNameOut, stderr, code := runCLI(t, "[[request]]\nmethod = \"GET\"\nurl = \"https://example.com\"\n", "convert", "toml-to-json")
+		if code != 0 {
+			t.Fatalf("untitled toml-to-json failed (code=%d): %s", code, stderr)
+		}
+		var untitled map[string]any
+		if err := json.Unmarshal([]byte(noNameOut), &untitled); err != nil {
+			t.Fatal(err)
+		}
+		if untitled["info"].(map[string]any)["name"] != "Untitled Collection" {
+			t.Fatalf("expected Untitled Collection, got %v", untitled["info"])
+		}
+	})
+
+	t.Run("input output force name and fallback stem", func(t *testing.T) {
+		dir := t.TempDir()
+		unnamedTOML := "[[request]]\nmethod = \"GET\"\nurl = \"https://example.com/ping\"\n"
+		inputPath := filepath.Join(dir, "my-api.toml")
+		if err := os.WriteFile(inputPath, []byte(unnamedTOML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// --input stem fallback
+		outPath := filepath.Join(dir, "exported.postman_collection.json")
+		stdout, stderr, code := runCLI(t, "", "convert", "toml-to-json", "--input", inputPath, "--output", outPath)
+		if code != 0 {
+			t.Fatalf("toml-to-json --input --output failed (code=%d): %s", code, stderr)
+		}
+		if stdout != "" {
+			t.Fatalf("expected empty stdout when --output is set, got %q", stdout)
+		}
+		data, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var col map[string]any
+		if err := json.Unmarshal(data, &col); err != nil {
+			t.Fatal(err)
+		}
+		if col["info"].(map[string]any)["name"] != "my-api" {
+			t.Fatalf("expected fallback name my-api from --input, got %v", col["info"])
+		}
+
+		// --force false refuses to overwrite existing file and preserves content
+		origContent := `{"keep":true}`
+		if err := os.WriteFile(outPath, []byte(origContent), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(outPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, stderr, code = runCLI(t, unnamedTOML, "convert", "toml-to-json", "--output", outPath)
+		if code != 1 {
+			t.Fatalf("expected exit code 1 for existing file without --force, got %d (stderr=%s)", code, stderr)
+		}
+		assertErrorJSON(t, stderr, "FILE_EXISTS")
+		afterBytes, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(afterBytes) != origContent {
+			t.Fatalf("existing file was modified without --force: %q", string(afterBytes))
+		}
+
+		// --force true overwrites, preserves file mode, and uses --output stem (.postman_collection.json stripped)
+		_, stderr, code = runCLI(t, unnamedTOML, "convert", "toml-to-json", "--output", outPath, "--force")
+		if code != 0 {
+			t.Fatalf("toml-to-json --force failed (code=%d): %s", code, stderr)
+		}
+		fi, err := os.Stat(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("expected preserved perm 0600, got %o", fi.Mode().Perm())
+		}
+		overwrittenBytes, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var overwritten map[string]any
+		if err := json.Unmarshal(overwrittenBytes, &overwritten); err != nil {
+			t.Fatal(err)
+		}
+		if overwritten["info"].(map[string]any)["name"] != "exported" {
+			t.Fatalf("expected fallback name exported from --output, got %v", overwritten["info"])
+		}
+
+		// --name overrides fallback stem
+		namedOut := filepath.Join(dir, "other.json")
+		_, stderr, code = runCLI(t, "", "convert", "toml-to-json", "--input", inputPath, "--output", namedOut, "--name", "Custom Override")
+		if code != 0 {
+			t.Fatalf("toml-to-json --name failed (code=%d): %s", code, stderr)
+		}
+		namedBytes, err := os.ReadFile(namedOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var namedCol map[string]any
+		if err := json.Unmarshal(namedBytes, &namedCol); err != nil {
+			t.Fatal(err)
+		}
+		if namedCol["info"].(map[string]any)["name"] != "Custom Override" {
+			t.Fatalf("expected Custom Override, got %v", namedCol["info"])
+		}
+
+		// --source + --output Save As merge
+		tomlOut, stderr, code := runCLI(t, "", "convert", "json-to-toml", "--source", testdataCol)
+		if code != 0 {
+			t.Fatalf("json-to-toml failed: %s", stderr)
+		}
+		saveAsPath := filepath.Join(dir, "save-as.postman_collection.json")
+		editedTOML := strings.Replace(tomlOut, `name = "Httpbin Test Collection"`, `name = "Save As Copy"`, 1)
+		_, stderr, code = runCLI(t, editedTOML, "convert", "toml-to-json", "--source", testdataCol, "--output", saveAsPath)
+		if code != 0 {
+			t.Fatalf("toml-to-json Save As failed (code=%d): %s", code, stderr)
+		}
+		saveAsBytes, err := os.ReadFile(saveAsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saveAsCol map[string]any
+		if err := json.Unmarshal(saveAsBytes, &saveAsCol); err != nil {
+			t.Fatal(err)
+		}
+		if saveAsCol["info"].(map[string]any)["name"] != "Save As Copy" {
+			t.Fatalf("expected Save As Copy, got %v", saveAsCol["info"])
+		}
+		if _, hasEvent := saveAsCol["event"]; !hasEvent {
+			t.Fatal("expected collection event preserved in Save As output")
+		}
+	})
+
+	t.Run("output error cases", func(t *testing.T) {
+		dir := t.TempDir()
+		minimalTOML := "[[request]]\nmethod = \"GET\"\nurl = \"https://example.com\"\n"
+
+		// missing parent directory
+		missingParentOut := filepath.Join(dir, "no-such-dir", "out.json")
+		_, stderr, code := runCLI(t, minimalTOML, "convert", "toml-to-json", "--output", missingParentOut)
+		if code != 1 {
+			t.Fatalf("expected exit code 1 for missing parent dir, got %d (stderr=%s)", code, stderr)
+		}
+		assertErrorJSON(t, stderr, "WRITE_ERROR")
+
+		// directory target with --force
+		targetDir := filepath.Join(dir, "existing-dir")
+		if err := os.Mkdir(targetDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, stderr, code = runCLI(t, minimalTOML, "convert", "toml-to-json", "--output", targetDir, "--force")
+		if code != 1 {
+			t.Fatalf("expected exit code 1 for directory target with --force, got %d (stderr=%s)", code, stderr)
+		}
+		assertErrorJSON(t, stderr, "WRITE_ERROR")
+
+		// directory target without --force
+		_, stderr, code = runCLI(t, minimalTOML, "convert", "toml-to-json", "--output", targetDir)
+		if code != 1 {
+			t.Fatalf("expected exit code 1 for directory target without --force, got %d (stderr=%s)", code, stderr)
+		}
+		assertErrorJSON(t, stderr, "FILE_EXISTS")
+
+		// missing --input file
+		_, stderr, code = runCLI(t, "", "convert", "toml-to-json", "--input", filepath.Join(dir, "missing.toml"))
+		if code != 1 {
+			t.Fatalf("expected exit code 1 for missing --input, got %d (stderr=%s)", code, stderr)
+		}
+		assertErrorJSON(t, stderr, "READ_ERROR")
+	})
 }
 
 func TestCLIRun(t *testing.T) {

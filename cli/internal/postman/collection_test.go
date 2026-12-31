@@ -472,6 +472,88 @@ func TestNormalizeURLAndBuildPostmanURLObject(t *testing.T) {
 			t.Fatalf("unexpected colon-bearing template host: %v", colonTmplObj["host"])
 		}
 	})
+
+	t.Run("BuildPostmanURLObject extracts inline query and fragment", func(t *testing.T) {
+		obj := BuildPostmanURLObject("https://api.example.com/search?q=go&empty=#results", nil, nil)
+		if obj["raw"] != "https://api.example.com/search?q=go&empty=#results" {
+			t.Fatalf("unexpected raw URL: %v", obj["raw"])
+		}
+		if obj["hash"] != "results" {
+			t.Fatalf("unexpected hash: %v", obj["hash"])
+		}
+		if !reflect.DeepEqual(obj["path"], []any{"search"}) {
+			t.Fatalf("expected clean path without query/hash, got: %v", obj["path"])
+		}
+		qArr, ok := obj["query"].([]any)
+		if !ok || len(qArr) != 2 {
+			t.Fatalf("expected 2 inline query entries, got: %v", obj["query"])
+		}
+		if qArr[0].(map[string]any)["key"] != "q" || qArr[0].(map[string]any)["value"] != "go" {
+			t.Fatalf("unexpected query[0]: %v", qArr[0])
+		}
+		if qArr[1].(map[string]any)["key"] != "empty" || qArr[1].(map[string]any)["value"] != "" {
+			t.Fatalf("unexpected query[1]: %v", qArr[1])
+		}
+	})
+
+	t.Run("BuildPostmanURLObject merges inline query with explicit queries and preserves metadata", func(t *testing.T) {
+		explicit := []QueryEntry{
+			{Key: "limit", Value: "10", Raw: map[string]any{"description": "page size"}},
+			{Key: "debug", Value: "1", Disabled: true, Raw: map[string]any{"description": "debug flag"}},
+		}
+		obj := BuildPostmanURLObject("https://api.example.com/items?inline=yes#top", explicit, nil)
+		if obj["raw"] != "https://api.example.com/items?inline=yes&limit=10#top" {
+			t.Fatalf("unexpected raw URL: %v", obj["raw"])
+		}
+		if obj["hash"] != "top" {
+			t.Fatalf("unexpected hash: %v", obj["hash"])
+		}
+		if !reflect.DeepEqual(obj["path"], []any{"items"}) {
+			t.Fatalf("unexpected path: %v", obj["path"])
+		}
+		qArr := obj["query"].([]any)
+		if len(qArr) != 3 {
+			t.Fatalf("expected 3 merged queries (inline first + explicit), got %d: %v", len(qArr), qArr)
+		}
+		if qArr[0].(map[string]any)["key"] != "inline" || qArr[0].(map[string]any)["value"] != "yes" {
+			t.Fatalf("expected inline query first, got: %v", qArr[0])
+		}
+		if qArr[1].(map[string]any)["key"] != "limit" || qArr[1].(map[string]any)["description"] != "page size" {
+			t.Fatalf("expected explicit metadata preserved on query[1], got: %v", qArr[1])
+		}
+		if qArr[2].(map[string]any)["key"] != "debug" || qArr[2].(map[string]any)["disabled"] != true {
+			t.Fatalf("expected disabled query[2], got: %v", qArr[2])
+		}
+	})
+
+	t.Run("BuildPostmanURLObject preserves template variables in host path query and hash", func(t *testing.T) {
+		explicit := []QueryEntry{
+			{Key: "env", Value: "{{target_env}}"},
+		}
+		obj := BuildPostmanURLObject("{{base_url}}/users/{{user_id}}?token={{api_token}}&tag=v1#sec-{{section}}", explicit, nil)
+		if obj["raw"] != "{{base_url}}/users/{{user_id}}?token={{api_token}}&tag=v1&env={{target_env}}#sec-{{section}}" {
+			t.Fatalf("unexpected raw URL: %v", obj["raw"])
+		}
+		if obj["hash"] != "sec-{{section}}" {
+			t.Fatalf("unexpected hash: %v", obj["hash"])
+		}
+		if !reflect.DeepEqual(obj["host"], []any{"{{base_url}}"}) {
+			t.Fatalf("unexpected host: %v", obj["host"])
+		}
+		if !reflect.DeepEqual(obj["path"], []any{"users", "{{user_id}}"}) {
+			t.Fatalf("unexpected path: %v", obj["path"])
+		}
+		qArr := obj["query"].([]any)
+		if len(qArr) != 3 {
+			t.Fatalf("expected 3 queries, got %d: %v", len(qArr), qArr)
+		}
+		if qArr[0].(map[string]any)["value"] != "{{api_token}}" {
+			t.Fatalf("template variable altered in inline query: %v", qArr[0])
+		}
+		if qArr[2].(map[string]any)["value"] != "{{target_env}}" {
+			t.Fatalf("template variable altered in explicit query: %v", qArr[2])
+		}
+	})
 }
 
 func TestNormalizeVariables(t *testing.T) {

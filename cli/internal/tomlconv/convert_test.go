@@ -817,3 +817,258 @@ func TestScriptsRoundTripAndNonDestructiveEvents(t *testing.T) {
 		t.Fatalf("expected custom_hook + test preserved, got %d", len(reqEvents))
 	}
 }
+
+func TestTOMLToJSONStandalone(t *testing.T) {
+	t.Run("standalone.toml fixture", func(t *testing.T) {
+		tomlBytes, err := os.ReadFile(filepath.Join("..", "..", "testdata", "standalone.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		outBytes, err := TOMLToJSONWithOptions(string(tomlBytes), ConvertOptions{})
+		if err != nil {
+			t.Fatalf("TOMLToJSONWithOptions failed: %v", err)
+		}
+
+		var col map[string]any
+		if err := json.Unmarshal(outBytes, &col); err != nil {
+			t.Fatalf("invalid JSON output: %v\n%s", err, outBytes)
+		}
+
+		info := col["info"].(map[string]any)
+		if info["name"] != "Standalone Test Requests" {
+			t.Fatalf("info.name = %v, want Standalone Test Requests", info["name"])
+		}
+		if info["schema"] != "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" {
+			t.Fatalf("unexpected info.schema: %v", info["schema"])
+		}
+		if _, hasID := info["_postman_id"]; hasID {
+			t.Fatalf("standalone export must not generate _postman_id, got %v", info["_postman_id"])
+		}
+
+		// variables / auth
+		vars := col["variable"].([]any)
+		if len(vars) != 1 || vars[0].(map[string]any)["key"] != "base_url" {
+			t.Fatalf("unexpected collection variables: %v", vars)
+		}
+		colAuth := col["auth"].(map[string]any)
+		if colAuth["type"] != "bearer" {
+			t.Fatalf("unexpected collection auth: %v", colAuth)
+		}
+
+		items := col["item"].([]any)
+		if len(items) != 3 {
+			t.Fatalf("expected 3 items, got %d", len(items))
+		}
+
+		// item[0]: unexpanded {{var}}, disabled header/query comments restored
+		req0 := items[0].(map[string]any)["request"].(map[string]any)
+		url0 := req0["url"].(map[string]any)
+		if !strings.Contains(url0["raw"].(string), "{{base_url}}/status/:code?source=standalone-toml") {
+			t.Fatalf("unexpected item[0] url.raw: %v", url0["raw"])
+		}
+		headers0 := req0["header"].([]any)
+		if len(headers0) != 3 || headers0[2].(map[string]any)["key"] != "X-Disabled-Header" || headers0[2].(map[string]any)["disabled"] != true {
+			t.Fatalf("expected disabled header restored, got: %v", headers0)
+		}
+		queries0 := url0["query"].([]any)
+		if len(queries0) != 2 || queries0[1].(map[string]any)["key"] != "debug" || queries0[1].(map[string]any)["disabled"] != true {
+			t.Fatalf("expected disabled query restored, got: %v", queries0)
+		}
+
+		// item[1]: raw JSON body preserves {{$guid}}
+		req1 := items[1].(map[string]any)["request"].(map[string]any)
+		body1 := req1["body"].(map[string]any)
+		if body1["mode"] != "raw" || !strings.Contains(body1["raw"].(string), "{{$guid}}") {
+			t.Fatalf("unexpected item[1] body: %v", body1)
+		}
+
+		// item[2]: noauth
+		req2 := items[2].(map[string]any)["request"].(map[string]any)
+		if req2["auth"].(map[string]any)["type"] != "noauth" {
+			t.Fatalf("expected noauth on item[2], got: %v", req2["auth"])
+		}
+	})
+
+	t.Run("rich standalone TOML with folders auth bodies scripts PPB inline query and hash", func(t *testing.T) {
+		richTOML := `
+[collection.variables]
+base_url = "https://api.example.com"
+# unused = "off"
+
+[collection.protocol_profile_behavior]
+follow_redirects = false
+
+[collection.scripts]
+prerequest = "console.log('col-pre');"
+
+[[folder]]
+path = "Admin"
+description = "Admin endpoints"
+
+[folder.auth]
+type = "apikey"
+key = "X-Admin-Key"
+value = "{{admin_key}}"
+in = "header"
+
+[folder.scripts]
+test = "pm.test('folder', () => {});"
+
+[[request]]
+id = "po-item-0-0"
+name = "List Users"
+folder = "Admin"
+method = "GET"
+url = "{{base_url}}/users?active=true#list"
+
+[request.query]
+role = "editor"
+# verbose = "1"
+
+[request.headers]
+Accept = "application/json"
+# X-Old = "disabled"
+
+[request.protocol_profile_behavior]
+disable_body_pruning = true
+
+[request.scripts]
+test = "pm.test('ok', () => {});"
+
+[[request]]
+id = "custom-req-id"
+name = "Create User"
+folder = "Admin"
+method = "POST"
+url = "{{base_url}}/users"
+body_type = "json"
+body = '{"name":"{{user_name}}"}'
+`
+		outBytes, err := TOMLToJSONWithOptions(richTOML, ConvertOptions{DefaultName: "Fallback API"})
+		if err != nil {
+			t.Fatalf("TOMLToJSONWithOptions failed: %v", err)
+		}
+
+		var col map[string]any
+		if err := json.Unmarshal(outBytes, &col); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		info := col["info"].(map[string]any)
+		if info["name"] != "Fallback API" {
+			t.Fatalf("expected DefaultName fallback, got %v", info["name"])
+		}
+		if _, hasID := info["_postman_id"]; hasID {
+			t.Fatalf("must omit _postman_id for standalone export")
+		}
+		if col["protocolProfileBehavior"].(map[string]any)["followRedirects"] != false {
+			t.Fatalf("unexpected collection PPB: %v", col["protocolProfileBehavior"])
+		}
+		if len(col["event"].([]any)) != 1 {
+			t.Fatalf("expected collection prerequest event, got %v", col["event"])
+		}
+		colVars := col["variable"].([]any)
+		if len(colVars) != 2 || colVars[1].(map[string]any)["disabled"] != true {
+			t.Fatalf("expected disabled collection var restored, got %v", colVars)
+		}
+
+		folder := col["item"].([]any)[0].(map[string]any)
+		if folder["name"] != "Admin" || folder["description"] != "Admin endpoints" {
+			t.Fatalf("unexpected folder: %v", folder)
+		}
+		if folder["auth"].(map[string]any)["type"] != "apikey" {
+			t.Fatalf("unexpected folder auth: %v", folder["auth"])
+		}
+		if len(folder["event"].([]any)) != 1 {
+			t.Fatalf("expected folder test event, got %v", folder["event"])
+		}
+
+		folderItems := folder["item"].([]any)
+		item0 := folderItems[0].(map[string]any)
+		if _, hasID := item0["id"]; hasID {
+			t.Fatalf("expected po-item-* placeholder stripped on standalone export, got %v", item0["id"])
+		}
+		req0 := item0["request"].(map[string]any)
+		url0 := req0["url"].(map[string]any)
+		if url0["raw"] != "{{base_url}}/users?active=true&role=editor#list" {
+			t.Fatalf("unexpected merged raw url: %v", url0["raw"])
+		}
+		if url0["hash"] != "list" {
+			t.Fatalf("expected url.hash = list, got %v", url0["hash"])
+		}
+		if len(url0["query"].([]any)) != 3 || url0["query"].([]any)[2].(map[string]any)["disabled"] != true {
+			t.Fatalf("expected inline + explicit + disabled queries, got %v", url0["query"])
+		}
+		if item0["protocolProfileBehavior"].(map[string]any)["disableBodyPruning"] != true {
+			t.Fatalf("expected item PPB preserved")
+		}
+
+		item1 := folderItems[1].(map[string]any)
+		if item1["id"] != "custom-req-id" {
+			t.Fatalf("expected explicit non-placeholder id kept, got %v", item1["id"])
+		}
+		body1 := item1["request"].(map[string]any)["body"].(map[string]any)
+		if body1["raw"] != `{"name":"{{user_name}}"}` {
+			t.Fatalf("unexpected body1: %v", body1)
+		}
+
+		// JSON -> TOML -> JSON round-trip check
+		tmpCol := filepath.Join(t.TempDir(), "exported.postman_collection.json")
+		if err := os.WriteFile(tmpCol, outBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		roundTOML, err := JSONToTOML(tmpCol)
+		if err != nil {
+			t.Fatalf("JSONToTOML on exported JSON failed: %v", err)
+		}
+		roundBytes, err := TOMLToJSON(roundTOML, tmpCol)
+		if err != nil {
+			t.Fatalf("TOMLToJSON round-trip failed: %v", err)
+		}
+		var roundCol map[string]any
+		if err := json.Unmarshal(roundBytes, &roundCol); err != nil {
+			t.Fatal(err)
+		}
+		if roundCol["info"].(map[string]any)["name"] != "Fallback API" {
+			t.Fatalf("round-trip lost info.name: %v", roundCol["info"])
+		}
+	})
+
+	t.Run("info.name fallback rules", func(t *testing.T) {
+		minimalTOML := "[[request]]\nmethod = \"GET\"\nurl = \"https://example.com\"\n"
+
+		// standalone with no DefaultName -> "Untitled Collection"
+		out1, err := TOMLToJSONWithOptions(minimalTOML, ConvertOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c1 map[string]any
+		if err := json.Unmarshal(out1, &c1); err != nil {
+			t.Fatal(err)
+		}
+		if c1["info"].(map[string]any)["name"] != "Untitled Collection" {
+			t.Fatalf("expected Untitled Collection, got %v", c1["info"])
+		}
+
+		// baseRaw with existing non-empty name keeps existing name over DefaultName
+		doc, err := ParseTOML(minimalTOML)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mergedKeep := MergeDocumentIntoCollectionWithOptions(doc, map[string]any{
+			"info": map[string]any{"name": "Original Name", "_postman_id": "keep-id"},
+		}, "Fallback Name")
+		keepInfo := mergedKeep["info"].(map[string]any)
+		if keepInfo["name"] != "Original Name" || keepInfo["_postman_id"] != "keep-id" {
+			t.Fatalf("unexpected merged info: %v", keepInfo)
+		}
+
+		// baseRaw with empty name uses DefaultName
+		mergedFill := MergeDocumentIntoCollectionWithOptions(doc, map[string]any{
+			"info": map[string]any{"name": ""},
+		}, "Filled Name")
+		if mergedFill["info"].(map[string]any)["name"] != "Filled Name" {
+			t.Fatalf("expected Filled Name, got %v", mergedFill["info"])
+		}
+	})
+}

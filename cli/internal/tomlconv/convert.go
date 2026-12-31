@@ -200,18 +200,28 @@ type indexedFolder struct {
 	raw map[string]any
 }
 
-// TOMLToJSON は TOML テキストをパースし、sourcePath の元 collection.json へ非破壊マージした v2.1.0 JSON を返す。
-func TOMLToJSON(tomlText string, sourcePath string) ([]byte, error) {
+// ConvertOptions は TOML から Postman Collection JSON への変換オプションを表す。
+type ConvertOptions struct {
+	SourcePath  string
+	DefaultName string
+}
+
+// TOMLToJSONWithOptions は TOML テキストをパースし、オプションに従って v2.1.0 JSON を返す。
+// opts.SourcePath が空の場合はスタンドアロン新規生成として動作する。
+func TOMLToJSONWithOptions(tomlText string, opts ConvertOptions) ([]byte, error) {
 	doc, err := ParseTOML(tomlText)
 	if err != nil {
 		return nil, err
 	}
-	baseRaw, err := postman.LoadCollectionRaw(sourcePath)
-	if err != nil {
-		return nil, err
+	var baseRaw map[string]any
+	if opts.SourcePath != "" {
+		baseRaw, err = postman.LoadCollectionRaw(opts.SourcePath)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	merged := MergeDocumentIntoCollection(doc, baseRaw)
+	merged := MergeDocumentIntoCollectionWithOptions(doc, baseRaw, opts.DefaultName)
 	out, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize JSON: %w", err)
@@ -219,8 +229,19 @@ func TOMLToJSON(tomlText string, sourcePath string) ([]byte, error) {
 	return append(out, '\n'), nil
 }
 
+// TOMLToJSON は TOML テキストをパースし、sourcePath の元 collection.json へ非破壊マージした v2.1.0 JSON を返す。
+func TOMLToJSON(tomlText string, sourcePath string) ([]byte, error) {
+	return TOMLToJSONWithOptions(tomlText, ConvertOptions{SourcePath: sourcePath})
+}
+
 // MergeDocumentIntoCollection は TOML Document を元 JSON マップへ非破壊マージする。
 func MergeDocumentIntoCollection(doc *Document, baseRaw map[string]any) map[string]any {
+	return MergeDocumentIntoCollectionWithOptions(doc, baseRaw, "")
+}
+
+// MergeDocumentIntoCollectionWithOptions は TOML Document を元 JSON マップへ非破壊マージする。
+// baseRaw が nil の場合は新規コレクションを生成し、_postman_id は付与しない。
+func MergeDocumentIntoCollectionWithOptions(doc *Document, baseRaw map[string]any, defaultName string) map[string]any {
 	out := postman.DeepCopyMap(baseRaw)
 	if out == nil {
 		out = map[string]any{}
@@ -241,8 +262,20 @@ func MergeDocumentIntoCollection(doc *Document, baseRaw map[string]any) map[stri
 	}
 	if doc.Collection.Name != "" {
 		info["name"] = doc.Collection.Name
-	} else if _, exists := info["name"]; !exists {
-		info["name"] = ""
+	} else if baseRaw != nil {
+		if postman.ExtractString(info["name"]) == "" {
+			if defaultName != "" {
+				info["name"] = defaultName
+			} else {
+				info["name"] = ""
+			}
+		}
+	} else {
+		if defaultName != "" {
+			info["name"] = defaultName
+		} else {
+			info["name"] = "Untitled Collection"
+		}
 	}
 	info["schema"] = postman.CollectionV21Schema
 	updateDescriptionField(info, doc.Collection.Description)
@@ -352,7 +385,7 @@ func buildMergedItem(r Request, orig *indexedItem) map[string]any {
 
 	// id の維持ルール: 元から明示 id がある場合や仮 ID 以外が指定された場合は保持
 	if r.ID != "" {
-		if orig == nil || orig.hadExplicitID || !strings.HasPrefix(r.ID, placeholderIDPrefix) {
+		if (orig != nil && orig.hadExplicitID) || !strings.HasPrefix(r.ID, placeholderIDPrefix) {
 			itemMap["id"] = r.ID
 		} else {
 			delete(itemMap, "id")
