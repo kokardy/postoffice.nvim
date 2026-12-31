@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/kokardy/postoffice.nvim/cli/internal/curlgen"
@@ -17,15 +18,19 @@ import (
 
 const maxStdinBytes int64 = 16 * 1024 * 1024 // 16 MB
 
-func readStdinLimited(r io.Reader, limit int64) ([]byte, error) {
+func readLimited(r io.Reader, limit int64, source string) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("stdin exceeded maximum size limit (%d bytes)", limit)
+		return nil, fmt.Errorf("%s exceeded maximum size limit (%d bytes)", source, limit)
 	}
 	return data, nil
+}
+
+func readStdinLimited(r io.Reader, limit int64) ([]byte, error) {
+	return readLimited(r, limit, "stdin")
 }
 
 type cliErrorPayload struct {
@@ -65,41 +70,232 @@ func main() {
 	}
 }
 
+var errFileExists = errors.New("output file already exists")
+
 func runConvert(args []string) {
 	if len(args) < 1 {
 		exitErr("INVALID_ARGS", "convert subcommand is required (json-to-toml | toml-to-json)", 1)
 	}
 	mode := args[0]
-	fs := flag.NewFlagSet("convert "+mode, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	source := fs.String("source", "", "collection.json path")
-	if err := fs.Parse(args[1:]); err != nil {
-		exitErr("INVALID_ARGS", err.Error(), 1)
-	}
-	if *source == "" {
-		exitErr("INVALID_ARGS", "--source is required", 1)
-	}
 
 	switch mode {
 	case "json-to-toml":
+		fs := flag.NewFlagSet("convert json-to-toml", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		source := fs.String("source", "", "collection.json path")
+		if err := fs.Parse(args[1:]); err != nil {
+			exitErr("INVALID_ARGS", err.Error(), 1)
+		}
+		if *source == "" {
+			exitErr("INVALID_ARGS", "--source is required", 1)
+		}
 		out, err := tomlconv.JSONToTOML(*source)
 		if err != nil {
 			exitErrFrom("CONVERT_ERROR", err, 2)
 		}
 		fmt.Print(out)
 	case "toml-to-json":
-		stdinBytes, err := readStdinLimited(os.Stdin, maxStdinBytes)
+		fs := flag.NewFlagSet("convert toml-to-json", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		source := fs.String("source", "", "collection.json path (optional; omit for standalone export)")
+		input := fs.String("input", "", "input TOML file path (defaults to stdin)")
+		output := fs.String("output", "", "output collection.json path (defaults to stdout)")
+		force := fs.Bool("force", false, "overwrite existing output file")
+		name := fs.String("name", "", "fallback collection name when omitted in TOML")
+		if err := fs.Parse(args[1:]); err != nil {
+			exitErr("INVALID_ARGS", err.Error(), 1)
+		}
+
+		var tomlBytes []byte
+		var err error
+		if *input != "" {
+			f, openErr := os.Open(*input)
+			if openErr != nil {
+				exitErr("READ_ERROR", openErr.Error(), 1)
+			}
+			tomlBytes, err = readLimited(f, maxStdinBytes, "input file")
+			_ = f.Close()
+		} else {
+			tomlBytes, err = readStdinLimited(os.Stdin, maxStdinBytes)
+		}
 		if err != nil {
 			exitErr("READ_ERROR", err.Error(), 1)
 		}
-		out, err := tomlconv.TOMLToJSON(string(stdinBytes), *source)
+
+		defaultName := resolveCollectionDefaultName(*name, *input, *output, *source)
+		out, err := tomlconv.TOMLToJSONWithOptions(string(tomlBytes), tomlconv.ConvertOptions{
+			SourcePath:  *source,
+			DefaultName: defaultName,
+		})
 		if err != nil {
 			exitErrFrom("CONVERT_ERROR", err, 2)
 		}
-		os.Stdout.Write(out)
+
+		if *output == "" {
+			if _, err := os.Stdout.Write(out); err != nil {
+				exitErr("WRITE_ERROR", err.Error(), 1)
+			}
+			return
+		}
+		if err := writeOutputFileAtomic(*output, out, *force); err != nil {
+			if errors.Is(err, errFileExists) {
+				exitErr("FILE_EXISTS", err.Error(), 1)
+			}
+			exitErr("WRITE_ERROR", err.Error(), 1)
+		}
 	default:
 		exitErr("UNKNOWN_COMMAND", fmt.Sprintf("unknown convert mode: %s", mode), 1)
 	}
+}
+
+func resolveCollectionDefaultName(nameFlag, inputPath, outputPath, sourcePath string) string {
+	if n := strings.TrimSpace(nameFlag); n != "" {
+		return n
+	}
+	if inputPath != "" {
+		base := filepath.Base(inputPath)
+		ext := filepath.Ext(base)
+		stem := strings.TrimSuffix(base, ext)
+		if stem != "" && stem != "." && stem != ".." {
+			return stem
+		}
+	}
+	if outputPath != "" {
+		base := filepath.Base(outputPath)
+		lower := strings.ToLower(base)
+		switch {
+		case strings.HasSuffix(lower, ".postman_collection.json"):
+			if stem := base[:len(base)-len(".postman_collection.json")]; stem != "" && stem != "." && stem != ".." {
+				return stem
+			}
+		case strings.HasSuffix(lower, ".json"):
+			if stem := base[:len(base)-len(".json")]; stem != "" && stem != "." && stem != ".." {
+				return stem
+			}
+		default:
+			if base != "" && base != "." && base != ".." {
+				return base
+			}
+		}
+	}
+	if sourcePath == "" {
+		return "Untitled Collection"
+	}
+	return ""
+}
+
+func writeOutputFileAtomic(path string, data []byte, force bool) error {
+	dir := filepath.Dir(path)
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("output directory does not exist or is inaccessible: %w", err)
+	}
+	if !dirInfo.IsDir() {
+		return fmt.Errorf("output parent path is not a directory: %s", dir)
+	}
+
+	if !force {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("%w: %s (use --force to overwrite)", errFileExists, path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("failed to inspect output path: %w", err)
+		}
+
+		// Stage in a same-directory temp file and publish via hard link so creation is
+		// both crash-atomic and guaranteed not to overwrite existing files or follow symlinks.
+		tmpFile, err := os.CreateTemp(dir, ".postoffice-*.tmp")
+		if err != nil {
+			return fmt.Errorf("failed to create temporary file: %w", err)
+		}
+		tmpPath := tmpFile.Name()
+		defer func() {
+			_ = os.Remove(tmpPath)
+		}()
+
+		if _, err := tmpFile.Write(data); err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("failed to write temporary file: %w", err)
+		}
+		if err := tmpFile.Sync(); err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("failed to sync temporary file: %w", err)
+		}
+		if err := tmpFile.Close(); err != nil {
+			return fmt.Errorf("failed to close temporary file: %w", err)
+		}
+		if err := os.Link(tmpPath, path); err != nil {
+			if os.IsExist(err) {
+				return fmt.Errorf("%w: %s (use --force to overwrite)", errFileExists, path)
+			}
+			return fmt.Errorf("failed to publish output file: %w", err)
+		}
+		return nil
+	}
+
+	targetPath := path
+	perm := os.FileMode(0o600)
+	preservePerm := false
+	if linfo, err := os.Lstat(path); err == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			resolved, evalErr := filepath.EvalSymlinks(path)
+			if evalErr != nil {
+				return fmt.Errorf("failed to resolve symlink output path: %w", evalErr)
+			}
+			rinfo, statErr := os.Stat(resolved)
+			if statErr != nil {
+				return fmt.Errorf("failed to stat resolved output path: %w", statErr)
+			}
+			if !rinfo.Mode().IsRegular() {
+				return fmt.Errorf("output path is not a regular file: %s", path)
+			}
+			targetPath = resolved
+			perm = rinfo.Mode().Perm()
+			preservePerm = true
+		} else if !linfo.Mode().IsRegular() {
+			return fmt.Errorf("output path is not a regular file: %s", path)
+		} else {
+			perm = linfo.Mode().Perm()
+			preservePerm = true
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to inspect output path: %w", err)
+	}
+
+	tmpDir := filepath.Dir(targetPath)
+	tmpFile, err := os.CreateTemp(tmpDir, ".postoffice-*.tmp")
+	if err != nil {
+		return fmt.Errorf("failed to create temporary file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("failed to write temporary file: %w", err)
+	}
+	if preservePerm {
+		if err := tmpFile.Chmod(perm); err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("failed to set output file permissions: %w", err)
+		}
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("failed to sync temporary file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("failed to close temporary file: %w", err)
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return fmt.Errorf("failed to rename temporary file: %w", err)
+	}
+	cleanup = false
+	return nil
 }
 
 func runExec(args []string) {

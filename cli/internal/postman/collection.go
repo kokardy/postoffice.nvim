@@ -33,6 +33,7 @@ type QueryEntry struct {
 	Disabled    bool
 	Description any
 	Raw         map[string]any
+	rawPair     string
 }
 
 // VariableEntry はコレクション/フォルダ/パス変数を表す。
@@ -452,15 +453,65 @@ func assembleRawURLFromObject(m map[string]any) string {
 	return b.String()
 }
 
+func indexOutsideTemplate(s string, target byte) int {
+	inTemplate := false
+	for i := 0; i < len(s); i++ {
+		if !inTemplate && i+1 < len(s) && s[i] == '{' && s[i+1] == '{' {
+			inTemplate = true
+			i++
+			continue
+		}
+		if inTemplate && i+1 < len(s) && s[i] == '}' && s[i+1] == '}' {
+			inTemplate = false
+			i++
+			continue
+		}
+		if !inTemplate && s[i] == target {
+			return i
+		}
+	}
+	return -1
+}
+
+func encodeQueryPartOutsideTemplates(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inTemplate := false
+	for i := 0; i < len(s); i++ {
+		if !inTemplate && i+1 < len(s) && s[i] == '{' && s[i+1] == '{' {
+			inTemplate = true
+			b.WriteString("{{")
+			i++
+			continue
+		}
+		if inTemplate && i+1 < len(s) && s[i] == '}' && s[i+1] == '}' {
+			inTemplate = false
+			b.WriteString("}}")
+			i++
+			continue
+		}
+		ch := s[i]
+		if !inTemplate {
+			switch ch {
+			case '%', '&', '=', '#', '+', ' ':
+				fmt.Fprintf(&b, "%%%02X", ch)
+				continue
+			}
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
 func splitQueryFromRaw(raw string) (string, []QueryEntry) {
 	if raw == "" {
 		return "", nil
 	}
-	// フラグメントがあれば除去対象として位置確認
-	if hashIdx := strings.Index(raw, "#"); hashIdx >= 0 {
+	// フラグメントがあれば除去対象として位置確認（{{...}} 内は無視）
+	if hashIdx := indexOutsideTemplate(raw, '#'); hashIdx >= 0 {
 		raw = raw[:hashIdx]
 	}
-	qIdx := strings.Index(raw, "?")
+	qIdx := indexOutsideTemplate(raw, '?')
 	if qIdx < 0 {
 		return raw, nil
 	}
@@ -486,8 +537,9 @@ func splitQueryFromRaw(raw string) (string, []QueryEntry) {
 			}
 		}
 		entries = append(entries, QueryEntry{
-			Key:   k,
-			Value: v,
+			Key:     k,
+			Value:   v,
+			rawPair: pair,
 		})
 	}
 	return base, entries
@@ -495,28 +547,46 @@ func splitQueryFromRaw(raw string) (string, []QueryEntry) {
 
 // BuildPostmanURLObject はベース URL・クエリ・パス変数から構造化 url マップを構築する。
 func BuildPostmanURLObject(baseURL string, queries []QueryEntry, pathVars []VariableEntry) map[string]any {
-	rawURL := baseURL
+	hash := ""
+	urlWithoutHash := baseURL
+	if hashIdx := indexOutsideTemplate(urlWithoutHash, '#'); hashIdx >= 0 {
+		hash = urlWithoutHash[hashIdx+1:]
+		urlWithoutHash = urlWithoutHash[:hashIdx]
+	}
+
+	cleanBase, inlineQueries := splitQueryFromRaw(urlWithoutHash)
+	allQueries := make([]QueryEntry, 0, len(inlineQueries)+len(queries))
+	allQueries = append(allQueries, inlineQueries...)
+	allQueries = append(allQueries, queries...)
+
+	rawURL := cleanBase
 	var activeParams []string
-	for _, q := range queries {
+	for _, q := range allQueries {
 		if q.Disabled {
 			continue
 		}
-		activeParams = append(activeParams, q.Key+"="+q.Value)
+		if q.rawPair != "" {
+			activeParams = append(activeParams, q.rawPair)
+		} else {
+			activeParams = append(activeParams, encodeQueryPartOutsideTemplates(q.Key)+"="+encodeQueryPartOutsideTemplates(q.Value))
+		}
 	}
 	if len(activeParams) > 0 {
-		sep := "?"
-		if strings.Contains(rawURL, "?") {
-			sep = "&"
-		}
-		rawURL = rawURL + sep + strings.Join(activeParams, "&")
+		rawURL = rawURL + "?" + strings.Join(activeParams, "&")
+	}
+	if hash != "" {
+		rawURL = rawURL + "#" + hash
 	}
 
 	obj := map[string]any{
 		"raw": rawURL,
 	}
+	if hash != "" {
+		obj["hash"] = hash
+	}
 
 	// スキーム/ホスト/パスを壊さない範囲で構造化フィールドを構築
-	work := baseURL
+	work := cleanBase
 	if idx := strings.Index(work, "://"); idx > 0 {
 		proto := work[:idx]
 		if !strings.Contains(proto, "{{") {
@@ -567,9 +637,9 @@ func BuildPostmanURLObject(baseURL string, queries []QueryEntry, pathVars []Vari
 		}
 	}
 
-	if len(queries) > 0 {
-		qArr := make([]any, 0, len(queries))
-		for _, q := range queries {
+	if len(allQueries) > 0 {
+		qArr := make([]any, 0, len(allQueries))
+		for _, q := range allQueries {
 			qm := DeepCopyMap(q.Raw)
 			if qm == nil {
 				qm = map[string]any{}
