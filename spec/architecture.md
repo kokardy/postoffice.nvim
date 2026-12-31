@@ -158,13 +158,13 @@ TOML テキストを Postman Collection v2.1.0 JSON へ変換します。`--sour
 
 - **引数**:
   - `--source <path>`: マージ基準となる元 `collection.json` のパス（任意）
-  - `--input <path>`: 入力 TOML ファイルのパス（任意、省略時は `stdin`）
+  - `--input <path>`: 入力 TOML ファイルのパス（任意、省略時は `stdin`、上限 16 MB）
   - `--output <path>`: 出力 JSON ファイルのパス（任意、省略時は `stdout`）
-  - `--force`: `--output` 指定時に既存ファイルの上書きを許可するフラグ（任意、未指定時は既存ファイルがあると `FILE_EXISTS` エラー）
-  - `--name <name>`: `--source` 省略時かつ `[collection].name` が未設定／空のときに使用する `info.name` フォールバック（任意）
-- **入力**: `--input` ファイルまたは `stdin` の TOML テキスト
+  - `--force`: `--output` 指定時に既存ファイルの上書きを許可するフラグ（任意、未指定時は既存ファイルがあると `FILE_EXISTS` エラー・終了コード `1`）
+  - `--name <name>`: `[collection].name` および `--source` の既存 `info.name` が未設定／空のときに使用する `info.name` フォールバック（任意）
+- **入力**: `--input` ファイルまたは `stdin` の TOML テキスト（上限 16 MB）
 - **出力**: `--output` ファイルまたは `stdout` の Postman Collection v2.1.0 JSON テキスト
-- **エラーコード**: `FILE_EXISTS`（`--output` 既存かつ `--force` 未指定時）等
+- **エラーコード**: `FILE_EXISTS`（`--output` 既存かつ `--force` 未指定時、終了コード `1`）等
 
 #### 3. `postoffice run`
 指定インデックスの `[[request]]` を変数展開・認証解決した上で HTTP 実行し、レスポンスとトレース情報を返します。

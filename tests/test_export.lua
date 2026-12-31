@@ -160,11 +160,19 @@ exit 1
     assert.equals("Cancelled", cancel_err)
     assert.is_nil((vim.uv or vim.loop).fs_lstat(args_file))
 
-    -- 2. Cancel with empty string -> does not call CLI
+    -- 2. Cancel with empty string -> does not call CLI and invokes on_done(nil, "Cancelled")
     vim.ui.input = function(_, cb)
       cb("   ")
     end
-    postoffice.export(nil)
+    local ws_path, ws_err
+    postoffice.export(nil, {
+      on_done = function(p, e)
+        ws_path = p
+        ws_err = e
+      end,
+    })
+    assert.is_nil(ws_path)
+    assert.equals("Cancelled", ws_err)
     assert.is_nil((vim.uv or vim.loop).fs_lstat(args_file))
 
     -- 3. Confirm default path -> writes file
@@ -438,5 +446,150 @@ exit 1
     assert.contains("invalid TOML syntax", e)
     assert.equals(vim.log.levels.ERROR, notifications[#notifications].level)
     assert.is_nil((vim.uv or vim.loop).fs_lstat(out_json))
+  end)
+
+  ctx.it("handles review regression edge cases (special paths, non-regular targets, response buf, quoted headers, multiline)", function()
+    local uv = vim.uv or vim.loop
+    local args_file = tmp_dir .. "/edge-args.txt"
+    local stdin_file = tmp_dir .. "/edge-stdin.toml"
+    setup_mock_cli(args_file, stdin_file, '{"info":{"name":"Edge"}}\n')
+
+    local notifications = {}
+    vim.notify = function(msg, level)
+      table.insert(notifications, { msg = msg, level = level })
+    end
+
+    -- 1. Reject postoffice://response even if filetype=toml
+    local resp_buf = vim.api.nvim_create_buf(false, true)
+    table.insert(opened_bufs, resp_buf)
+    vim.api.nvim_buf_set_name(resp_buf, "postoffice://response")
+    vim.bo[resp_buf].filetype = "toml"
+    local rp, re
+    postoffice.export(tmp_dir .. "/from-resp.json", {
+      bufnr = resp_buf,
+      on_done = function(p, err)
+        rp, re = p, err
+      end,
+    })
+    assert.is_nil(rp)
+    assert.contains("postoffice://response", re)
+
+    -- 2. Invalid bufnr
+    local ip, ie
+    postoffice.export(tmp_dir .. "/badbuf.json", {
+      bufnr = 999999,
+      on_done = function(p, err)
+        ip, ie = p, err
+      end,
+    })
+    assert.is_nil(ip)
+    assert.contains("Invalid buffer", ie)
+
+    -- 3. Quoted / spaced [ "collection" ] and [collection . "variables"] headers accepted
+    local quoted_buf = open_scratch_toml(tmp_dir .. "/quoted.toml", {
+      '[ "collection" ]',
+      'name = "Quoted"',
+      '[collection . "variables"]',
+      'a = "1"',
+    })
+    assert.is_true(vars.has_postoffice_sections(quoted_buf))
+
+    -- 4. Multiline string containing fake [collection] / [[request]] rejected
+    local fake_buf = open_scratch_toml(tmp_dir .. "/fake.toml", {
+      "[package]",
+      'description = """',
+      "[collection]",
+      "[[request]]",
+      'url = "https://example.com"',
+      '"""',
+    })
+    assert.is_false(vars.has_postoffice_sections(fake_buf))
+
+    -- 5. Special path char (#1.json) is NOT expanded by vim.fn.expand
+    local src_buf = open_scratch_toml(tmp_dir .. "/valid.toml", {
+      "[[request]]",
+      'url = "https://example.com"',
+    })
+    local hash_out = tmp_dir .. "/#1.json"
+    local hp, he
+    postoffice.export(hash_out, {
+      bufnr = src_buf,
+      on_done = function(p, err)
+        hp, he = p, err
+      end,
+    })
+    assert.is_nil(he)
+    assert.equals(hash_out, hp)
+    assert.equals('{"info":{"name":"Edge"}}\n', h.read_file(hash_out))
+
+    -- 6. Unnamed buffer with explicit path derives --name from target_path stem
+    local unnamed_buf = open_scratch_toml("", {
+      "[[request]]",
+      'url = "https://example.com/u"',
+    })
+    local u_out = tmp_dir .. "/my-unnamed.postman_collection.json"
+    local up, ue
+    postoffice.export(u_out, {
+      bufnr = unnamed_buf,
+      on_done = function(p, err)
+        up, ue = p, err
+      end,
+    })
+    assert.is_nil(ue)
+    assert.equals(u_out, up)
+    assert.contains("--name my-unnamed", h.read_file(args_file))
+
+    -- 7. Directory target rejected without suggesting :PostofficeExport!
+    local dir_target = tmp_dir .. "/target-dir"
+    vim.fn.mkdir(dir_target, "p")
+    local dp, de
+    postoffice.export(dir_target, {
+      bufnr = src_buf,
+      on_done = function(p, err)
+        dp, de = p, err
+      end,
+    })
+    assert.is_nil(dp)
+    assert.contains("non-regular target", de)
+    assert.is_false(de:find(":PostofficeExport!", 1, true) ~= nil)
+
+    -- 8. Dangling symlink rejected without ! (does not follow link)
+    local dangling = tmp_dir .. "/dangling.json"
+    local dangling_target = tmp_dir .. "/never-created.json"
+    if uv.fs_symlink(dangling_target, dangling) then
+      local sp, se
+      postoffice.export(dangling, {
+        bufnr = src_buf,
+        on_done = function(p, err)
+          sp, se = p, err
+        end,
+      })
+      assert.is_nil(sp)
+      assert.contains(":PostofficeExport!", se)
+      assert.is_nil(uv.fs_lstat(dangling_target))
+    end
+
+    -- 9. postoffice:// non-bang collision (and default prompt = orig_json)
+    local orig_json = tmp_dir .. "/existing-src.postman_collection.json"
+    h.write_file(orig_json, '{"info":{"name":"Orig"}}\n')
+    buffer.open(orig_json)
+    local vbuf = vim.api.nvim_get_current_buf()
+    table.insert(opened_bufs, vbuf)
+    local v_prompt
+    vim.ui.input = function(opts, cb)
+      v_prompt = opts.default
+      cb(opts.default)
+    end
+    local vp, ve
+    postoffice.export(nil, {
+      bufnr = vbuf,
+      on_done = function(p, err)
+        vp, ve = p, err
+      end,
+    })
+    assert.equals(orig_json, v_prompt)
+    assert.is_nil(vp)
+    assert.contains(":PostofficeExport!", ve)
+    assert.equals('{"info":{"name":"Orig"}}\n', h.read_file(orig_json))
   end)
 end)

@@ -509,6 +509,79 @@ local function parse_toml_kv_line(line)
   end
 end
 
+---@param header string
+---@return string|nil
+local function normalize_toml_header(header)
+  local segments = {}
+  local i = 1
+  local n = #header
+  while i <= n do
+    while i <= n and header:sub(i, i):match("%s") do
+      i = i + 1
+    end
+    if i > n then
+      break
+    end
+    local ch = header:sub(i, i)
+    local seg
+    if ch == '"' then
+      local j = i + 1
+      local buf = {}
+      while j <= n do
+        local c = header:sub(j, j)
+        if c == "\\" and j < n then
+          table.insert(buf, header:sub(j, j + 1))
+          j = j + 2
+        elseif c == '"' then
+          break
+        else
+          table.insert(buf, c)
+          j = j + 1
+        end
+      end
+      if j > n then
+        return nil
+      end
+      seg = M.decode_basic_string(table.concat(buf), false)
+      i = j + 1
+    elseif ch == "'" then
+      local close_idx = header:find("'", i + 1, true)
+      if not close_idx then
+        return nil
+      end
+      seg = header:sub(i + 1, close_idx - 1)
+      i = close_idx + 1
+    else
+      local start_idx = i
+      while i <= n do
+        local c = header:sub(i, i)
+        if c == "." or c:match("%s") then
+          break
+        end
+        i = i + 1
+      end
+      seg = header:sub(start_idx, i - 1)
+      if seg == "" then
+        return nil
+      end
+    end
+    table.insert(segments, seg)
+    while i <= n and header:sub(i, i):match("%s") do
+      i = i + 1
+    end
+    if i <= n then
+      if header:sub(i, i) ~= "." then
+        return nil
+      end
+      i = i + 1
+    end
+  end
+  if #segments == 0 then
+    return nil
+  end
+  return table.concat(segments, ".")
+end
+
 ---@param trimmed string
 ---@return string|nil kind ("array"|"table"), string|nil header
 local function parse_toml_header(trimmed)
@@ -517,7 +590,8 @@ local function parse_toml_header(trimmed)
     if header then
       local target = vim.trim(header)
       if target ~= "" and not target:find("[%[%]]") then
-        return "array", target
+        local normalized = normalize_toml_header(target)
+        return normalized and "array" or nil, normalized
       end
     end
     return nil, nil
@@ -526,7 +600,8 @@ local function parse_toml_header(trimmed)
     if header then
       local target = vim.trim(header)
       if target ~= "" and not target:find("[%[%]]") then
-        return "table", target
+        local normalized = normalize_toml_header(target)
+        return normalized and "table" or nil, normalized
       end
     end
     return nil, nil

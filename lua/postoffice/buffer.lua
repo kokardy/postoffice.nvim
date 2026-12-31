@@ -165,20 +165,77 @@ local function write_file_atomic(path, content, opts)
   local default_mode = tonumber("644", 8)
 
   if opts.exclusive then
-    local fd, open_err, err_name = uv.fs_open(path, "wx", default_mode)
-    if not fd then
-      return false, open_err, err_name
+    local max_attempts = opts.max_attempts or 16
+    local rand_fn = opts.random_hex or generate_random_hex
+    local is_win = vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1
+    local dir = vim.fs.dirname(path)
+    if not dir or dir == "" then
+      dir = "."
     end
+    local sep = (dir:sub(-1) == "/" or dir:sub(-1) == "\\") and "" or "/"
+
+    local fd, tmp_path, last_err, last_err_name
+    for _ = 1, max_attempts do
+      local candidate = string.format("%s%s.postoffice.tmp.%d.%s", dir, sep, vim.fn.getpid(), rand_fn())
+      local opened_fd, open_err, err_name = uv.fs_open(candidate, "wx", default_mode)
+      if opened_fd then
+        fd = opened_fd
+        tmp_path = candidate
+        break
+      end
+      last_err = open_err
+      last_err_name = err_name
+      if err_name ~= "EEXIST" and not tostring(open_err or ""):match("^EEXIST") then
+        return false, open_err, err_name
+      end
+    end
+    if not fd then
+      return false, last_err or "Failed to create temporary file", last_err_name
+    end
+
     local ok_write, write_err = write_all_to_fd(fd, content)
     if not ok_write then
       pcall(uv.fs_close, fd)
-      pcall(uv.fs_unlink, path)
+      pcall(uv.fs_unlink, tmp_path)
       return false, write_err, nil
     end
     local ok_close, close_err, close_err_name = uv.fs_close(fd)
     if not ok_close then
-      pcall(uv.fs_unlink, path)
+      pcall(uv.fs_unlink, tmp_path)
       return false, close_err, close_err_name
+    end
+
+    if not is_win and type(uv.fs_link) == "function" then
+      local ok_link, link_err, link_err_name = uv.fs_link(tmp_path, path)
+      pcall(uv.fs_unlink, tmp_path)
+      if ok_link then
+        return true, nil, nil
+      end
+      if
+        link_err_name == "EEXIST"
+        or tostring(link_err or ""):match("^EEXIST")
+        or (link_err_name ~= "ENOSYS" and link_err_name ~= "EPERM" and link_err_name ~= "EXDEV")
+      then
+        return false, link_err, link_err_name
+      end
+    else
+      pcall(uv.fs_unlink, tmp_path)
+    end
+
+    local direct_fd, direct_err, direct_err_name = uv.fs_open(path, "wx", default_mode)
+    if not direct_fd then
+      return false, direct_err, direct_err_name
+    end
+    local ok_dw, dw_err = write_all_to_fd(direct_fd, content)
+    if not ok_dw then
+      pcall(uv.fs_close, direct_fd)
+      pcall(uv.fs_unlink, path)
+      return false, dw_err, nil
+    end
+    local ok_dc, dc_err, dc_err_name = uv.fs_close(direct_fd)
+    if not ok_dc then
+      pcall(uv.fs_unlink, path)
+      return false, dc_err, dc_err_name
     end
     return true, nil, nil
   end
@@ -348,6 +405,10 @@ function M.export(path, opts)
   end
 
   local buf_name = vim.api.nvim_buf_get_name(bufnr)
+  if buf_name == "postoffice://response" then
+    fail("Cannot export the postoffice://response buffer")
+    return
+  end
   local is_virtual = vim.startswith(buf_name, URI_PREFIX)
 
   if not is_virtual and not require("postoffice.vars").has_postoffice_sections(bufnr) then
@@ -361,10 +422,21 @@ function M.export(path, opts)
       finish(nil, "Cancelled")
       return
     end
-    local target_path = vim.fn.fnamemodify(vim.fn.expand(trimmed), ":p")
-    if not bang and uv.fs_lstat(target_path) ~= nil then
-      fail("File already exists: " .. target_path .. " (use :PostofficeExport! to overwrite)")
+    if trimmed:find("[\r\n]") then
+      fail("Invalid export path")
       return
+    end
+    local target_path = vim.fn.fnamemodify(trimmed, ":p")
+    local existing = uv.fs_lstat(target_path)
+    if existing ~= nil then
+      if existing.type ~= "file" and existing.type ~= "link" then
+        fail(string.format("Cannot export to non-regular target (%s): %s", tostring(existing.type), target_path))
+        return
+      end
+      if not bang then
+        fail("File already exists: " .. target_path .. " (use :PostofficeExport! to overwrite)")
+        return
+      end
     end
 
     local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)

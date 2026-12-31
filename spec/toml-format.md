@@ -340,8 +340,11 @@ pm.test("ok", function () {
 
 1. **`info.name` のフォールバック優先順位**:
    - `[collection]` の `name` が非空文字列の場合はその値を使用
-   - 未設定または空の場合は CLI `--name` オプションの値を使用（`:PostofficeExport` では `.toml` 等の拡張子を除いたファイル名または出力先ファイル名のステムを自動付与）
-   - いずれも未指定の場合は既定値（例: `"Collection"` または空文字）を使用
+   - `--source` 指定時は元 JSON の既存 `info.name` を維持
+   - 上記が未設定または空の場合は CLI `--name` オプションの値を使用（`:PostofficeExport` ではスタンドアロン時に `.toml` 等の拡張子を除いたファイル名または出力先ファイル名のステムを自動付与）
+   - `--input` ファイル名の拡張子除去ステム
+   - `--output` ファイル名の `.postman_collection.json` / `.json` 除去ステム（`.` / `..` は除外）
+   - `--source` 省略時は既定値 `"Untitled Collection"`（`--source` 指定時は `""`）
 2. **`info._postman_id` の省略**:
    - スタンドアロン新規エクスポート時は `_postman_id` を生成せず省略し、差分ノイズや意図しないランダム ID 付与を避けます（`info.schema` は v2.1.0 スキーマ URL を設定）。
 3. **インライン URL クエリ・フラグメントの正規化**:
