@@ -183,6 +183,15 @@ function M.reset_postoffice_state()
   local saved_responses = require("postoffice.saved_responses")
 
   config.setup({})
+  if package.loaded["postoffice.lsp"] then
+    local lsp_clients = vim.lsp.get_clients({ name = "postoffice" })
+    if #lsp_clients > 0 then
+      package.loaded["postoffice.lsp"].stop()
+      vim.wait(200, function()
+        return #vim.lsp.get_clients({ name = "postoffice" }) == 0
+      end, 5)
+    end
+  end
   env._buf_envs = {}
   env._scope_default_envs = {}
   saved_responses._last_context = nil

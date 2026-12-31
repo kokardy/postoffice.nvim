@@ -99,14 +99,30 @@ local function validate_config(opts, health)
   if type(diag_enabled) ~= "boolean" then
     health.warn(string.format("Invalid `diagnostics.enabled` (%s); expected a boolean", tostring(diag_enabled)))
   end
+
+  local lsp_enabled = nil
+  local lsp_hover = nil
+  if type(opts.lsp) == "table" then
+    lsp_enabled = opts.lsp.enabled
+    lsp_hover = opts.lsp.hover
+  end
+  if type(lsp_enabled) ~= "boolean" then
+    health.warn(string.format("Invalid `lsp.enabled` (%s); expected a boolean", tostring(lsp_enabled)))
+  end
+  if type(lsp_hover) ~= "boolean" then
+    health.warn(string.format("Invalid `lsp.hover` (%s); expected a boolean", tostring(lsp_hover)))
+  end
+
   health.info(
     string.format(
-      "Config: split_direction=%s, timeout_ms=%s, max_redirects=%s, scripts.enabled=%s, diagnostics.enabled=%s, curl_shell=%s",
+      "Config: split_direction=%s, timeout_ms=%s, max_redirects=%s, scripts.enabled=%s, diagnostics.enabled=%s, lsp.enabled=%s, lsp.hover=%s, curl_shell=%s",
       tostring(split_dir),
       tostring(timeout_ms),
       tostring(max_redirects),
       tostring(scripts_enabled),
       tostring(diag_enabled),
+      tostring(lsp_enabled),
+      tostring(lsp_hover),
       tostring(curl_shell)
     )
   )

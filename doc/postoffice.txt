@@ -128,6 +128,10 @@ Optional setup function. Calling it merges `{opts}` deeply with defaults: >lua
     diagnostics = {
       enabled = true,
     },
+    lsp = {
+      enabled = true,
+      hover = true,
+    },
     response_body = {
       max_inline_bytes = 262144,
       max_response_bytes = 52428800,
@@ -226,6 +230,16 @@ Options: ~
     Controls real-time `vim.diagnostic` warnings for undefined or disabled
     `{{var}}` references:
       `enabled`  `true`  Set `false` to disable diagnostic warnings.
+
+                                                    *postoffice-config-lsp*
+`lsp` (table)
+    Controls the built-in in-process LSP server (`postoffice`):
+      `enabled`  `true`  Enable or disable the in-process LSP client.
+      `hover`    `true`  Expose `textDocument/hover` for `{{var}}` (returns
+                         Markdown and `range`; returns `nil` outside `{{var}}`
+                         so other LSPs such as `taplo` remain unaffected).
+    Attaches to `postoffice://` (excluding `postoffice://response`) and `.toml`
+    buffers containing `[collection]`, `[[folder]]`, or `[[request]]`.
 
                                             *postoffice-config-response_body*
 `response_body` (table)
@@ -694,6 +708,10 @@ containing `[[request]]`:
 - Completion: `omnifunc` (`<C-x><C-o>`) completes scope and dynamic `{{$...}}`
   variables after `{{`.
 - Hover: `:PostofficeHover` previews resolution details for `{{var}}`.
+  The built-in in-process LSP (`lsp.enabled` / `lsp.hover`, default `true`)
+  also serves `textDocument/hover` for `postoffice://` and `.toml` buffers
+  with `[collection]`, `[[folder]]`, or `[[request]]`, working with `K`
+  (`vim.lsp.buf.hover()`) without defining any keymaps.
 - Picker: `:PostofficeRequests` jumps to any `[[request]]` in the buffer.
 
 ==============================================================================

@@ -14,6 +14,10 @@ local M = {}
 ---@class PostofficeDiagnosticsConfig
 ---@field enabled boolean
 
+---@class PostofficeLspConfig
+---@field enabled boolean
+---@field hover boolean
+
 ---@class PostofficeScriptsConfig
 ---@field enabled boolean|"ask"
 
@@ -36,6 +40,7 @@ local M = {}
 ---@field curl_shell "auto"|"posix"|"powershell"
 ---@field env_search_dirs? string[]
 ---@field diagnostics PostofficeDiagnosticsConfig
+---@field lsp PostofficeLspConfig
 ---@field scripts PostofficeScriptsConfig
 ---@field response_body PostofficeResponseBodyConfig
 ---@field response_keymaps PostofficeResponseKeymaps
@@ -53,6 +58,10 @@ M.defaults = {
   env_search_dirs = nil,
   diagnostics = {
     enabled = true,
+  },
+  lsp = {
+    enabled = true,
+    hover = true,
   },
   scripts = {
     enabled = "ask",

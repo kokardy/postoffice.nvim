@@ -133,6 +133,7 @@ end
 ---@param opts? table
 function M.setup(opts)
   config.setup(opts)
+  require("postoffice.lsp").refresh_attachments()
 end
 
 ---@param path? string

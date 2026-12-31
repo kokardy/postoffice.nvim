@@ -39,10 +39,29 @@ vim.api.nvim_create_autocmd("FileType", {
     end
 
     local vars = require("postoffice.vars")
-    local watch_group_name = "PostofficeRequestWatch_" .. ev.buf
-    if vars.has_request_table(ev.buf) then
+    local watch_group_name = "PostofficeTomlWatch_" .. ev.buf
+    local lsp_attached = false
+    local ux_attached = false
+
+    local function evaluate_and_attach()
+      local lines = vim.api.nvim_buf_get_lines(ev.buf, 0, -1, false)
+      local doc = vars.parse_toml_document(lines)
+      local has_sections = doc.has_collection or #doc.folders > 0 or #doc.requests > 0
+      local has_request = #doc.requests > 0
+
+      if not lsp_attached and has_sections then
+        lsp_attached = true
+        require("postoffice.lsp").attach(ev.buf)
+      end
+      if not ux_attached and has_request then
+        ux_attached = true
+        attach_editor_ux(ev.buf)
+      end
+      return lsp_attached and ux_attached
+    end
+
+    if evaluate_and_attach() then
       pcall(vim.api.nvim_del_augroup_by_name, watch_group_name)
-      attach_editor_ux(ev.buf)
       return
     end
 
@@ -55,9 +74,8 @@ vim.api.nvim_create_autocmd("FileType", {
           pcall(vim.api.nvim_del_augroup_by_id, watch_group)
           return true
         end
-        if vars.has_request_table(ev.buf) then
+        if evaluate_and_attach() then
           pcall(vim.api.nvim_del_augroup_by_id, watch_group)
-          attach_editor_ux(ev.buf)
           return true
         end
       end,

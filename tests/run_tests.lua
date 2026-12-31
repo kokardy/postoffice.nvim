@@ -26,6 +26,7 @@ local suites = {
   require("tests.test_response"),
   require("tests.test_saved_responses"),
   require("tests.test_editor_ux"),
+  require("tests.test_lsp"),
   require("tests.test_health"),
   require("tests.test_mbt"),
 }
