@@ -21,6 +21,7 @@ local suites = {
   require("tests.test_config_cli"),
   require("tests.test_treesitter"),
   require("tests.test_buffer"),
+  require("tests.test_export"),
   require("tests.test_env"),
   require("tests.test_response"),
   require("tests.test_saved_responses"),

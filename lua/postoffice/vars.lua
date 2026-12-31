@@ -542,6 +542,7 @@ function M.parse_toml_document(lines)
     collection_disabled = {},
     folders = {},
     requests = {},
+    has_collection = false,
   }
 
   local current_section = ""
@@ -702,12 +703,14 @@ function M.parse_toml_document(lines)
             current_folder = nil
             current_request = nil
             current_section = "collection.variables"
-          elseif vim.startswith(header_name, "collection") then
+            doc.has_collection = true
+          elseif header_name == "collection" or vim.startswith(header_name, "collection.") then
             close_active_folder(row0)
             close_active_request(row0)
             current_folder = nil
             current_request = nil
             current_section = header_name
+            doc.has_collection = true
           elseif header_name == "folder.variables" and current_folder then
             current_section = "folder.variables"
           elseif vim.startswith(header_name, "folder.") and current_folder then
@@ -757,6 +760,19 @@ function M.has_request_table(bufnr)
   local lines = vim.api.nvim_buf_get_lines(target, 0, -1, false)
   local doc = M.parse_toml_document(lines)
   return #doc.requests > 0
+end
+
+---バッファ内に有効な `[collection]`（または `[collection.*]`）、`[[folder]]`、`[[request]]` セクションが存在するか判定する（複数行文字列内は無視）。
+---@param bufnr? integer
+---@return boolean
+function M.has_postoffice_sections(bufnr)
+  local target = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(target) then
+    return false
+  end
+  local lines = vim.api.nvim_buf_get_lines(target, 0, -1, false)
+  local doc = M.parse_toml_document(lines)
+  return doc.has_collection or #doc.folders > 0 or #doc.requests > 0
 end
 
 ---@param path string|nil

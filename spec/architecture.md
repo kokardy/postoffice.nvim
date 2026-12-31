@@ -154,12 +154,17 @@ Go CLI（`postoffice`）は単発実行のステートレスなコマンドラ�
 - **出力 (`stdout`)**: 変換された TOML テキスト
 
 #### 2. `postoffice convert toml-to-json`
-TOML テキストを元 `collection.json` と非破壊マージして JSON へ変換します。
+TOML テキストを Postman Collection v2.1.0 JSON へ変換します。`--source` を指定した場合は元 `collection.json` との非破壊マージを行い、省略した場合は新規コレクション JSON を生成します。
 
 - **引数**:
-  - `--source <path>`: マージ基準となる元 `collection.json` のパス（必須）
-- **入力 (`stdin`)**: バッファ上の TOML テキスト
-- **出力 (`stdout`)**: 非破壊マージ済みの Postman Collection v2.1.0 JSON テキスト
+  - `--source <path>`: マージ基準となる元 `collection.json` のパス（任意）
+  - `--input <path>`: 入力 TOML ファイルのパス（任意、省略時は `stdin`）
+  - `--output <path>`: 出力 JSON ファイルのパス（任意、省略時は `stdout`）
+  - `--force`: `--output` 指定時に既存ファイルの上書きを許可するフラグ（任意、未指定時は既存ファイルがあると `FILE_EXISTS` エラー）
+  - `--name <name>`: `--source` 省略時かつ `[collection].name` が未設定／空のときに使用する `info.name` フォールバック（任意）
+- **入力**: `--input` ファイルまたは `stdin` の TOML テキスト
+- **出力**: `--output` ファイルまたは `stdout` の Postman Collection v2.1.0 JSON テキスト
+- **エラーコード**: `FILE_EXISTS`（`--output` 既存かつ `--force` 未指定時）等
 
 #### 3. `postoffice run`
 指定インデックスの `[[request]]` を変数展開・認証解決した上で HTTP 実行し、レスポンスとトレース情報を返します。
@@ -383,6 +388,7 @@ Go 標準の `net/http` に `net/http/httptrace.ClientTrace`、カスタム `htt
 | コマンド | 引数 / 修飾 | 動作 |
 | :--- | :--- | :--- |
 | `:PostofficeOpen [path]` | `[path]` 任意 | 指定 JSON（省略時は現在バッファの JSON）を `postoffice://` 仮想バッファとして TOML 透過編集で開く |
+| `:PostofficeExport[!] [path]` | `[path]` 任意 / `!` 任意 | 現在の TOML バッファ（未保存編集含む）を Postman Collection v2.1.0 JSON へエクスポート（`!` 付きで既存ファイル上書き） |
 | `:PostofficeRun` | なし | カーソル位置の `[[request]]` を特定し、非同期で HTTP リクエストを実行してレスポンスを表示 |
 | `:PostofficeEnv` | なし | `vim.ui.select` でアクティブな `environment.json` を選択・切替 |
 | `:PostofficeCopyCurl` | `!` 任意 | カーソル位置の `[[request]]` を `curl` コマンドとしてレジスタ（`+`, `""`）にコピー（`!` 付きで `secret` マスク） |

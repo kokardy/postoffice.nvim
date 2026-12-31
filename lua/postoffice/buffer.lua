@@ -140,18 +140,55 @@ local function resolve_write_target(path)
   return path, mode, true, nil
 end
 
+---@param fd integer
+---@param content string
+---@return boolean, string|nil
+local function write_all_to_fd(fd, content)
+  local total = #content
+  local offset = 0
+  while offset < total do
+    local written, write_err = uv.fs_write(fd, content:sub(offset + 1), offset)
+    if not written or written == 0 then
+      return false, write_err or "Failed to write file"
+    end
+    offset = offset + written
+  end
+  return true, nil
+end
+
 ---@param path string
 ---@param content string
----@param opts? { random_hex?: fun(): string, max_attempts?: integer }
----@return boolean, string|nil
+---@param opts? { random_hex?: fun(): string, max_attempts?: integer, exclusive?: boolean }
+---@return boolean, string|nil, string|nil
 local function write_file_atomic(path, content, opts)
   opts = opts or {}
+  local default_mode = tonumber("644", 8)
+
+  if opts.exclusive then
+    local fd, open_err, err_name = uv.fs_open(path, "wx", default_mode)
+    if not fd then
+      return false, open_err, err_name
+    end
+    local ok_write, write_err = write_all_to_fd(fd, content)
+    if not ok_write then
+      pcall(uv.fs_close, fd)
+      pcall(uv.fs_unlink, path)
+      return false, write_err, nil
+    end
+    local ok_close, close_err, close_err_name = uv.fs_close(fd)
+    if not ok_close then
+      pcall(uv.fs_unlink, path)
+      return false, close_err, close_err_name
+    end
+    return true, nil, nil
+  end
+
   local max_attempts = opts.max_attempts or 16
   local rand_fn = opts.random_hex or generate_random_hex
 
   local target_path, target_mode, preserve_mode, target_err = resolve_write_target(path)
   if not target_path then
-    return false, target_err
+    return false, target_err, nil
   end
 
   local restricted_mode = tonumber("600", 8)
@@ -163,7 +200,7 @@ local function write_file_atomic(path, content, opts)
   end
   local sep = (dir:sub(-1) == "/" or dir:sub(-1) == "\\") and "" or "/"
 
-  local fd, tmp_path, last_err
+  local fd, tmp_path, last_err, last_err_name
   for _ = 1, max_attempts do
     local candidate = string.format("%s%s.postoffice.tmp.%d.%s", dir, sep, vim.fn.getpid(), rand_fn())
     local opened_fd, open_err, err_name = uv.fs_open(candidate, "wx", create_mode)
@@ -173,48 +210,44 @@ local function write_file_atomic(path, content, opts)
       break
     end
     last_err = open_err
+    last_err_name = err_name
     if err_name ~= "EEXIST" and not tostring(open_err or ""):match("^EEXIST") then
-      return false, open_err
+      return false, open_err, err_name
     end
   end
   if not fd then
-    return false, last_err or "Failed to create temporary file"
+    return false, last_err or "Failed to create temporary file", last_err_name
   end
 
-  local total = #content
-  local offset = 0
-  while offset < total do
-    local written, write_err = uv.fs_write(fd, content:sub(offset + 1), offset)
-    if not written or written == 0 then
-      pcall(uv.fs_close, fd)
-      pcall(uv.fs_unlink, tmp_path)
-      return false, write_err or "Failed to write temporary file"
-    end
-    offset = offset + written
+  local ok_write, write_err = write_all_to_fd(fd, content)
+  if not ok_write then
+    pcall(uv.fs_close, fd)
+    pcall(uv.fs_unlink, tmp_path)
+    return false, write_err or "Failed to write temporary file", nil
   end
 
   local is_win = vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1
   if preserve_mode and not is_win then
-    local ok_chmod, chmod_err = uv.fs_fchmod(fd, target_mode)
+    local ok_chmod, chmod_err, chmod_err_name = uv.fs_fchmod(fd, target_mode)
     if not ok_chmod then
       pcall(uv.fs_close, fd)
       pcall(uv.fs_unlink, tmp_path)
-      return false, chmod_err
+      return false, chmod_err, chmod_err_name
     end
   end
 
-  local ok_close, close_err = uv.fs_close(fd)
+  local ok_close, close_err, close_err_name = uv.fs_close(fd)
   if not ok_close then
     pcall(uv.fs_unlink, tmp_path)
-    return false, close_err
+    return false, close_err, close_err_name
   end
 
-  local ok_rename, rename_err = uv.fs_rename(tmp_path, target_path)
+  local ok_rename, rename_err, rename_err_name = uv.fs_rename(tmp_path, target_path)
   if not ok_rename then
     pcall(uv.fs_unlink, tmp_path)
-    return false, rename_err
+    return false, rename_err, rename_err_name
   end
-  return true, nil
+  return true, nil, nil
 end
 
 M._write_file_atomic = write_file_atomic
@@ -243,6 +276,150 @@ function M.on_buf_write(bufnr, uri)
 
   vim.bo[bufnr].modified = false
   vim.notify("Saved collection.json: " .. vim.fn.fnamemodify(path, ":."), vim.log.levels.INFO)
+end
+
+---@param bufnr integer
+---@param buf_name string
+---@param is_virtual boolean
+---@return string
+local function default_export_path(bufnr, buf_name, is_virtual)
+  if is_virtual then
+    return vim.b[bufnr].postoffice_source_json or M.uri_to_path(buf_name)
+  end
+  if buf_name ~= "" then
+    local dir = vim.fn.fnamemodify(buf_name, ":p:h")
+    local fname = vim.fn.fnamemodify(buf_name, ":t")
+    local stem
+    if vim.endswith(fname:lower(), ".toml") then
+      stem = fname:sub(1, -#".toml" - 1)
+    else
+      stem = fname:gsub("%.[^%.]+$", "")
+    end
+    if stem == "" then
+      stem = "collection"
+    end
+    return vim.fs.joinpath(dir, stem .. ".postman_collection.json")
+  end
+  return vim.fs.joinpath(vim.fn.getcwd(), "collection.postman_collection.json")
+end
+
+---@param filepath string
+---@return string
+local function stem_for_collection_name(filepath)
+  local fname = vim.fn.fnamemodify(filepath, ":t")
+  local lower = fname:lower()
+  if vim.endswith(lower, ".postman_collection.json") then
+    return fname:sub(1, -#".postman_collection.json" - 1)
+  elseif vim.endswith(lower, ".json") then
+    return fname:sub(1, -#".json" - 1)
+  elseif vim.endswith(lower, ".toml") then
+    return fname:sub(1, -#".toml" - 1)
+  end
+  return fname
+end
+
+---@param path? string
+---@param opts? { bang?: boolean, bufnr?: integer, on_done?: fun(target_path: string|nil, err: string|nil) }
+function M.export(path, opts)
+  opts = opts or {}
+  local bang = opts.bang == true
+  local bufnr = opts.bufnr or vim.api.nvim_get_current_buf()
+  local on_done = opts.on_done
+
+  local function finish(target_path, err)
+    if on_done then
+      on_done(target_path, err)
+    end
+  end
+
+  local function fail(msg)
+    vim.notify(msg, vim.log.levels.ERROR)
+    finish(nil, msg)
+  end
+
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    fail("Invalid buffer")
+    return
+  end
+
+  if vim.bo[bufnr].filetype ~= "toml" then
+    fail("Current buffer is not a TOML buffer (filetype must be 'toml')")
+    return
+  end
+
+  local buf_name = vim.api.nvim_buf_get_name(bufnr)
+  local is_virtual = vim.startswith(buf_name, URI_PREFIX)
+
+  if not is_virtual and not require("postoffice.vars").has_postoffice_sections(bufnr) then
+    fail("Buffer does not contain any [collection], [[folder]], or [[request]] sections")
+    return
+  end
+
+  local function do_export(raw_target_path)
+    local trimmed = vim.trim(raw_target_path)
+    if trimmed == "" then
+      finish(nil, "Cancelled")
+      return
+    end
+    local target_path = vim.fn.fnamemodify(vim.fn.expand(trimmed), ":p")
+    if not bang and uv.fs_lstat(target_path) ~= nil then
+      fail("File already exists: " .. target_path .. " (use :PostofficeExport! to overwrite)")
+      return
+    end
+
+    local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+    local toml_text = table.concat(lines, "\n") .. "\n"
+
+    local args = { "convert", "toml-to-json" }
+    local source_json = is_virtual and (vim.b[bufnr].postoffice_source_json or M.uri_to_path(buf_name)) or nil
+    if source_json and source_json ~= "" then
+      table.insert(args, "--source")
+      table.insert(args, source_json)
+    else
+      local name_source = (buf_name ~= "" and not is_virtual) and buf_name or target_path
+      local fallback_name = stem_for_collection_name(name_source)
+      if fallback_name ~= "" then
+        table.insert(args, "--name")
+        table.insert(args, fallback_name)
+      end
+    end
+
+    local json_out, err = cli.run_sync(args, toml_text)
+    if err or not json_out then
+      fail("Failed to export Postman collection: " .. (err or "unknown error"))
+      return
+    end
+
+    local ok, write_err, err_name = write_file_atomic(target_path, json_out, { exclusive = not bang })
+    if not ok then
+      if not bang and (err_name == "EEXIST" or tostring(write_err or ""):match("^EEXIST")) then
+        fail("File already exists: " .. target_path .. " (use :PostofficeExport! to overwrite)")
+      else
+        fail("Failed to export file: " .. (write_err or "unknown error"))
+      end
+      return
+    end
+
+    vim.notify("Exported Postman collection: " .. vim.fn.fnamemodify(target_path, ":."), vim.log.levels.INFO)
+    finish(target_path, nil)
+  end
+
+  if type(path) == "string" and vim.trim(path) ~= "" then
+    do_export(path)
+    return
+  end
+
+  vim.ui.input({
+    prompt = "Export Postman Collection JSON to: ",
+    default = default_export_path(bufnr, buf_name, is_virtual),
+    completion = "file",
+  }, function(input)
+    if not input or vim.trim(input) == "" then
+      finish(nil, "Cancelled")
+      return
+    end
+    do_export(input)
+  end)
 end
 
 return M

@@ -201,6 +201,7 @@ vim.keymap.set("n", "<leader>po", "<cmd>PostofficeOpen<CR>", { desc = "Postoffic
 | Command | Description |
 | :--- | :--- |
 | `:PostofficeOpen [path]` | Open `collection.json` (or the current `.json` buffer when `[path]` is omitted) transparently as TOML (`postoffice://`) |
+| `:PostofficeExport[!] [path]` | Export the current TOML buffer (including unsaved edits) to Postman Collection v2.1.0 JSON; `!` overwrites an existing file |
 | `:PostofficeRun` | Execute the `[[request]]` at the cursor position asynchronously and display the response |
 | `:PostofficeEnv` | Open `vim.ui.select` to switch or clear the active `*.postman_environment.json` |
 | `:PostofficeCopyCurl` | Copy the request under cursor as a runnable `curl` command to registers (`+` and `"`) |
@@ -228,6 +229,29 @@ Opening a Postman Collection JSON with standard `:e foo.postman_collection.json`
    - Commented key-value pairs (`# key = "value"`) inside `[request.headers]`, `[request.query]`, `[collection.variables]`, `[folder.variables]`, and `[request.body.fields]` (`mode = "urlencoded"`) are preserved as `disabled: true` entries. Free-form comments are ignored.
    - If validation or TOML parsing fails during `:w`, the original JSON file on disk is left untouched and `modified` remains `true`.
 4. **Reload (`:e!`)**: Re-generates the TOML buffer from the source JSON on disk.
+
+## Exporting TOML to Postman Collection JSON
+
+Use `:PostofficeExport[!] [path]` to export the current TOML buffer (including unsaved edits) as a Postman Collection v2.1.0 JSON file without leaving the buffer:
+
+- **Standalone `.toml` files**: Generates a new Postman Collection JSON without requiring an existing source JSON. When `[path]` is omitted, `vim.ui.input` prompts with `<dir>/<stem>.postman_collection.json` (or `<cwd>/collection.postman_collection.json` for unnamed buffers). Buffers must have `filetype=toml` and contain `[collection]`, `[[folder]]`, or `[[request]]`.
+- **`postoffice://` buffers ("Save As")**: Merges non-destructively with the original `collection.json` via `--source` and writes the result to the target path without altering the original file.
+- **Overwrite protection**: Fails if the target file already exists; use `:PostofficeExport! [path]` to overwrite.
+
+### CLI Usage
+
+The underlying CLI supports both non-destructive merge and standalone export:
+
+```bash
+# Non-destructive merge against an existing collection.json
+postoffice convert toml-to-json --source collection.json < edited.toml > updated.json
+
+# Standalone export to a new Postman Collection v2.1.0 JSON
+postoffice convert toml-to-json --input api.toml --output api.postman_collection.json --name "My API"
+
+# Overwrite an existing output file
+postoffice convert toml-to-json --input api.toml --output api.postman_collection.json --force
+```
 
 ## Quick Example
 
@@ -413,6 +437,7 @@ Summary of Postman features supported by `postoffice.nvim` (for the underlying G
 | Category | Feature | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | **Collection & Folder** | Collection JSON v2.0.0 / v2.1.0 | Supported | Reads v2.0 / v2.1, writes v2.1 non-destructively |
+| | Standalone TOML export (`:PostofficeExport[!] [path]`) | Supported | Exports `.toml` buffers to new v2.1.0 JSON; `postoffice://` performs non-destructive Save As |
 | | Nested folders & inheritance (`auth`, `variables`, `scripts`, `protocolProfileBehavior`) | Supported | Outer-to-inner folder precedence |
 | | Unknown fields, `_postman_id`, `proxy`, `certificate` | Preserved on save | Kept intact on round-trip `:w` |
 | **Requests & Body** | HTTP methods, headers, query, `:param` path vars, `disabled: true` | Supported | Commented `# key = "value"` maps to `disabled: true` |
