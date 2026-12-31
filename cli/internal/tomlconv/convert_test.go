@@ -1032,6 +1032,23 @@ body = '{"name":"{{user_name}}"}'
 		if roundCol["info"].(map[string]any)["name"] != "Fallback API" {
 			t.Fatalf("round-trip lost info.name: %v", roundCol["info"])
 		}
+		roundFolder := roundCol["item"].([]any)[0].(map[string]any)
+		roundFolderItems := roundFolder["item"].([]any)
+		roundItem0 := roundFolderItems[0].(map[string]any)
+		roundURL0 := roundItem0["request"].(map[string]any)["url"].(map[string]any)
+		if len(roundURL0["query"].([]any)) != 3 || roundURL0["query"].([]any)[2].(map[string]any)["disabled"] != true {
+			t.Fatalf("round-trip lost queries: %v", roundURL0["query"])
+		}
+		if roundItem0["protocolProfileBehavior"].(map[string]any)["disableBodyPruning"] != true {
+			t.Fatalf("round-trip lost item PPB")
+		}
+		roundItem1 := roundFolderItems[1].(map[string]any)
+		if roundItem1["id"] != "custom-req-id" {
+			t.Fatalf("round-trip lost explicit id: %v", roundItem1["id"])
+		}
+		if roundItem1["request"].(map[string]any)["body"].(map[string]any)["raw"] != `{"name":"{{user_name}}"}` {
+			t.Fatalf("round-trip lost body1: %v", roundItem1["request"])
+		}
 	})
 
 	t.Run("info.name fallback rules", func(t *testing.T) {

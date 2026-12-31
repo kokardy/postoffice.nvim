@@ -554,6 +554,58 @@ func TestNormalizeURLAndBuildPostmanURLObject(t *testing.T) {
 			t.Fatalf("template variable altered in explicit query: %v", qArr[2])
 		}
 	})
+
+	t.Run("BuildPostmanURLObject preserves percent-encoded inline queries and encodes explicit queries outside templates", func(t *testing.T) {
+		explicit := []QueryEntry{
+			{Key: "expr", Value: "a&b=c#d {{tok}}"},
+		}
+		obj := BuildPostmanURLObject("https://api.example.com/search?filter=a%26b&q=hello+world&tag=1%23frag&k=v", explicit, nil)
+		wantRaw := "https://api.example.com/search?filter=a%26b&q=hello+world&tag=1%23frag&k=v&expr=a%26b%3Dc%23d%20{{tok}}"
+		if obj["raw"] != wantRaw {
+			t.Fatalf("raw URL = %v, want %v", obj["raw"], wantRaw)
+		}
+		if _, hasHash := obj["hash"]; hasHash {
+			t.Fatalf("expected encoded %%23 not to be treated as fragment: %v", obj["hash"])
+		}
+		qArr := obj["query"].([]any)
+		if len(qArr) != 5 {
+			t.Fatalf("expected 5 query entries, got %d: %v", len(qArr), qArr)
+		}
+		if qArr[0].(map[string]any)["value"] != "a&b" || qArr[1].(map[string]any)["value"] != "hello world" || qArr[2].(map[string]any)["value"] != "1#frag" {
+			t.Fatalf("unexpected decoded query values: %v", qArr[:3])
+		}
+	})
+
+	t.Run("BuildPostmanURLObject ignores # and ? inside template expressions", func(t *testing.T) {
+		obj := BuildPostmanURLObject("https://api.example.com/{{section#1}}/{{path?a}}?x=1#real", nil, nil)
+		if obj["raw"] != "https://api.example.com/{{section#1}}/{{path?a}}?x=1#real" {
+			t.Fatalf("unexpected raw URL: %v", obj["raw"])
+		}
+		if obj["hash"] != "real" {
+			t.Fatalf("hash = %v, want real", obj["hash"])
+		}
+		if !reflect.DeepEqual(obj["path"], []any{"{{section#1}}", "{{path?a}}"}) {
+			t.Fatalf("unexpected path: %v", obj["path"])
+		}
+		qArr := obj["query"].([]any)
+		if len(qArr) != 1 || qArr[0].(map[string]any)["key"] != "x" || qArr[0].(map[string]any)["value"] != "1" {
+			t.Fatalf("unexpected query: %v", qArr)
+		}
+	})
+
+	t.Run("BuildPostmanURLObject handles duplicate query keys and scheme-less URLs", func(t *testing.T) {
+		obj := BuildPostmanURLObject("api.example.com/items?tag=a&tag=b", []QueryEntry{{Key: "tag", Value: "c"}}, nil)
+		if obj["raw"] != "api.example.com/items?tag=a&tag=b&tag=c" {
+			t.Fatalf("unexpected raw URL: %v", obj["raw"])
+		}
+		if _, hasProto := obj["protocol"]; hasProto {
+			t.Fatalf("expected no protocol for scheme-less URL, got %v", obj["protocol"])
+		}
+		qArr := obj["query"].([]any)
+		if len(qArr) != 3 {
+			t.Fatalf("expected 3 duplicate query entries, got %d: %v", len(qArr), qArr)
+		}
+	})
 }
 
 func TestNormalizeVariables(t *testing.T) {

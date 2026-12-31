@@ -18,15 +18,19 @@ import (
 
 const maxStdinBytes int64 = 16 * 1024 * 1024 // 16 MB
 
-func readStdinLimited(r io.Reader, limit int64) ([]byte, error) {
+func readLimited(r io.Reader, limit int64, source string) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("stdin exceeded maximum size limit (%d bytes)", limit)
+		return nil, fmt.Errorf("%s exceeded maximum size limit (%d bytes)", source, limit)
 	}
 	return data, nil
+}
+
+func readStdinLimited(r io.Reader, limit int64) ([]byte, error) {
+	return readLimited(r, limit, "stdin")
 }
 
 type cliErrorPayload struct {
@@ -109,7 +113,7 @@ func runConvert(args []string) {
 			if openErr != nil {
 				exitErr("READ_ERROR", openErr.Error(), 1)
 			}
-			tomlBytes, err = readStdinLimited(f, maxStdinBytes)
+			tomlBytes, err = readLimited(f, maxStdinBytes, "input file")
 			_ = f.Close()
 		} else {
 			tomlBytes, err = readStdinLimited(os.Stdin, maxStdinBytes)
@@ -161,11 +165,11 @@ func resolveCollectionDefaultName(nameFlag, inputPath, outputPath, sourcePath st
 		lower := strings.ToLower(base)
 		switch {
 		case strings.HasSuffix(lower, ".postman_collection.json"):
-			if stem := base[:len(base)-len(".postman_collection.json")]; stem != "" {
+			if stem := base[:len(base)-len(".postman_collection.json")]; stem != "" && stem != "." && stem != ".." {
 				return stem
 			}
 		case strings.HasSuffix(lower, ".json"):
-			if stem := base[:len(base)-len(".json")]; stem != "" {
+			if stem := base[:len(base)-len(".json")]; stem != "" && stem != "." && stem != ".." {
 				return stem
 			}
 		default:
@@ -197,27 +201,40 @@ func writeOutputFileAtomic(path string, data []byte, force bool) error {
 			return fmt.Errorf("failed to inspect output path: %w", err)
 		}
 
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		// Stage in a same-directory temp file and publish via hard link so creation is
+		// both crash-atomic and guaranteed not to overwrite existing files or follow symlinks.
+		tmpFile, err := os.CreateTemp(dir, ".postoffice-*.tmp")
 		if err != nil {
+			return fmt.Errorf("failed to create temporary file: %w", err)
+		}
+		tmpPath := tmpFile.Name()
+		defer func() {
+			_ = os.Remove(tmpPath)
+		}()
+
+		if _, err := tmpFile.Write(data); err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("failed to write temporary file: %w", err)
+		}
+		if err := tmpFile.Sync(); err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("failed to sync temporary file: %w", err)
+		}
+		if err := tmpFile.Close(); err != nil {
+			return fmt.Errorf("failed to close temporary file: %w", err)
+		}
+		if err := os.Link(tmpPath, path); err != nil {
 			if os.IsExist(err) {
 				return fmt.Errorf("%w: %s (use --force to overwrite)", errFileExists, path)
 			}
-			return fmt.Errorf("failed to create output file: %w", err)
-		}
-		if _, err := f.Write(data); err != nil {
-			_ = f.Close()
-			_ = os.Remove(path)
-			return fmt.Errorf("failed to write output file: %w", err)
-		}
-		if err := f.Close(); err != nil {
-			_ = os.Remove(path)
-			return fmt.Errorf("failed to close output file: %w", err)
+			return fmt.Errorf("failed to publish output file: %w", err)
 		}
 		return nil
 	}
 
 	targetPath := path
-	perm := os.FileMode(0o644)
+	perm := os.FileMode(0o600)
+	preservePerm := false
 	if linfo, err := os.Lstat(path); err == nil {
 		if linfo.Mode()&os.ModeSymlink != 0 {
 			resolved, evalErr := filepath.EvalSymlinks(path)
@@ -233,10 +250,12 @@ func writeOutputFileAtomic(path string, data []byte, force bool) error {
 			}
 			targetPath = resolved
 			perm = rinfo.Mode().Perm()
+			preservePerm = true
 		} else if !linfo.Mode().IsRegular() {
 			return fmt.Errorf("output path is not a regular file: %s", path)
 		} else {
 			perm = linfo.Mode().Perm()
+			preservePerm = true
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("failed to inspect output path: %w", err)
@@ -259,9 +278,15 @@ func writeOutputFileAtomic(path string, data []byte, force bool) error {
 		_ = tmpFile.Close()
 		return fmt.Errorf("failed to write temporary file: %w", err)
 	}
-	if err := tmpFile.Chmod(perm); err != nil {
+	if preservePerm {
+		if err := tmpFile.Chmod(perm); err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("failed to set output file permissions: %w", err)
+		}
+	}
+	if err := tmpFile.Sync(); err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("failed to set output file permissions: %w", err)
+		return fmt.Errorf("failed to sync temporary file: %w", err)
 	}
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("failed to close temporary file: %w", err)

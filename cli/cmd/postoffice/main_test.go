@@ -250,12 +250,14 @@ func TestCLIConvert(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("toml-to-json --force failed (code=%d): %s", code, stderr)
 		}
-		fi, err := os.Stat(outPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if fi.Mode().Perm() != 0o600 {
-			t.Fatalf("expected preserved perm 0600, got %o", fi.Mode().Perm())
+		if runtime.GOOS != "windows" {
+			fi, err := os.Stat(outPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Perm() != 0o600 {
+				t.Fatalf("expected preserved perm 0600, got %o", fi.Mode().Perm())
+			}
 		}
 		overwrittenBytes, err := os.ReadFile(outPath)
 		if err != nil {
@@ -350,6 +352,85 @@ func TestCLIConvert(t *testing.T) {
 			t.Fatalf("expected exit code 1 for missing --input, got %d (stderr=%s)", code, stderr)
 		}
 		assertErrorJSON(t, stderr, "READ_ERROR")
+
+		// empty TOML produces valid v2.1.0 collection with Untitled Collection
+		emptyOut, stderr, code := runCLI(t, "", "convert", "toml-to-json")
+		if code != 0 {
+			t.Fatalf("empty toml-to-json failed (code=%d): %s", code, stderr)
+		}
+		var emptyCol map[string]any
+		if err := json.Unmarshal([]byte(emptyOut), &emptyCol); err != nil {
+			t.Fatalf("empty TOML output invalid JSON: %v", err)
+		}
+		if emptyCol["info"].(map[string]any)["name"] != "Untitled Collection" {
+			t.Fatalf("expected Untitled Collection, got %v", emptyCol["info"])
+		}
+		if items, ok := emptyCol["item"].([]any); !ok || len(items) != 0 {
+			t.Fatalf("expected empty item array, got %v", emptyCol["item"])
+		}
+
+		// dot-stem output names fall back to Untitled Collection
+		if got := resolveCollectionDefaultName("", "", "..json", ""); got != "Untitled Collection" {
+			t.Fatalf("resolveCollectionDefaultName(..json) = %q, want Untitled Collection", got)
+		}
+		if got := resolveCollectionDefaultName("", "", "...postman_collection.json", ""); got != "Untitled Collection" {
+			t.Fatalf("resolveCollectionDefaultName(...postman_collection.json) = %q, want Untitled Collection", got)
+		}
+
+		// readLimited distinguishes input file from stdin
+		if _, err := readLimited(strings.NewReader("12345"), 4, "input file"); err == nil || !strings.Contains(err.Error(), "input file") {
+			t.Fatalf("expected input file error message, got %v", err)
+		}
+
+		// symlink handling
+		symTarget := filepath.Join(dir, "sym-target.json")
+		if err := os.WriteFile(symTarget, []byte(`{"orig":true}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		validLink := filepath.Join(dir, "valid-link.json")
+		if err := os.Symlink(symTarget, validLink); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("skipping symlink test on Windows: %v", err)
+			}
+			t.Fatalf("os.Symlink failed: %v", err)
+		}
+		_, stderr, code = runCLI(t, minimalTOML, "convert", "toml-to-json", "--output", validLink)
+		if code != 1 {
+			t.Fatalf("expected FILE_EXISTS for symlink without --force, got %d (stderr=%s)", code, stderr)
+		}
+		assertErrorJSON(t, stderr, "FILE_EXISTS")
+		_, stderr, code = runCLI(t, minimalTOML, "convert", "toml-to-json", "--output", validLink, "--force")
+		if code != 0 {
+			t.Fatalf("expected --force to overwrite valid symlink target, got %d (stderr=%s)", code, stderr)
+		}
+		if linfo, err := os.Lstat(validLink); err != nil || linfo.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("expected symlink to remain a symlink after --force, got %v / %v", linfo, err)
+		}
+
+		danglingLink := filepath.Join(dir, "dangling-link.json")
+		if err := os.Symlink(filepath.Join(dir, "nonexistent.json"), danglingLink); err != nil {
+			t.Fatalf("os.Symlink dangling failed: %v", err)
+		}
+		_, stderr, code = runCLI(t, minimalTOML, "convert", "toml-to-json", "--output", danglingLink)
+		if code != 1 {
+			t.Fatalf("expected FILE_EXISTS for dangling symlink without --force, got %d (stderr=%s)", code, stderr)
+		}
+		assertErrorJSON(t, stderr, "FILE_EXISTS")
+		_, stderr, code = runCLI(t, minimalTOML, "convert", "toml-to-json", "--output", danglingLink, "--force")
+		if code != 1 {
+			t.Fatalf("expected WRITE_ERROR for dangling symlink with --force, got %d (stderr=%s)", code, stderr)
+		}
+		assertErrorJSON(t, stderr, "WRITE_ERROR")
+
+		dirLink := filepath.Join(dir, "dir-link.json")
+		if err := os.Symlink(targetDir, dirLink); err != nil {
+			t.Fatalf("os.Symlink dir failed: %v", err)
+		}
+		_, stderr, code = runCLI(t, minimalTOML, "convert", "toml-to-json", "--output", dirLink, "--force")
+		if code != 1 {
+			t.Fatalf("expected WRITE_ERROR for symlink to directory with --force, got %d (stderr=%s)", code, stderr)
+		}
+		assertErrorJSON(t, stderr, "WRITE_ERROR")
 	})
 }
 
