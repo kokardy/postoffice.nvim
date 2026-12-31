@@ -126,6 +126,12 @@ require("postoffice").setup({
     enabled = true,
   },
 
+  -- Built-in in-process LSP server providing textDocument/hover on {{var}}.
+  lsp = {
+    enabled = true,
+    hover = true,
+  },
+
   -- Large text / binary response body file offloading settings.
   response_body = {
     max_inline_bytes = 262144,    -- 256 KB (<= 0 disables inline limit; max_response_bytes still applies)
@@ -167,6 +173,7 @@ require("postoffice").setup({
 | `scripts` | `table` | `{ enabled = "ask" }` | Script execution policy (`enabled = "ask" \| true \| false`). When `"ask"` (default), `:PostofficeRun` prompts via `vim.ui.select` before running `prerequest` / `test` scripts for a buffer/collection; `false` passes `--disable-scripts` unconditionally; `true` always runs scripts. `:PostofficeCopyCurl` skips `prerequest` scripts and OAuth2 network token fetches by default. |
 | `env_search_dirs` | `string[] \| nil` | `nil` | List of directories to scan for `*.postman_environment.json`. When `nil`, scans the active buffer's directory, the nearest `.git` project root, and `getcwd()`. |
 | `diagnostics` | `table` | `{ enabled = true }` | Real-time `vim.diagnostic` warnings for undefined or disabled `{{var}}` references in `postoffice://` and `.toml` buffers containing `[[request]]`. |
+| `lsp` | `table` | `{ enabled = true, hover = true }` | Built-in in-process LSP server (`postoffice`) providing `textDocument/hover` on `{{var}}` in `postoffice://` and `.toml` buffers containing `[collection]`, `[[folder]]`, or `[[request]]`. Works with Neovim's built-in `K` (`vim.lsp.buf.hover()`) and LSP UI plugins without hardcoding keymaps; returns `nil` outside `{{var}}` so other LSPs (e.g. `taplo`) keep handling normal TOML hover. |
 | `response_body` | `table` | `{ max_inline_bytes = 262144, max_response_bytes = 52428800, output_dir = nil, max_age_days = 7, max_files = 100, extra_extensions = {} }` | Response body streaming and offloading settings. Streams in 32 KB chunks with a hard `max_response_bytes` cap (50 MB default). Text responses larger than `max_inline_bytes` (`<= 0` disables inline limit) and non-empty binary responses are streamed directly to `output_dir` (defaults to `stdpath("cache")/postoffice/responses` with `0700`, symlink/ownership checks, and automatic cleanup after `max_age_days` days or `max_files` files). Extensions are restricted to a safe allowlist plus `extra_extensions`. |
 | `response_keymaps` | `table` | See above | Buffer-local normal-mode keymaps bound in the response window (`body`, `headers`, `request`, `verbose`, `tests`, `next_view`, `prev_view`, `save`, `close`). |
 
@@ -427,7 +434,7 @@ For `postoffice://` buffers and `.toml` buffers containing `[[request]]`:
 
 - **Real-time diagnostics**: Undefined or `enabled: false` `{{var}}` references are highlighted via `vim.diagnostic` (refresh manually with `:PostofficeDiagnostics`, or disable via `diagnostics = { enabled = false }`).
 - **Variable completion**: `omnifunc` (`<C-x><C-o>`) completes defined scope variables and dynamic `{{$...}}` variables inside `{{...}}`.
-- **Hover inspection**: `:PostofficeHover` opens a floating window showing resolution status, scope, source environment, and value (masked as `********` for secrets) for the `{{var}}` under your cursor.
+- **Hover inspection**: `:PostofficeHover` opens a floating window showing resolution status, scope, source environment, and value (masked as `********` for secrets) for the `{{var}}` under your cursor. A built-in in-process LSP server (`postoffice`, enabled by default via `lsp = { enabled = true, hover = true }`) also exposes `textDocument/hover` with Markdown contents and `range` for `postoffice://` and `.toml` buffers containing `[collection]`, `[[folder]]`, or `[[request]]`, so standard `K` / `vim.lsp.buf.hover()` and LSP hover UI plugins work without overriding keymaps. Outside `{{var}}`, it returns `nil` to defer to other LSPs such as `taplo`.
 - **Request picker**: `:PostofficeRequests` lists all `[[request]]` blocks (`[METHOD] folder / name - url`) via `vim.ui.select` and jumps the cursor to the selected request.
 
 ## Postman Compatibility

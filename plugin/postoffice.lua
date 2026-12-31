@@ -39,6 +39,29 @@ vim.api.nvim_create_autocmd("FileType", {
     end
 
     local vars = require("postoffice.vars")
+    local lsp_watch_group_name = "PostofficeLspWatch_" .. ev.buf
+    if vars.has_postoffice_sections(ev.buf) then
+      pcall(vim.api.nvim_del_augroup_by_name, lsp_watch_group_name)
+      require("postoffice.lsp").attach(ev.buf)
+    else
+      local lsp_watch_group = vim.api.nvim_create_augroup(lsp_watch_group_name, { clear = true })
+      vim.api.nvim_create_autocmd({ "TextChanged", "InsertLeave", "BufWritePost" }, {
+        group = lsp_watch_group,
+        buffer = ev.buf,
+        callback = function()
+          if not vim.api.nvim_buf_is_valid(ev.buf) or vim.bo[ev.buf].filetype ~= "toml" then
+            pcall(vim.api.nvim_del_augroup_by_id, lsp_watch_group)
+            return true
+          end
+          if vars.has_postoffice_sections(ev.buf) then
+            pcall(vim.api.nvim_del_augroup_by_id, lsp_watch_group)
+            require("postoffice.lsp").attach(ev.buf)
+            return true
+          end
+        end,
+      })
+    end
+
     local watch_group_name = "PostofficeRequestWatch_" .. ev.buf
     if vars.has_request_table(ev.buf) then
       pcall(vim.api.nvim_del_augroup_by_name, watch_group_name)

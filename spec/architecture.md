@@ -40,6 +40,7 @@ postoffice.nvim/
 │       ├── diagnostics.lua     # vim.diagnostic による未定義/無効化 {{var}} 警告
 │       ├── completion.lua      # omnifunc による {{var}} 補完
 │       ├── hover.lua           # :PostofficeHover フローティング表示
+│       ├── lsp.lua             # インプロセス LSP サーバー (textDocument/hover)
 │       ├── picker.lua          # :PostofficeRequests ピッカー
 │       ├── response.lua        # 分割ウィンドウ・winbar・5ビュー切替表示
 │       ├── saved_responses.lua # item.response 閲覧・保存 (:PostofficeSavedResponses / :PostofficeSaveResponse)
@@ -432,6 +433,12 @@ require("postoffice").setup({
     enabled = true,
   },
 
+  -- インプロセス LSP サーバー設定 (textDocument/hover)
+  lsp = {
+    enabled = true,
+    hover = true,
+  },
+
   -- スクリプト実行ポリシー ("ask" | true | false)
   scripts = {
     enabled = "ask",
@@ -494,4 +501,12 @@ require("postoffice").setup({
 | **初期フェーズ** | 実装済み | `collection.json` (v2.0/v2.1) <-> TOML 非破壊変換、`postoffice://` 透過編集、Treesitter による `[[request]]` 特定と実行、認証（`noauth` / `bearer` / `basic` / `apikey` と継承）、ボディ全 5 モード（`raw` / `urlencoded` / `formdata` / `graphql` / `file`）、環境変数（`.local.json` / `globals` / 動的変数 / `secret` マスク）、4 ビューレスポンス表示（Body / Headers / Request / `curl -v` 相当 Verbose）、`:PostofficeCopyCurl` |
 | **拡張フェーズ 1** | 実装済み | `prerequest` / `test` スクリプト実行（Go CLI 内 `goja` による `pm.*` 互換ランタイム、Collection -> Folder -> Request の実行順遵守、Current Value のローカル状態永続化、`Tests` ビュー） |
 | **拡張フェーズ 2** | 実装済み | 高度な認証方式（`awsv4`, `oauth2`, `digest`, `oauth1`, `ntlm`, `hawk`, `edgegrid`）、保存済みレスポンス（`item.response`）の閲覧・保存、`protocolProfileBehavior`（`followRedirects` 等）の反映 |
-| **拡張フェーズ 3** | 実装済み | `vim.diagnostic` による未定義/無効化 `{{var}}` のリアルタイム警告、変数名の補完（`omnifunc`）・ホバー表示（`:PostofficeHover`）、リクエストピッカー（`:PostofficeRequests`） |
+| **拡張フェーズ 3** | 実装済み | `vim.diagnostic` による未定義/無効化 `{{var}}` のリアルタイム警告、変数名の補完（`omnifunc`）・ホバー表示（`:PostofficeHover`・インプロセス LSP `textDocument/hover`）、リクエストピッカー（`:PostofficeRequests`） |
+
+### 10.3 インプロセス LSP 統合（`lua/postoffice/lsp.lua`）
+
+- キーマップ（`K` 等）をプラグイン側で固定せず、Neovim 標準の `vim.lsp.buf.hover()` および外部 LSP ホバー UI プラグインと連携するため、`vim.lsp.start()` の Lua 関数 `cmd` でインプロセス LSP クライアント（名前: `"postoffice"`）を起動します。
+- 公開 capability は `hoverProvider = true`, `textDocumentSync = 0`（インメモリバッファを直接参照）, `positionEncoding`（クライアントが `"utf-8"` に対応していれば `"utf-8"`、なければ `"utf-16"`）に限定します。
+- 対象バッファは `postoffice://`（`postoffice://response` を除く）および `[collection]` / `[[folder]]` / `[[request]]` のいずれかを含む `.toml` バッファ（`vars.has_postoffice_sections()` 基準）。既存 `omnifunc` / `diagnostics` の条件（`[[request]]` 必須）は維持します。
+- `{{var}}` 上では Markdown `contents` と `range` を返し（コメント行内を含む）、`{{var}}` 以外では `nil` を返して `taplo` 等の他 LSP に譲ります。
+- `setup({ lsp = { enabled = false } })` / `hover = false` で停止・無効化でき、再度有効化するとロード済み対象バッファへ再アタッチします。

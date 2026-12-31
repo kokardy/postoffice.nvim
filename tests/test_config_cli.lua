@@ -28,6 +28,7 @@ return h.suite("config & cli", function(ctx)
     assert.equals(10, config.options.max_redirects)
     assert.is_nil(config.options.env_search_dirs)
     assert.equals({ enabled = true }, config.options.diagnostics)
+    assert.equals({ enabled = true, hover = true }, config.options.lsp)
     assert.equals({ enabled = "ask" }, config.options.scripts)
     assert.equals({
       max_inline_bytes = 262144,
@@ -63,6 +64,9 @@ return h.suite("config & cli", function(ctx)
       diagnostics = {
         enabled = false,
       },
+      lsp = {
+        hover = false,
+      },
       scripts = {
         enabled = false,
       },
@@ -89,6 +93,7 @@ return h.suite("config & cli", function(ctx)
     assert.equals("powershell", config.options.curl_shell)
     assert.equals({ "/tmp/envs" }, config.options.env_search_dirs)
     assert.equals({ enabled = false }, config.options.diagnostics)
+    assert.equals({ enabled = true, hover = false }, config.options.lsp)
     assert.equals({ enabled = false }, config.options.scripts)
     assert.equals({
       max_inline_bytes = 65536,
@@ -108,6 +113,8 @@ return h.suite("config & cli", function(ctx)
     assert.equals("q", config.defaults.response_keymaps.close)
     assert.equals("vsplit", config.defaults.split_direction)
     assert.is_true(config.defaults.diagnostics.enabled)
+    assert.is_true(config.defaults.lsp.enabled)
+    assert.is_true(config.defaults.lsp.hover)
     assert.is_false(config.defaults.allow_collection_insecure)
     assert.is_false(config.defaults.allow_external_files)
     assert.equals("auto", config.defaults.curl_shell)

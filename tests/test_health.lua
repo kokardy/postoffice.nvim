@@ -131,6 +131,8 @@ return h.suite("health", function(ctx)
     bad_opts.timeout_ms = 0
     bad_opts.max_redirects = 99
     bad_opts.diagnostics.enabled = "yes"
+    bad_opts.lsp.enabled = "yes"
+    bad_opts.lsp.hover = 123
 
     local rec, deps = make_deps({
       options = bad_opts,
@@ -138,19 +140,23 @@ return h.suite("health", function(ctx)
     health_mod.check(deps)
 
     assert.equals(0, #rec.error)
-    assert.equals(6, #rec.warn)
+    assert.equals(8, #rec.warn)
     assert.contains("split_direction", rec.warn[1].msg)
     assert.contains("scripts.enabled", rec.warn[2].msg)
     assert.contains("curl_shell", rec.warn[3].msg)
     assert.contains("timeout_ms", rec.warn[4].msg)
     assert.contains("max_redirects", rec.warn[5].msg)
     assert.contains("diagnostics.enabled", rec.warn[6].msg)
+    assert.contains("lsp.enabled", rec.warn[7].msg)
+    assert.contains("lsp.hover", rec.warn[8].msg)
   end)
 
   ctx.it("accepts valid boundary values including false booleans and 0/50 redirects", function()
     local opts_false = vim.deepcopy(config.defaults)
     opts_false.scripts.enabled = false
     opts_false.diagnostics.enabled = false
+    opts_false.lsp.enabled = false
+    opts_false.lsp.hover = false
     opts_false.max_redirects = 0
 
     local rec_false, deps_false = make_deps({ options = opts_false })
@@ -160,6 +166,8 @@ return h.suite("health", function(ctx)
     local info_false = table.concat(rec_false.info, "\n")
     assert.contains("scripts.enabled=false", info_false)
     assert.contains("diagnostics.enabled=false", info_false)
+    assert.contains("lsp.enabled=false", info_false)
+    assert.contains("lsp.hover=false", info_false)
     assert.contains("max_redirects=0", info_false)
 
     local opts_true = vim.deepcopy(config.defaults)
