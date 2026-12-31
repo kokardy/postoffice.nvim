@@ -276,5 +276,89 @@ EOF
 
     postoffice.setup({ lsp = { enabled = true, hover = true } })
     assert.equals(1, #vim.lsp.get_clients({ bufnr = buf, name = lsp.CLIENT_NAME }))
+
+    -- Also test disabling via lsp.enabled = false while client is active
+    postoffice.setup({ lsp = { enabled = false, hover = true } })
+    local stopped2 = vim.wait(500, function()
+      return #vim.lsp.get_clients({ name = lsp.CLIENT_NAME }) == 0
+    end, 10)
+    assert.is_true(stopped2, "expected client stopped when lsp.enabled=false")
+  end)
+
+  ctx.it("handles edge cases: out-of-range utf-16, surrogate pair, unnamed buf, percent-encoded URI, close_once, and -32601", function()
+    -- 1. Surrogate pair ("😀" = 4 UTF-8 bytes, 2 UTF-16 code units) and out-of-range UTF-16 column
+    local s_path = tmp_dir .. "/my space.toml"
+    local s_line = 'url = "😀{{tok}}"'
+    open_toml_buf(s_path, {
+      "[collection.variables]",
+      'tok = "val"',
+      "",
+      "[[request]]",
+      s_line,
+    })
+    local s_uri = vim.uri_from_fname(s_path)
+    assert.contains("%20", s_uri)
+    local start_b = s_line:find("{{", 1, true) - 1
+    local start_u16 = lsp._byte_to_utf_col(s_line, start_b, "utf-16")
+    assert.equals(9, start_u16) -- 'url = "' (7) + "😀" (2) = 9 UTF-16 code units
+
+    local res_sp = lsp._handle_hover({
+      textDocument = { uri = s_uri },
+      position = { line = 4, character = start_u16 + 2 },
+    }, "utf-16")
+    assert.is_not_nil(res_sp)
+    assert.equals(start_u16, res_sp.range.start.character)
+
+    -- Out-of-range UTF-16 column must clamp to EOL and return nil (never falsely match {{tok}})
+    local res_oor = lsp._handle_hover({
+      textDocument = { uri = s_uri },
+      position = { line = 4, character = 100 },
+    }, "utf-16")
+    assert.is_nil(res_oor)
+
+    -- NaN / math.huge position returns nil cleanly
+    assert.is_nil(lsp._handle_hover({
+      textDocument = { uri = s_uri },
+      position = { line = 0 / 0, character = 0 },
+    }, "utf-8"))
+    assert.is_nil(lsp._handle_hover({
+      textDocument = { uri = s_uri },
+      position = { line = 4, character = math.huge },
+    }, "utf-8"))
+
+    -- 2. Unnamed buffer with uri == "" / "file://"
+    open_toml_buf("", {
+      "[collection.variables]",
+      'u = "unnamed-val"',
+      "",
+      "[[request]]",
+      'url = "{{u}}"',
+    })
+    local res_unnamed = lsp._handle_hover({
+      textDocument = { uri = "" },
+      position = { line = 4, character = 8 },
+    }, "utf-8")
+    assert.is_not_nil(res_unnamed)
+    assert.contains("unnamed-val", res_unnamed.contents.value)
+
+    -- 3. Unimplemented method returns -32601 and exit/terminate call on_exit only once
+    local exit_count = 0
+    local srv = lsp._create_server_cmd({
+      on_exit = function()
+        exit_count = exit_count + 1
+      end,
+    })
+    local method_err
+    srv.request("textDocument/definition", {}, function(e)
+      method_err = e
+    end)
+    assert.is_not_nil(method_err)
+    assert.equals(-32601, method_err.code)
+
+    srv.notify("exit")
+    srv.notify("exit")
+    srv.terminate()
+    assert.equals(1, exit_count)
+    assert.is_true(srv.is_closing())
   end)
 end)

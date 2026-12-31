@@ -48,13 +48,21 @@ local function utf_col_to_byte(line, char_col, encoding)
   local ok, byte_idx
   if vim.fn.has("nvim-0.11") == 1 then
     ok, byte_idx = pcall(vim.str_byteindex, line, "utf-16", col, false)
-  else
-    ok, byte_idx = pcall(vim.str_byteindex, line, col, true)
+    if ok and type(byte_idx) == "number" then
+      return math.max(0, math.min(byte_idx, len))
+    end
+    return len
   end
+
+  local ok_len, _, utf16_len = pcall(vim.str_utfindex, line, len)
+  if ok_len and type(utf16_len) == "number" and col >= utf16_len then
+    return len
+  end
+  ok, byte_idx = pcall(vim.str_byteindex, line, col, true)
   if ok and type(byte_idx) == "number" then
     return math.max(0, math.min(byte_idx, len))
   end
-  return math.min(col, len)
+  return len
 end
 
 ---@param line string
@@ -84,6 +92,16 @@ end
 M._utf_col_to_byte = utf_col_to_byte
 M._byte_to_utf_col = byte_to_utf_col
 
+---@param path string
+---@return string
+local function normalize_path_for_compare(path)
+  local norm = vim.fn.fnamemodify(path, ":p")
+  if vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1 then
+    norm = norm:gsub("\\", "/"):lower()
+  end
+  return norm
+end
+
 ---@param uri string|nil
 ---@return integer|nil
 local function resolve_bufnr_from_uri(uri)
@@ -104,7 +122,7 @@ local function resolve_bufnr_from_uri(uri)
   end
 
   if vim.startswith(uri, URI_PREFIX) then
-    local target_path = require("postoffice.buffer").uri_to_path(uri)
+    local target_path = normalize_path_for_compare(require("postoffice.buffer").uri_to_path(uri))
     for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
       if vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_buf_is_loaded(bufnr) then
         local name = vim.api.nvim_buf_get_name(bufnr)
@@ -112,7 +130,7 @@ local function resolve_bufnr_from_uri(uri)
           return bufnr
         end
         if vim.startswith(name, URI_PREFIX) and name ~= RESPONSE_URI then
-          if require("postoffice.buffer").uri_to_path(name) == target_path then
+          if normalize_path_for_compare(require("postoffice.buffer").uri_to_path(name)) == target_path then
             return bufnr
           end
         end
@@ -126,12 +144,12 @@ local function resolve_bufnr_from_uri(uri)
     if not ok or type(fname) ~= "string" or fname == "" then
       return nil
     end
-    local target_path = vim.fn.fnamemodify(fname, ":p")
+    local target_path = normalize_path_for_compare(fname)
     for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
       if vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_buf_is_loaded(bufnr) then
         local name = vim.api.nvim_buf_get_name(bufnr)
         if name ~= "" and not vim.startswith(name, URI_PREFIX) then
-          if vim.fn.fnamemodify(name, ":p") == target_path then
+          if normalize_path_for_compare(name) == target_path then
             return bufnr
           end
         end
@@ -178,7 +196,16 @@ function M._handle_hover(params, encoding)
 
   local row = tonumber(params.position.line)
   local char_col = tonumber(params.position.character)
-  if not row or not char_col or row < 0 or char_col < 0 then
+  if
+    not row
+    or not char_col
+    or row ~= row
+    or char_col ~= char_col
+    or row == math.huge
+    or char_col == math.huge
+    or row < 0
+    or char_col < 0
+  then
     return nil
   end
   row = math.floor(row)
@@ -251,18 +278,24 @@ local function create_server_cmd(dispatchers)
     elseif method == "shutdown" then
       callback(nil, nil)
     else
-      callback(nil, nil)
+      callback({ code = -32601, message = "Method not found: " .. tostring(method) }, nil)
     end
 
     return true, cur_id
   end
 
-  function srv.notify(method)
-    if method == "exit" then
+  local function close_once()
+    if not closing then
       closing = true
       if dispatchers and dispatchers.on_exit then
         dispatchers.on_exit(0, 0)
       end
+    end
+  end
+
+  function srv.notify(method)
+    if method == "exit" then
+      close_once()
     end
   end
 
@@ -271,12 +304,7 @@ local function create_server_cmd(dispatchers)
   end
 
   function srv.terminate()
-    if not closing then
-      closing = true
-      if dispatchers and dispatchers.on_exit then
-        dispatchers.on_exit(0, 0)
-      end
-    end
+    close_once()
   end
 
   return srv
