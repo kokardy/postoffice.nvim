@@ -73,6 +73,15 @@ end, {
   desc = "Open Postman collection.json transparently as TOML",
 })
 
+vim.api.nvim_create_user_command("PostofficeExport", function(opts)
+  require("postoffice").export(opts.args ~= "" and opts.args or nil, { bang = opts.bang })
+end, {
+  nargs = "?",
+  bang = true,
+  complete = "file",
+  desc = "Export current TOML buffer to Postman Collection JSON (! overwrites existing file)",
+})
+
 vim.api.nvim_create_user_command("PostofficeRun", function()
   require("postoffice").run()
 end, {

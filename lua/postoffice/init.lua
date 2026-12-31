@@ -140,6 +140,12 @@ function M.open(path)
   buffer.open(path)
 end
 
+---@param path? string
+---@param opts? { bang?: boolean, bufnr?: integer, on_done?: fun(target_path: string|nil, err: string|nil) }
+function M.export(path, opts)
+  buffer.export(path, opts)
+end
+
 ---@param on_done? fun(data: table|nil, err: string|nil)
 function M.run(on_done)
   local bufnr = vim.api.nvim_get_current_buf()

@@ -334,6 +334,22 @@ pm.test("ok", function () {
 5. **フォーマット正規化**:
    - 出力時は Postman Collection v2.1.0 形式（`auth` は `auth-attribute` 配列形式、`info.schema` 未設定時は v2.1.0 スキーマ URL を補完）で整形 JSON を出力します。
 
+### 6.3 スタンドアロン `.toml` -> 新規 Postman Collection v2.1.0 JSON エクスポート
+
+`--source` を指定せずに `postoffice convert toml-to-json` を実行した場合（`:PostofficeExport` によるスタンドアロン `.toml` エクスポート等）、元 JSON とのマージは行わず新規の Postman Collection v2.1.0 JSON を生成します。
+
+1. **`info.name` のフォールバック優先順位**:
+   - `[collection]` の `name` が非空文字列の場合はその値を使用
+   - `--source` 指定時は元 JSON の既存 `info.name` を維持
+   - 上記が未設定または空の場合は CLI `--name` オプションの値を使用（`:PostofficeExport` ではスタンドアロン時に `.toml` 等の拡張子を除いたファイル名または出力先ファイル名のステムを自動付与）
+   - `--input` ファイル名の拡張子除去ステム
+   - `--output` ファイル名の `.postman_collection.json` / `.json` 除去ステム（`.` / `..` は除外）
+   - `--source` 省略時は既定値 `"Untitled Collection"`（`--source` 指定時は `""`）
+2. **`info._postman_id` の省略**:
+   - スタンドアロン新規エクスポート時は `_postman_id` を生成せず省略し、差分ノイズや意図しないランダム ID 付与を避けます（`info.schema` は v2.1.0 スキーマ URL を設定）。
+3. **インライン URL クエリ・フラグメントの正規化**:
+   - `[[request]]` の `url` に `?query` や `#hash` が直接含まれる場合、構造化 `url` オブジェクト（`raw`, `protocol`, `host`, `port`, `path`, `query`, `hash`）へ分解し、`[request.query]` や `[request.path_variables]` の定義と整合させて出力します。
+
 ---
 
 ## 7. TOML サンプル集

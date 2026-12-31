@@ -292,6 +292,22 @@ User keymaps example: >lua
     buffer is a `.json` file (or already a `postoffice://` buffer), reopens
     that file as a `postoffice://` buffer.
 
+                                                           *:PostofficeExport*
+:PostofficeExport[!] [path]
+    Export the current TOML buffer (including unsaved edits) to a Postman
+    Collection v2.1.0 JSON file without leaving the current buffer.
+    - For standalone `.toml` buffers (must contain `[collection]`,
+      `[[folder]]`, or `[[request]]`), creates a new collection JSON using
+      `--name` as the fallback `info.name`.
+    - For `postoffice://` buffers, passes `--source` to perform a
+      non-destructive Save As without modifying the original JSON file.
+    - When `[path]` is omitted, prompts via `vim.ui.input` with default
+      `<dir>/<stem>.postman_collection.json`
+      (`collection.postman_collection.json` for unnamed buffers, or the
+      original JSON path for `postoffice://`).
+    - Without `!`, refuses to overwrite an existing file; use
+      `:PostofficeExport!` to overwrite.
+
                                                               *:PostofficeRun*
 :PostofficeRun
     Detect the `[[request]]` block at the current cursor line via Treesitter,
@@ -352,6 +368,13 @@ Module: `require("postoffice")`
                                                            *postoffice.open()*
 `open({path})`
     Same as `:PostofficeOpen [path]`.
+
+                                                         *postoffice.export()*
+`export([{path}[, {opts}]])`
+    Same as `:PostofficeExport[!] [path]`. `{opts}` accepts:
+      `bang`     (boolean) When `true`, overwrites an existing target file.
+      `bufnr`    (integer) Target buffer number (defaults to current buffer).
+      `on_done`  (fun(target_path: string|nil, err: string|nil)) Callback.
 
                                                             *postoffice.run()*
 `run([{on_done}])`
